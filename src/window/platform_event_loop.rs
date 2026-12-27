@@ -36,6 +36,10 @@ pub struct EventLoopHandle {
 }
 
 impl EventLoopHandle {
+    pub(super) fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::Acquire)
+    }
+
     pub(crate) const fn owner_thread_id(&self) -> u32 {
         self.thread_id
     }

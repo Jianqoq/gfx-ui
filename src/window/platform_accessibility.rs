@@ -148,40 +148,44 @@ impl ActionHandler for NativeActionHandler {
 
 #[cfg(test)]
 mod tests {
+    use super::super::{
+        platform_event_loop::NativeEventLoop,
+        platform_window::{PlatformWindow, PlatformWindowOptions},
+        platform_window_events::dispatch_for,
+        surface_sizes::SurfaceSizes,
+    };
     use super::*;
-    use crate::window::platform_event_loop::NativeEventLoop;
     use crate::{
         accessibility::{AccessibilityAction, AccessibilityActionKind},
         semantics::AutomationNodeId,
     };
     use accesskit::{Action, ActionData, NodeId, TreeId};
 
+    fn window(events: &NativeEventLoop<()>) -> std::sync::Arc<PlatformWindow> {
+        PlatformWindow::create(
+            events.handle(),
+            PlatformWindowOptions {
+                title: "Native accessibility publication regression",
+                inner_size: Some((320, 240)),
+                minimum_inner_size: (0, 0),
+                position: None,
+                resizable: true,
+                transparent: false,
+                custom_title_bar: false,
+                always_on_top: false,
+            },
+        )
+        .unwrap()
+    }
+
     #[test]
     fn poisoned_accessibility_state_reports_failure_without_unwinding_through_window_proc() {
-        use super::super::{
-            platform_window::{PlatformWindow, PlatformWindowOptions},
-            platform_window_events::dispatch_for,
-            surface_sizes::SurfaceSizes,
-        };
         use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_GETOBJECT};
         for poison_tree in [true, false] {
             let events = NativeEventLoop::<()>::new().unwrap();
-            let window = PlatformWindow::create(
-                events.handle(),
-                PlatformWindowOptions {
-                    title: "Native accessibility publication regression",
-                    inner_size: Some((320, 240)),
-                    minimum_inner_size: (0, 0),
-                    position: None,
-                    resizable: true,
-                    transparent: false,
-                    custom_title_bar: false,
-                    always_on_top: false,
-                },
-            )
-            .unwrap();
+            let window = window(&events);
             let dispatch = unsafe { dispatch_for(window.hwnd()) }.unwrap();
-            let accessibility = dispatch.accessibility.get().unwrap();
+            let accessibility = dispatch.accessibility().unwrap();
             let interrupted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 if poison_tree {
                     let _tree = accessibility.tree.lock().unwrap();
@@ -219,6 +223,33 @@ mod tests {
             };
             assert!(std::iter::from_fn(|| events.try_window_event()).any(|event| matches!(event.event, PlatformEvent::NativeFailure(error) if error.to_string().contains("poisoned"))));
         }
+    }
+
+    #[test]
+    fn late_focus_and_object_messages_cannot_reenter_a_retired_adapter() {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            SendMessageW, WM_GETOBJECT, WM_KILLFOCUS, WM_SETFOCUS,
+        };
+
+        let events = NativeEventLoop::<()>::new().unwrap();
+        let window = window(&events);
+        let dispatch = unsafe { dispatch_for(window.hwnd()) }.unwrap();
+        let adapter = dispatch.accessibility().unwrap();
+        // Poisoning makes any late call observable without tearing down TLS inside WindowProc.
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = adapter.adapter.lock().unwrap();
+            panic!("mark native adapter access");
+        }));
+        let failures = |message| {
+            unsafe { SendMessageW(window.hwnd(), message, Some(WPARAM(0)), Some(LPARAM(0))) };
+            std::iter::from_fn(|| events.try_window_event())
+                .filter(|event| matches!(event.event, PlatformEvent::NativeFailure(_)))
+                .count()
+        };
+        assert_eq!(failures(WM_SETFOCUS), 1);
+        events.shutdown().unwrap();
+        assert_eq!(failures(WM_KILLFOCUS), 0);
+        assert_eq!(failures(WM_GETOBJECT), 0);
     }
 
     #[test]

@@ -3,7 +3,12 @@ use std::{
     cell::{Cell, RefCell},
     collections::VecDeque,
     io::ErrorKind,
+    sync::Mutex,
 };
+
+// The fixtures share the process-wide pointer reservation. Isolate scenarios
+// while preserving contention between the UI loops within each scenario.
+static DESKTOP: Mutex<()> = Mutex::new(());
 
 #[derive(Clone, Copy, Default)]
 enum Behavior {
@@ -165,7 +170,32 @@ fn plan() -> ResizePlan {
 }
 
 #[test]
+fn another_ui_thread_can_acquire_the_pointer_only_after_owner_teardown() {
+    let _desktop = DESKTOP.lock().unwrap();
+    let controller = ResizeController::default();
+    let platform = Platform::new(&controller, PlatformWindowId::next().unwrap());
+    controller.start(platform.owner, plan(), &platform).unwrap();
+    let try_other_thread = || {
+        std::thread::spawn(|| {
+            let controller = ResizeController::default();
+            let platform = Platform::new(&controller, PlatformWindowId::next().unwrap());
+            controller.start(platform.owner, plan(), &platform)
+        })
+        .join()
+        .unwrap()
+    };
+    let error = try_other_thread().unwrap_err();
+    assert!(matches!(
+        error.downcast_ref::<ResizeError>(),
+        Some(ResizeError::Busy)
+    ));
+    controller.destroyed(platform.owner, &platform);
+    try_other_thread().unwrap();
+}
+
+#[test]
 fn native_request_owns_one_pointer_and_retires_stale_messages() {
+    let _desktop = DESKTOP.lock().unwrap();
     let controller = ResizeController::default();
     let first = Platform::new(&controller, PlatformWindowId::next().unwrap());
     let second = Platform::new(&controller, PlatformWindowId::next().unwrap());
@@ -173,12 +203,13 @@ fn native_request_owns_one_pointer_and_retires_stale_messages() {
     let request = controller.start(first.owner, plan(), &first).unwrap();
     let independent = ResizeController::default();
     let other_loop = Platform::new(&independent, PlatformWindowId::next().unwrap());
-    assert!(
-        independent
-            .start(other_loop.owner, plan(), &other_loop)
-            .is_err(),
-        "separate UI loops share the desktop pointer"
-    );
+    let competing = independent
+        .start(other_loop.owner, plan(), &other_loop)
+        .unwrap_err();
+    assert!(matches!(
+        competing.downcast_ref::<ResizeError>(),
+        Some(ResizeError::Busy)
+    ));
     assert_eq!(
         first.cursor.get(),
         original,
@@ -221,6 +252,7 @@ fn native_request_owns_one_pointer_and_retires_stale_messages() {
 
 #[test]
 fn rejected_start_and_native_entry_preserve_real_failures_and_cleanup() {
+    let _desktop = DESKTOP.lock().unwrap();
     let controller = ResizeController::default();
     let platform = Platform::new(&controller, PlatformWindowId::next().unwrap());
     platform.post_error.set(true);
@@ -280,6 +312,7 @@ fn rejected_start_and_native_entry_preserve_real_failures_and_cleanup() {
 
 #[test]
 fn partial_input_releases_the_button_and_preserves_every_cleanup_failure() {
+    let _desktop = DESKTOP.lock().unwrap();
     for inserted in [0, 1] {
         let controller = ResizeController::default();
         let platform = Platform::new(&controller, PlatformWindowId::next().unwrap());
@@ -319,6 +352,7 @@ fn partial_input_releases_the_button_and_preserves_every_cleanup_failure() {
 
 #[test]
 fn destruction_during_cursor_movement_cannot_inject_into_a_retired_owner() {
+    let _desktop = DESKTOP.lock().unwrap();
     for behavior in [Behavior::DestroyOnTarget, Behavior::DestroyOnRestore] {
         let controller = ResizeController::default();
         let platform = Platform::new(&controller, PlatformWindowId::next().unwrap());

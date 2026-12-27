@@ -1555,6 +1555,11 @@ same teardown owns rollback. Retired windows reject geometry/IME/window-state op
 window-handle borrowing; minimize/maximize/query/toggle operations return `Result` at `EventCtx`.
 This fixes native lifetime ownership and removes the redundant generic creation guard.
 
+On Windows, UI Automation callbacks belong to their event loop. Closing the loop retires
+AccessKit even if the HWND still owns its dispatch context. COM teardown can deliver late
+focus and object queries after thread-local storage has been destroyed. The dispatch gate
+prevents re-entry in that interval while native destruction still releases the HWND owner.
+
 Inline modal callbacks catch application panics before they cross `WindowProc`. They stop
 delivering into partial application state and resume the original panic payload only after the
 native operation and callback scope have ended. AppKit pointer-exit events retain their actual

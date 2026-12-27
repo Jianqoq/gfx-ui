@@ -15,7 +15,6 @@ use std::{
 pub use super::platform_window_id::PlatformWindowId;
 use super::{
     display_refresh::{RefreshRateCache, query_monitor_refresh_rate},
-    modal_wake::ModalWakeTarget,
     native_cursor::NativeCursor,
     native_error::native_state,
     platform_accessibility::PlatformAccessibility,
@@ -30,7 +29,6 @@ use crate::{
     platform::{PhysicalPosition, PhysicalSize, Position},
     window::automation::ResizeEdge,
 };
-use crossbeam::channel::Sender;
 use raw_window_handle::{
     DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, RawDisplayHandle,
     RawWindowHandle, Win32WindowHandle, WindowHandle, WindowsDisplayHandle,
@@ -62,7 +60,7 @@ use super::native_window::{NativeResize, validate_requested_size};
 
 pub(crate) struct WindowDispatch {
     pub window_id: PlatformWindowId,
-    pub events: Sender<PlatformEventEnvelope>,
+    event_loop: EventLoopHandle,
     pub(super) cursor: Mutex<NativeCursor>,
     pub pending_high_surrogate: Mutex<Option<u16>>,
     pub(super) tracking_mouse_leave: std::cell::Cell<bool>,
@@ -74,12 +72,20 @@ pub(crate) struct WindowDispatch {
     scheduled_redraw: Mutex<RedrawDeadline>,
     display_generation: AtomicU64,
     native_size_move: AtomicBool,
-    modal_wake_target: Arc<ModalWakeTarget>,
-    pub(crate) accessibility: OnceLock<PlatformAccessibility>,
+    accessibility: OnceLock<PlatformAccessibility>,
     native_alive: AtomicBool,
 }
 
 impl WindowDispatch {
+    // Win32 can re-enter WindowProc from COM teardown after the UI thread has
+    // destroyed AccessKit's TLS. Close adapter access with the loop even if the HWND survives.
+    pub(super) fn accessibility(&self) -> Option<&PlatformAccessibility> {
+        if self.event_loop.is_closed() {
+            return None;
+        }
+        self.accessibility.get()
+    }
+
     pub(crate) fn send(&self, event: PlatformEvent) {
         let envelope = PlatformEventEnvelope {
             window_id: self.window_id,
@@ -94,7 +100,7 @@ impl WindowDispatch {
             envelope
         };
         // A closed receiver means the owning application loop has already retired.
-        let _ = self.events.send(envelope);
+        let _ = self.event_loop.window_events.send(envelope);
     }
 
     pub(crate) fn report_failure(&self, error: anyhow::Error) {
@@ -108,9 +114,10 @@ impl WindowDispatch {
 
     pub(crate) fn set_native_size_move(&self, hwnd: HWND, active: bool) {
         self.native_size_move.store(active, Ordering::Release);
-        if let Err(error) = self
-            .modal_wake_target
-            .set_active(hwnd, self.window_id.as_u64(), active)
+        if let Err(error) =
+            self.event_loop
+                .modal_wake_target
+                .set_active(hwnd, self.window_id.as_u64(), active)
         {
             self.report_failure(error);
         }
@@ -121,8 +128,8 @@ impl WindowDispatch {
     }
 
     pub(super) fn native_modal_active(&self) -> anyhow::Result<bool> {
-        self.modal_wake_target.check_failure()?;
-        Ok(self.modal_wake_target.is_active())
+        self.event_loop.modal_wake_target.check_failure()?;
+        Ok(self.event_loop.native_modal_active())
     }
 
     pub(crate) fn acknowledge_paint(
@@ -167,7 +174,7 @@ impl PlatformWindow {
         #[allow(clippy::arc_with_non_send_sync)]
         let dispatch = Arc::new(WindowDispatch {
             window_id: PlatformWindowId::next()?,
-            events: event_loop.window_events.clone(),
+            event_loop: event_loop.clone(),
             cursor: Mutex::new(NativeCursor::load(CursorIcon::Default)?),
             pointer_capture: Default::default(),
             pending_high_surrogate: Mutex::new(None),
@@ -179,7 +186,6 @@ impl PlatformWindow {
             scheduled_redraw: Mutex::default(),
             display_generation: AtomicU64::new(0),
             native_size_move: AtomicBool::new(false),
-            modal_wake_target: event_loop.modal_wake_target.clone(),
             accessibility: OnceLock::new(),
             native_alive: AtomicBool::new(false),
         });
@@ -367,7 +373,7 @@ impl PlatformWindow {
         &self,
         snapshot: &crate::semantics::AutomationSnapshot,
     ) -> anyhow::Result<()> {
-        if let Some(accessibility) = self.dispatch.accessibility.get() {
+        if let Some(accessibility) = self.dispatch.accessibility() {
             accessibility.publish(snapshot, self.surface_sizes()?)?;
         }
         Ok(())
@@ -375,8 +381,7 @@ impl PlatformWindow {
 
     pub(crate) fn accessibility_is_active(&self) -> bool {
         self.dispatch
-            .accessibility
-            .get()
+            .accessibility()
             .is_some_and(PlatformAccessibility::is_active)
     }
 

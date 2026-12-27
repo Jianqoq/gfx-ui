@@ -148,8 +148,7 @@ pub(crate) unsafe extern "system" fn window_proc(
             return LRESULT(0);
         }
         WM_GETOBJECT => {
-            if let Some(accessibility) = dispatch.and_then(|dispatch| dispatch.accessibility.get())
-            {
+            if let Some(accessibility) = dispatch.and_then(WindowDispatch::accessibility) {
                 match accessibility.handle_wm_getobject(wparam, lparam) {
                     Ok(Some(result)) => return result,
                     Ok(None) => {}
@@ -161,7 +160,7 @@ pub(crate) unsafe extern "system" fn window_proc(
             }
         }
         WM_SETFOCUS | WM_KILLFOCUS => {
-            if let Some(accessibility) = dispatch.and_then(|dispatch| dispatch.accessibility.get())
+            if let Some(accessibility) = dispatch.and_then(WindowDispatch::accessibility)
                 && let Err(error) = accessibility.update_window_focus(message == WM_SETFOCUS)
             {
                 send(PlatformEvent::NativeFailure(error.into()));
@@ -185,7 +184,7 @@ pub(crate) unsafe extern "system" fn window_proc(
             return result;
         }
         WM_ENTERMENULOOP | WM_EXITMENULOOP => {
-            if let Some(accessibility) = dispatch.and_then(|dispatch| dispatch.accessibility.get())
+            if let Some(accessibility) = dispatch.and_then(WindowDispatch::accessibility)
                 && let Err(error) = accessibility.update_window_focus(message == WM_EXITMENULOOP)
             {
                 send(PlatformEvent::NativeFailure(error.into()));
@@ -219,7 +218,7 @@ pub(crate) unsafe extern "system" fn window_proc(
                 if message == WM_ENTERSIZEMOVE {
                     super::platform_native_resize::entered(hwnd, dispatch);
                 }
-                if let Some(accessibility) = dispatch.accessibility.get()
+                if let Some(accessibility) = dispatch.accessibility()
                     && let Err(error) =
                         accessibility.update_window_focus(message == WM_EXITSIZEMOVE)
                 {
