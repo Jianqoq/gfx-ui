@@ -2,8 +2,6 @@
 .htmlrs-cache/
 .idea/
 dist/
-gallery/artifacts/
 .VSCodeCounter/
 
-# Read-only acceptance image tools.
 __pycache__/

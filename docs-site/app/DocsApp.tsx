@@ -2,7 +2,6 @@
 
 import {
   ArrowSquareOutIcon,
-  BookmarkSimpleIcon,
   BrowsersIcon,
   CaretDownIcon,
   CheckIcon,
@@ -258,7 +257,6 @@ export default function DocsApp() {
   const [detailTab, setDetailTab] = useState<DetailTab>("example");
   const [searchOpen, setSearchOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
-  const [bookmarked, setBookmarked] = useState(false);
   const { snapshot, saveError, setPreference } = useTheme();
 
   useEffect(() => {
@@ -306,10 +304,9 @@ export default function DocsApp() {
     <div className="site-shell">
       <header className="topbar">
         <Brand onHome={() => select("button")} />
-        <button className="version-select">0.1.0 <CaretDownIcon size={13} /></button>
         <button className="search-trigger" onClick={() => setSearchOpen(true)}><MagnifyingGlassIcon size={18} /><span>Search the docs…</span><kbd><CommandIcon size={12} />K</kbd></button>
         <div className="top-actions">
-          <a href="https://github.com/Jianqoq/renderer" target="_blank" rel="noreferrer"><GithubLogoIcon size={19} weight="fill" />GitHub<ArrowSquareOutIcon size={13} /></a>
+          <a href="https://github.com/Jianqoq/gfx-ui" target="_blank" rel="noreferrer"><GithubLogoIcon size={19} weight="fill" />GitHub<ArrowSquareOutIcon size={13} /></a>
         </div>
         <button className="menu-trigger" onClick={() => setMenuOpen((value) => !value)} aria-label="Toggle component navigation" aria-expanded={menuOpen}><ListBulletsIcon size={20} /></button>
       </header>
@@ -321,8 +318,9 @@ export default function DocsApp() {
         <main className="doc-main" key={active.slug}>
           {saveError !== null && <p role="alert">Unable to save theme preference: {saveError}</p>}
           <header className="page-heading" id="overview">
-            <div><h1>{active.label}</h1><p>{active.description}</p></div>
-            <button className="bookmark-button" aria-label={`Bookmark ${active.label}`} aria-pressed={bookmarked} title="Bookmark component" onClick={() => setBookmarked((value) => !value)}><BookmarkSimpleIcon size={18} weight={bookmarked ? "fill" : "regular"} /></button>
+            <div className="archive-note">Archived examples for <code>gfx_components</code>. Current components live in <code>gfx_ui_shadcn</code>.</div>
+            <h1>{active.label}</h1>
+            <p>{active.description}</p>
           </header>
 
           <LivePreview doc={active} theme={preference} onThemeChange={setPreference} />

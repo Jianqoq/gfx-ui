@@ -1,6 +1,8 @@
-# gfx_ui Components documentation
+# gfx_ui Components Archive
 
-React and TypeScript component reference for the gfx_ui native Rust UI framework.
+This site preserves interactive previews, Rust examples and API notes for the retired
+`gfx_components` crate. The current standalone `gfx_ui_shadcn` library has a different API.
+Keep the original imports in archived examples so they identify the correct library.
 
 ## Development
 
@@ -16,7 +18,3 @@ npm test
 npm run lint
 npx tsc --noEmit
 ```
-
-The site is intentionally scoped to `gfx_components`: searchable component pages,
-interactive state previews, real Rust setup snippets, API summaries, accessibility
-contracts, responsive navigation, and persistent light, dark, or system themes.

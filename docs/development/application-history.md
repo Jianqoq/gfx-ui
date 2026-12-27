@@ -53,20 +53,16 @@ as read-only. Source data, metadata, command labels and enabled states publish i
 `downgrade()` provides a `WeakHistory` for callbacks stored by the same history or its data model;
 use it to avoid strong ownership cycles.
 
-## Commands and native example
+## Commands and verification
 
 `undo_command()` and `redo_command()` produce `edit.undo` and `edit.redo` commands with live
-availability and labels. Add localized/platform shortcuts and register on the document's root.
-`ButtonModel::from_command` and ActionMenu consume those same commands. Existing nearest-enabled
-focus routing applies, so an Input with a local enabled undo/redo action takes precedence; a
-Button bound directly to the application command invokes that document action after focus moves.
-Input retains its existing text-and-selection history, IME behavior and capacity.
+availability and labels. Register them with platform shortcuts on the document root.
+Nearest-enabled focus routing lets an input's local undo or redo action take precedence.
+Text editing retains its own selection history, IME behavior and capacity.
 
 ```sh
-cargo run --release -p gfx_components --features metal --example history
-GFX_UI_AUTOMATION_TEST=1 cargo run --release -p gfx_components --features metal --example history
+cargo test --release -p gfx_ui --features metal --lib history::tests
 ```
 
-The example exercises application buttons, primary undo shortcut, branch invalidation, and text
-undo/redo in the same window. Semantic tests cover bounds, groups, incremental merging, error
+Semantic tests cover bounds, groups, incremental merging, error
 rollback, rollback failures, panics, nested batches, command metadata, reentry and capture cleanup.

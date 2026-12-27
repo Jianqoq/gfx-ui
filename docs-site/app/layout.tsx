@@ -13,8 +13,8 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "gfx_ui Components",
-  description: "Component reference for the gfx_ui native GPU interface framework.",
+  title: "gfx_ui Components Archive",
+  description: "Historical API and examples for the retired gfx_components crate.",
 };
 
 const themeScript = `(() => {

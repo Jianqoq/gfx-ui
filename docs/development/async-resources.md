@@ -99,17 +99,13 @@ forcibly stop a blocking closure already executing in `spawn_blocking`; blocking
 the supplied token. As with all tasks, the supplied runtime must remain alive while work is active.
 Result processing remains event-driven through the existing message bus, with one task per load.
 
-## Native example and verification
+## Verification
 
 ```sh
-cargo run --release -p gfx_components --features metal --example async_resource
-GFX_UI_AUTOMATION_TEST=1 cargo run --release -p gfx_components --features metal --example async_resource
-RAYON_NUM_THREADS=1 TOKIO_WORKER_THREADS=1 cargo test --release -p gfx_ui --features metal resource::tests -- --test-threads=1
+RAYON_NUM_THREADS=1 TOKIO_WORKER_THREADS=1 cargo test --release -p gfx_ui --features metal --lib resource::tests -- --test-threads=1
 ```
 
-The example has real buttons and reactive status/value labels. Automation covers loading, failure
-with retained data, retry, cancellation, replacement with an older pending request, and clearing.
-Focused semantic tests additionally cover non-Clone output, stale/wrong owners, missing message
+Focused semantic tests cover non-Clone output, stale/wrong owners, missing message
 registration, scope-cancellation races, last-owner destruction, reentrant observers/factories,
 panics and explicit notification batches. Scope cancellation versus an already-queued successful
 refresh has a regression test: inspecting the live token before retiring the active request fixes

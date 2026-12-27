@@ -1,22 +1,13 @@
 # macOS windows and native Metal
 
-Build one backend per executable. `metal` is forwarded by `gfx_components` and
-`gallery`; it selects Tileink's native Metal renderer. The AppKit adapter owns the native window and Metal presentation.
-
-The two libraries have no default features; Gallery selects Metal by default.
-`cargo run --release -p gallery` therefore runs Metal. To select another backend,
-use `--no-default-features --features dx12` or `vulkan` on Windows. Cargo
-features are additive; enabling a second Gallery backend without disabling its
-default is invalid. Standalone library commands need an explicit `--features metal`
-(or another backend), while workspace commands inherit Gallery's selection.
-The checked-in rust-analyzer configuration follows these defaults.
+Select one renderer per executable. `gfx_ui` has no default backend. On macOS the `metal`
+feature selects Tileink's Metal renderer. The AppKit adapter owns the window and presentation.
+On Windows choose `dx12` or `vulkan`.
 
 ```sh
-cargo run --release -p gallery --no-default-features --features metal
-GFX_UI_AUTOMATION_TEST=1 MTL_DEBUG_LAYER=1 cargo run --release -p gallery --no-default-features --features metal
 MTL_DEBUG_LAYER=1 cargo test --release -p gfx_ui --no-default-features --features metal,native-window-tests --test macos_window_backend
 MTL_DEBUG_LAYER=1 cargo test --release -p gfx_ui --no-default-features --features metal rgba_to_bgra --lib -- --ignored --test-threads=1
-cargo test --release -p gfx_ui -p gfx_components --no-default-features --features metal --lib -- --test-threads=1
+cargo test --release -p gfx_ui --no-default-features --features metal --lib -- --test-threads=1
 ```
 
 The harness-free window acceptance target executes on the process main thread,
@@ -225,8 +216,7 @@ Automation `resize` and `screenshot` also remain physical. `resize_logical` and
 `screenshot_logical` convert on the UI thread using the current scale; screenshot
 endpoints are rounded together to preserve adjacent region boundaries. Returned
 sizes and images are physical. Invalid, zero or overflowing logical regions are
-rejected. Gallery uses the logical APIs because semantic bounds are layout points;
-this fixes its Retina viewport and crop mismatch without changing existing APIs.
+rejected. Use the logical APIs to compare semantic bounds with screenshots on Retina displays.
 
 The macOS release run also exposed nanosecond errors in Toggle/SplitPane duration
 scaling: converting a Duration to f32 seconds lost precision before applying the
