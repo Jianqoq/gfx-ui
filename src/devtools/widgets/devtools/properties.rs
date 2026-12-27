@@ -772,7 +772,7 @@ mod tests {
             settled_semantic_snapshot(panel.as_mut(), ctx, (1_000.0, 700.0)).unwrap();
             settled_semantic_snapshot(panel.as_mut(), ctx, (1_000.0, 700.0)).unwrap();
 
-            let offset = controller.offset().1;
+            let offset = controller.offset();
             for (trigger, unscrolled_origin, size) in targets {
                 let point = (
                     unscrolled_origin.0 + size.0 / 2.0,

@@ -124,7 +124,7 @@ fn requested_scroll_is_committed_before_the_child_scene_origin_in_the_same_frame
             .iter()
             .find(|node| node.name.as_deref() == Some("20"))
             .unwrap();
-        assert_eq!(controller.offset().1, 400.0);
+        assert_eq!(controller.offset(), 400.0);
         assert_eq!(
             row.bounds.y,
             controller.viewport().unwrap().y,

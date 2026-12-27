@@ -3,6 +3,8 @@
 Conventions for implementing native widgets. General components live in the independent
 `gfx_ui_shadcn` crate. `gfx_components` and its component gallery are retired; Devtools is built
 into the renderer with private controls, not a replacement public component library.
+References to `gfx_components` below describe historical designs. The archived examples
+are in [docs-site](../../docs-site/README.md).
 
 ## Creating Widgets
 
@@ -439,18 +441,14 @@ addition; authored gradient geometry and resolved radial extents are validated b
 Fallible Rect/Callout builds publish their cache only after the whole recording succeeds, and clear
 paint dirtiness only after that commit. This fixes error suppression at its source.
 
-Ordinary statically owned content uses `gfx_components::scroll_area::ScrollArea<Content>` rather
-than wiring sibling scrollbars in a `#[component]` hierarchy. `ScrollArea` is the sole owner of its
-clip, content offsets, input targets, overflow state, gutter reservation, and horizontal/vertical
-bars. `ScrollAxes` selects the allowed axes and `ScrollBarPlacement::{Gutter, Overlay}` decides
-whether active bars reserve Taffy space. Post-layout scrolling behavior remains localized to the
-scrolling widget instead of being injected into every generated component.
+### Inspector scrolling and virtual rows
 
-Overflow activation compares measured content and viewport extents with a small relative
-`f32` tolerance. Taffy can return adjacent-pass measurements separated by one or two ULPs at an
-exact fit; treating that residue as content overflow makes gutter mode alternate forever between
-`Hidden` and `Scroll`. The tolerance must scale with the compared extents and remain well below a
-meaningful fractional logical pixel, so real overflow still activates the scrollbar.
+Devtools uses a private `ScrollArea<Content>` for its panes and dropdowns. It owns the
+clip, vertical offset, wheel and semantic input handlers, and one overlay `ScrollBarY`. The
+overlay leaves the entire content width available. Constructing a second bar for a disabled
+axis used to allocate unused elements and register another input target on each viewport.
+Text inputs still own their own horizontal scrolling. Applications can compose the public
+`ScrollBarX` and `ScrollBarY` primitives as needed.
 
 `TreeView` is content-sized and owns hierarchy flattening, retained expansion state, row semantics,
 and focus. It materializes every row in the expanded projection, so it is appropriate for bounded
@@ -472,8 +470,9 @@ viewport-sized `VirtualList` pool is materialized; collapsed descendants remain 
 projection. Its `VirtualList` remains a private mechanism: callers style the exposed tree surface
 with `surface_color` and never flatten the hierarchy, mutate the row pool, or coordinate expansion
 with the virtual list. External authoritative selection uses `VirtualTreeView::controller()` and
-`reveal_node`; the controller expands the target's retained ancestor path and supports start,
-center, end, or nearest viewport alignment. It returns `Result<bool>` to distinguish rejected
+`reveal_node`. The controller expands the retained ancestor path and places the bottom of the
+row at the viewport's bottom edge, clamped at the start of the list. It keeps the request until
+the expanded rows have been measured. It returns `Result<bool>` to distinguish rejected
 source/geometry from an unavailable view, target, or viewport. It retains the projection weakly,
 so keeping a controller cannot retain a removed view's failure. `row_height` rejects invalid
 heights and aggregate extent overflow before changing configuration.
@@ -513,56 +512,25 @@ area is the only scroll model. Attaching disables node-based `ScrollArea` anchor
 pool nodes do not retain logical item identity. Put viewport chrome on `ScrollArea::viewport` and
 row/content styling on `VirtualList::bg`.
 
-`ScrollAreaController::ensure_visible` reports whether the offset changed. Repeating a reveal can
-return `false` successfully; it must not become an application error. When a target is larger than
-the current viewport, expose the largest possible region rather than require impossible complete
-visibility. The native controller example verifies both viewport-size cases and repeated reveal
-before checking automatic and explicit anchoring across content resize.
+The default `ScrollAreaStyle` uses a round overlay. Hovering anywhere in the viewport or
+scrolling vertically starts a delayed reveal. Fade-out waits for pointer exit and wheel idle.
+Moving onto a thumb or dragging it keeps the overlay visible. Even at zero paint alpha the
+thumb retains its hit surface. `setup_styles` validates all dimensions before changing the live
+bar. Thicknesses must be finite and satisfy `0 <= resting_thickness <= hover_thickness <= hit_thickness`.
 
-The default `ScrollAreaStyle` uses overlay rails with round track/thumb endpoints. Scrollbar paint is
-revealed after hovering anywhere inside the ScrollArea viewport, including its content, and fades
-only after the pointer leaves that complete area or wheel activity becomes idle. Moving between
-content, thumb, track, and endpoint controls must not restart or hide the transition. Zero alpha
-does not remove scrollbar geometry or its retained hit surface. Both axes share this style and
-lifecycle so wrapped content never implements its own hover timers.
+`ScrollArea::controller()` exposes the vertical controller, current offset and committed viewport.
+`set_offset` rejects nonfinite offsets and clamps finite requests to the measured range.
+List navigation uses `geometry::reveal_offset` to expose the nearest edge. It validates geometry
+even when a collapsed viewport or already-visible target needs no movement.
 
-`ScrollArea::scroll_bar_style(style)?` validates the complete shared scrollbar style before
-changing either axis. Dimensions must be finite/nonnegative and satisfy
-`resting_thickness <= hover_thickness <= hit_thickness`; contradictory values are errors, not
-requests to enlarge or zero another field. Binding samples report invalid progress through the
-frame boundary and recover on valid input, preserving both palette alpha and stable hit geometry.
-`setup_styles` validates this shared style before changing axes, placement, or reserved geometry,
-so rejecting a complete style preserves the previously accepted configuration.
+After a positive vertical scroll, ordinary content records visible descendants near the top edge.
+Relayout preserves the first surviving anchor, preferring a deeper node at the same edge. An
+explicit offset change takes precedence. At the top, newly inserted leading content appears
+immediately. Neither top-aligned nor virtualized content needs a descendant index. Taffy's
+`content_box_x/y` include the node's parent-relative `layout.location`. Subtract that location
+before adding the inset to global `SceneInfo` coordinates.
 
-`ScrollArea::controller()` returns one cloneable `ScrollAreaController` over both axis controllers.
-Application callbacks use its conventional offset vocabulary: positive `scroll_to` / `scroll_by`
-values move right or down, while `ensure_visible(EventCtx, ElementId)` applies the minimum movement
-needed to expose one live content descendant. A target larger than the viewport aligns its nearest
-edge because complete exposure is impossible. The method requests the current window redraw through
-the supplied event context; do not add a separate application command or duplicate range clamping.
-`scroll_to`, `scroll_by` and axis `set_offset` return `Result`: nonfinite motion is an error before
-state changes, including both axes of an area command. Finite motion still clips to the real range.
-Axis `reset()` is the infallible leading-edge command and also retires spring displacement.
-Ensure-visible computes global edges in f64 and clips the final offset to the committed range;
-invalid bounds report an error instead of preserving the old position as a successful fallback.
-List reveal and ScrollArea share the checked `geometry::reveal_offset` predicate. A finite spring
-offset may be negative; a collapsed viewport or already-visible/covering target requests no move.
-Only axes requiring movement are committed, so a horizontal reveal cannot cancel a pending vertical
-layout offset or retire that axis's spring. Invalid geometry is checked before that no-move result.
-
-Scroll anchoring defaults to `ScrollAnchor::Automatic`. After a non-zero scroll it records the
-stable visible layout identities nearest each leading viewport edge. On a later content relayout it
-preserves the first surviving identity; retaining multiple candidates lets removal of the primary
-anchor fall back without a jump. An explicit controller offset change establishes a new anchor
-instead of being undone on the next layout. Automatic anchoring deliberately leaves offset zero at
-zero so newly inserted leading content becomes visible. Use `ScrollAnchor::Element(id)` when that
-edge behavior must preserve a particular descendant, or `Disabled` for strict numerical-offset
-semantics. Changing the policy requests a frame and captures the last committed geometry before
-child bindings can apply a relayout, so a policy change and content mutation may safely be
-coalesced in one callback. Descendant layout indexing is demand-driven: `Disabled` and automatic
-anchoring at offset zero must not recursively scan the content tree. Taffy's `content_box_x/y`
-include the node's parent-relative `layout.location`; subtract that location before combining the
-content-box inset with global `SceneInfo` coordinates.
+### Scrollbar geometry
 
 `ScrollBar` exposes one full-rail `background`, a `thumb`, and two independently themeable SDF
 triangle arrows. The background is always part of an active scrollbar; use a transparent brush
@@ -591,13 +559,14 @@ their normal sizing constraints. Geometry ratios and motion use f64 intermediate
 product overflow. Spring drag state keeps the raw displacement in both directions instead of
 inverting a rounded asymptotic sample or returning a maximum-float sentinel. These replace the
 root invalid-input and transient-range paths rather than adding a temporary adapter.
-ScrollArea measures viewport/content/gutter/rail sizes through the same checked component geometry
-boundaries. Invalid dimensions, authored scrollbar widths and reactive frozen-column insets fail
-the frame; they never become a successful zero-sized layout. A finite oversized gutter or inset
-still clips the remaining viewport to zero as its normal layout policy. The shared checks also
-validate DockWorkspace's complete style before publication; invalid metrics cannot partially update
-the live dock. Finite dock drop-edge ratios retain their ordinary bounded sizing policy.
-Dock event setup also validates finite, nonnegative arrow/page increments before replacing policy
+
+The inspector commits viewport, content and padding-box rail dimensions together through
+`set_metrics`. Invalid dimensions fail the frame. The overlay extends through the padding
+while the content viewport determines the scroll range.
+
+### Archived dock and split pane design
+
+Dock event setup validates finite, nonnegative arrow/page increments before replacing policy
 or installing motion. Zero is an inert increment; large finite increments reach the normal range
 endpoint. Keyboard input uses the accepted values directly instead of repairing invalid steps.
 Border reservations use checked f64 subtraction before clipping exhausted padding space to zero.
@@ -736,9 +705,9 @@ Use these for logic shared across `setup_styles`, `setup_theme`, `setup_events`,
 
 | Scope | Where helpers live | Example |
 |-------|-------------------|---------|
-| One widget / one page | Private fns on the widget's `impl` | `FormControlsPage::section_title` |
-| Multiple widgets | Shared module | `gfx_components/src/dropdown_panel.rs` → `wire_open_transition` |
-| Library-wide | `gfx_components` helper | shared `dropdown_panel` positioning and transition helpers |
+| One widget / one page | Private fns on the widget's `impl` | `ScrollArea::add_root_hit` |
+| Multiple widgets | Shared module | `src/devtools/widgets/dropdown_panel.rs` → `wire_open_transition` |
+| Library-wide | Shared module | `src/devtools/widgets/geometry.rs` |
 
 Do not create a shared module for helpers used by a single widget "for organization" — that adds indirection without reuse. Do not duplicate the same helper in two widget files when one shared function would keep them aligned.
 
@@ -751,27 +720,21 @@ Do not create a shared module for helpers used by a single widget "for organizat
 **Each component gets its own file.** A file contains one `Widget` / `#[component]` struct and its `ElementSetup` Args types, helpers, and `impl` blocks. Do not put multiple components in the same file.
 
 ```
-gfx_components/src/
-  radio.rs → Radio
-  toggle.rs → Toggle
-  dropdown_button.rs → DropdownButton   (not bundled into dropdown.rs)
-  dropdown.rs → Dropdown
-  action_menu.rs → ActionMenu
-  context_menu.rs → ContextMenu
-  combo_box.rs → ComboBox
+src/devtools/widgets/
+  dropdown_button.rs
+  dropdown.rs
+  input.rs
+  scroll_area.rs
+  select.rs
+  virtual_list.rs
 ```
 
-This applies to every public `gfx_components` component and its Args structs. Runnable component
-demonstrations belong in `gfx_components/examples` and should compose the public API rather than
-depending on framework internals. Selection displays derive from the same authoritative data
-used by their rows and declare both source and selection dependencies. A missing selection has
-an explicit absent state; do not display another item's label or invent a catalog entry. Fixed
-reorder examples hide removed rows instead of assigning them the first row's coordinates. These
-are source/identity fixes rather than presentation fallbacks.
+Selection displays derive from the same authoritative data used by their rows and declare both source and selection dependencies. A missing selection has
+an explicit absent state; do not display another item's label or invent a catalog entry.
 
 Shared logic that is not a widget (e.g. `bind_brush`, palette definitions) lives in separate modules (`theme.rs`, `bind.rs`), not mixed into component files.
 
-### gfx_components
+### Archived component design notes
 
 `curve_chart` is the reusable multi-series curve boundary. A validated series owns its stable legend
 label, color, and finite strictly ordered points. The component owns committed-pixel projection,
@@ -783,14 +746,6 @@ in the same committed-pixel domain as the series and paints a translucent interv
 boundaries without changing point inspection. Hosts may bind the published hovered-series state into their own
 paged, wrapped, or virtualized legend; legend layout and domain-specific copy stay outside the plot
 component.
-
-- One file per component; register the module in `lib.rs`.
-- Public surface: component struct, `ElementSetup` Args structs, and only contracts required by external applications.
-- Examples in `gfx_components/examples/`; at least one runnable example per component.
-- The `gallery` catalog must keep one searchable route and real mounted specimen for every public
-  reusable widget, including standard row/composition primitives. Public visual contracts such as
-  `FocusRingStyle` get a route through a component that consumes them; resource-only modules such as
-  `icons` do not become catalog pages. Route automation must stay aligned with the catalog enum.
 
 ### When to split further
 
@@ -906,7 +861,7 @@ pub struct DynDropdown<Row> {
 
 Before adding a second component, ask: can this be the same component with a parameter, a trait impl, or composition over an existing one? If two files must exist, shared logic belongs in a helper module or on the base type — not duplicated with `if` branches at call sites.
 
-Reference: `gfx_components/src/dropdown.rs`, `dyn_dropdown.rs`, and `virtual_list.rs`.
+See `dropdown.rs`, `dropdown_panel.rs` and `virtual_list.rs` under `src/devtools/widgets/`.
 
 ### Popup motion
 
@@ -1821,12 +1776,6 @@ offscreen cell, and stays active through the shared landing animation.
 `Widget::render_drag_preview_companions` is the framework traversal contract for such distributed
 presentations; ordinary widgets keep its no-op default.
 
-Run the reference component with:
-
-```powershell
-cargo run --release -p gfx_components --example drag_drop
-```
-
 ### Skeleton
 
 `gfx_components::skeleton::Skeleton` is one non-semantic rounded placeholder shape. It owns only
@@ -1853,12 +1802,6 @@ zero only when the shape is visible and active again. Widget teardown removes th
 the Skeleton surface's normal owner-indexed `drop_animations` lifecycle. Hiding a Skeleton without
 that cancellation is invalid because framework animation time intentionally continues independently
 of widget visibility and would otherwise keep the window refresh-paced while drawing nothing.
-
-Run the composition example with:
-
-```powershell
-cargo run --release -p gfx_components --example skeleton
-```
 
 ### ProgressBar
 
@@ -2040,12 +1983,6 @@ the live operation intact. The existing
 failure-total cleanup path consumes each `BuildContext::on_unmount` registration once, and a
 removed tooltip rejects later reveal requests before changing its anchor.
 
-Run the reference component with:
-
-```powershell
-cargo run --release -p gfx_components --example sparkline
-```
-
 ### NumericField
 
 `gfx_components::numeric_field::NumericField<T>` composes the standard `Input` editor with
@@ -2097,12 +2034,6 @@ The field surface binds rest, hover, pressed, focused, invalid, and disabled end
 reactive `NumericFieldPalette`; switching the bound palette updates every mounted surface without
 rebuilding the control.
 
-Run the reference component with:
-
-```powershell
-cargo run --release -p gfx_components --example numeric_field
-```
-
 ### SegmentedControl
 
 `gfx_components::segmented_control::SegmentedControl<Slot, Item>` presents one exclusive choice
@@ -2146,12 +2077,6 @@ Palette samples reject non-finite animation progress through the owner-scoped fr
 Cancelling or settling a track retires its failure; a callback retained by the previous dispatch
 cannot publish another sample after cancellation. This removes silent endpoint substitution.
 
-Run the reference component with:
-
-```powershell
-cargo run --release -p gfx_components --example segmented_control
-```
-
 ### Filter
 
 `gfx_components::filter::Filter` composes a content-width `SegmentedControl`, an icon `Button`, and
@@ -2172,12 +2097,6 @@ failure restores the previous authoritative selection and both projections. Use
 `FilterModel::enabled` for whole-control availability and `FilterOption::enabled` for an individual
 choice. `FilterPalette` deliberately contains the existing segmented-control, trigger-button, and
 action-menu palettes rather than introducing a parallel theme vocabulary.
-
-Run the reference component with:
-
-```powershell
-cargo run --release -p gfx_components --example filter
-```
 
 ### CanvasView
 
@@ -2574,7 +2493,7 @@ price, and an empty newest-edge window has no Current Price.
 - Library components must not couple to a specific app theme; inject theme tokens via `&State<T>` or callbacks.
 - **Align similar components** — compose, share traits/functions, and update siblings together; see Aligning Similar Components.
 - **Setup helpers stay on the widget `impl`** until a second widget needs them; then extract to a shared module (see ElementSetup → Helper functions).
-- For every `pub` API in `gfx_components`, ask: could an external user use this naturally in any application?
+- Keep inspector controls private. General application widgets belong in `gfx_ui_shadcn`.
 
 ### Input editing commands
 

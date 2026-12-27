@@ -213,7 +213,7 @@ fn semantic_tree_root_is_focusable_not_invokable_and_rows_stay_virtualized() {
             .unwrap();
         settled_semantic_snapshot(scroll.as_mut(), ctx, (160.0, 52.0)).unwrap();
         let scrolled = settled_semantic_snapshot(scroll.as_mut(), ctx, (160.0, 52.0)).unwrap();
-        assert!(controller.offset().1 > 1_000.0);
+        assert!(controller.offset() > 1_000.0);
         let scrolled_rows: Vec<_> = scrolled
             .nodes
             .iter()
@@ -232,7 +232,7 @@ fn semantic_tree_root_is_focusable_not_invokable_and_rows_stay_virtualized() {
 
         let viewport = controller.viewport().unwrap();
         let point = (viewport.x + 20.0, viewport.y + 30.0);
-        let logical_index = ((controller.offset().1 + 30.0) / 20.0).floor() as usize;
+        let logical_index = ((controller.offset() + 30.0) / 20.0).floor() as usize;
         let expected_node = if logical_index == 0 {
             "root".to_owned()
         } else {
@@ -298,21 +298,23 @@ fn external_node_reveal_expands_ancestors_and_bottom_aligns_the_complete_row() {
         settled_semantic_snapshot(scroll.as_mut(), ctx, (160.0, 60.0)).unwrap();
         settled_semantic_snapshot(scroll.as_mut(), ctx, (160.0, 60.0)).unwrap();
 
-        assert!(
-            controller
-                .reveal_node("child-7", VirtualTreeRevealAlignment::End)
-                .unwrap()
-        );
+        assert!(controller.reveal_node("child-7").unwrap());
         assert!(items.get_ref()[0].is_expanded());
         let revealed = settled_semantic_snapshot(scroll.as_mut(), ctx, (160.0, 60.0)).unwrap();
-        assert_eq!(area.offset().1, 120.0);
-        assert_eq!(8.0 * 20.0 + 20.0 - area.offset().1, 60.0);
+        assert_eq!(area.offset(), 120.0);
+        assert_eq!(8.0 * 20.0 + 20.0 - area.offset(), 60.0);
         assert!(
             revealed.nodes.iter().any(|node| {
                 node.role == SemanticRole::TreeItem && node.name.as_deref() == Some("child-7")
             }),
             "the selected logical row must be materialized in the revealed viewport"
         );
+
+        for (id, expected) in [("child-9", 160.0), ("root", 0.0)] {
+            assert!(controller.reveal_node(id).unwrap());
+            settled_semantic_snapshot(scroll.as_mut(), ctx, (160.0, 60.0)).unwrap();
+            assert_eq!(area.offset(), expected);
+        }
     });
 }
 

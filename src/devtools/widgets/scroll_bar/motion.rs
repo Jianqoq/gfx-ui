@@ -99,7 +99,7 @@ impl ActivityState {
 }
 
 #[derive(Clone)]
-pub(crate) struct ScrollBarMotion {
+pub(super) struct ScrollBarMotion {
     visibility_progress: StateCell<f32>,
     expansion_progress: StateCell<f32>,
     activity: ActivityState,
@@ -115,7 +115,7 @@ pub(crate) struct ScrollBarMotion {
 }
 
 impl ScrollBarMotion {
-    pub(crate) fn new(
+    pub(super) fn new(
         ctx: &mut BuildContext,
         owner: gfx_ui::ids::ElementId,
         visibility_progress: &StateCell<f32>,
@@ -248,7 +248,7 @@ impl ScrollBarMotion {
         );
     }
 
-    pub(crate) fn owner_pointer_enter<Event>(&self, ctx: &mut EventCtx<Event>) {
+    pub(super) fn owner_pointer_enter<Event>(&self, ctx: &mut EventCtx<Event>) {
         self.activity.enter_owner();
         if let Some(animation) = self.wheel_hide_animation {
             ctx.cancel_animation(animation);
@@ -256,7 +256,7 @@ impl ScrollBarMotion {
         self.reveal(ctx);
     }
 
-    pub(crate) fn scrollbar_pointer_enter<Event>(&self, ctx: &mut EventCtx<Event>) {
+    pub(super) fn scrollbar_pointer_enter<Event>(&self, ctx: &mut EventCtx<Event>) {
         self.activity.enter_scrollbar();
         if let Some(animation) = self.wheel_hide_animation {
             ctx.cancel_animation(animation);
@@ -265,7 +265,7 @@ impl ScrollBarMotion {
         self.set_expanded(ctx, self.activity.expansion_requested());
     }
 
-    pub(crate) fn owner_pointer_leave<Event>(&self, ctx: &mut EventCtx<Event>) {
+    fn owner_pointer_leave<Event>(&self, ctx: &mut EventCtx<Event>) {
         self.activity.leave_owner();
         if !self.activity.drag_active.get() {
             self.set_expanded(ctx, self.activity.expansion_requested());
@@ -275,7 +275,7 @@ impl ScrollBarMotion {
         }
     }
 
-    pub(crate) fn owner_pointer_leave_if_outside<Event>(
+    pub(super) fn owner_pointer_leave_if_outside<Event>(
         &self,
         ctx: &mut EventCtx<Event>,
         hover_areas: &[gfx_ui::ids::ElementId],
@@ -287,7 +287,7 @@ impl ScrollBarMotion {
         }
     }
 
-    pub(crate) fn scrollbar_pointer_leave_if_outside<Event>(
+    pub(super) fn scrollbar_pointer_leave_if_outside<Event>(
         &self,
         ctx: &mut EventCtx<Event>,
         scrollbar: gfx_ui::ids::ElementId,
@@ -302,7 +302,7 @@ impl ScrollBarMotion {
         self.owner_pointer_leave_if_outside(ctx, hover_areas, x, y);
     }
 
-    pub(crate) fn drag_start<Event>(&self, ctx: &mut EventCtx<Event>) {
+    pub(super) fn drag_start<Event>(&self, ctx: &mut EventCtx<Event>) {
         if !self.activity.owner_visible.get() {
             return;
         }
@@ -321,7 +321,7 @@ impl ScrollBarMotion {
         self.set_expanded(ctx, self.activity.expansion_requested());
     }
 
-    pub(crate) fn drag_end_if_outside<Event>(
+    pub(super) fn drag_end_if_outside<Event>(
         &self,
         ctx: &mut EventCtx<Event>,
         scrollbar: gfx_ui::ids::ElementId,
@@ -338,7 +338,7 @@ impl ScrollBarMotion {
         }
     }
 
-    pub(crate) fn wheel_activity<Event>(&self, ctx: &mut EventCtx<Event>) {
+    pub(super) fn wheel_activity<Event>(&self, ctx: &mut EventCtx<Event>) {
         if !self.activity.owner_visible.get() {
             return;
         }
@@ -352,7 +352,7 @@ impl ScrollBarMotion {
         }
     }
 
-    pub(crate) fn activate(&self) {
+    pub(super) fn activate(&self) {
         self.activity.activate();
         self.reveal_running.set(false);
         self.visibility_progress
@@ -360,7 +360,7 @@ impl ScrollBarMotion {
         self.expansion_progress.set_if_changed(0.0);
     }
 
-    pub(crate) fn deactivate<Event>(&self, ctx: &mut EventCtx<Event>) {
+    pub(super) fn deactivate<Event>(&self, ctx: &mut EventCtx<Event>) {
         self.activity.deactivate();
         if let Some(animation) = self.show_animation {
             ctx.cancel_animation(animation);

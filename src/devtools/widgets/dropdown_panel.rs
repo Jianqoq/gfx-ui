@@ -19,7 +19,6 @@ use gfx_ui::{
 use crate::devtools::widgets::popover::{
     PopoverPadding, PopoverPlacement, PopoverStyleArgs, resolve_position_with_opposite_gap,
 };
-use crate::devtools::widgets::scroll_bar::ScrollBarMotion;
 
 mod state;
 use crate::devtools::widgets::popup_motion::PopupMotion;
@@ -48,7 +47,6 @@ pub(crate) struct DropdownPanelOpenEvent {
     pub(crate) list_id: ElementId,
     pub(crate) transition: MotionPolicy,
     pub(crate) show: StateCell<bool>,
-    pub(crate) scroll_bar_motion: Option<ScrollBarMotion>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -237,12 +235,8 @@ pub(crate) fn wire_open_transition<W: Widget + StyleExt, L: Widget>(
         let state = state.clone();
         let motion = motion.clone();
         let show = events.show.clone();
-        let scroll_bar_motion = events.scroll_bar_motion.clone();
         move |ctx| {
             if show.get_val() {
-                if let Some(scroll_bar_motion) = &scroll_bar_motion {
-                    scroll_bar_motion.activate();
-                }
                 open_panel(ctx, &state, &mounted_anchor, events.list_id)?;
                 motion.resume();
             }
@@ -255,22 +249,13 @@ pub(crate) fn wire_open_transition<W: Widget + StyleExt, L: Widget>(
         let state = state.clone();
         let motion = motion.clone();
         let show = events.show.clone();
-        let scroll_bar_motion = events.scroll_bar_motion.clone();
         move |ctx| {
             if ctx.event.visible && show.get_val() {
-                if let Some(scroll_bar_motion) = &scroll_bar_motion {
-                    scroll_bar_motion.activate();
-                }
                 open_panel(ctx, &state, &visible_anchor, events.list_id)?;
                 motion.resume();
             } else {
                 ctx.deactivate_dismiss_scope(visible_anchor.trigger);
                 motion.suspend();
-                if let Some(scroll_bar_motion) = &scroll_bar_motion {
-                    // Root-cause cleanup: a delayed fade owned by a hidden panel cannot advance,
-                    // so cancel it at the same visibility boundary that cancels panel motion.
-                    scroll_bar_motion.deactivate(ctx);
-                }
             }
             Ok(())
         }

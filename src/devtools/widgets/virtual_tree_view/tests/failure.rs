@@ -53,17 +53,9 @@ fn controllers_do_not_keep_a_failed_view_alive_and_do_not_require_clone_items() 
             TreeNode::leaf("duplicate", NotClone),
             TreeNode::leaf("duplicate", NotClone),
         ]);
-        assert!(
-            controller
-                .reveal_node("duplicate", VirtualTreeRevealAlignment::Nearest)
-                .is_err()
-        );
+        assert!(controller.reveal_node("duplicate").is_err());
         drop(tree);
-        assert!(
-            !controller
-                .reveal_node("valid", VirtualTreeRevealAlignment::Nearest)
-                .unwrap()
-        );
+        assert!(!controller.reveal_node("valid").unwrap());
         let mut root = Rect::build(ctx).unwrap();
         settled_semantic_snapshot(root.as_mut(), ctx, (100.0, 100.0)).unwrap();
     });

@@ -101,9 +101,12 @@ or reparent operations. Layout elements that remain in the trace but publish no 
 selectable with zero overlay bounds; missing paint geometry is not evidence that the
 trace row was detached. Selecting an element on the inspected application surface expands its
 ancestor path in Elements and places the complete selected row at the bottom of that viewport;
-activating a row inside Elements preserves the user's current scroll position. Both panes use the
-public `ScrollArea` implementation.
-Its Layout editor writes typed Taffy overrides through the shared `DevtoolsSession`. The Style tab
+activating a row inside Elements preserves the user's current scroll position. Both panes and the
+dropdowns share the private vertical `ScrollArea`. A single overlay bar preserves the full
+content width and owns scrolling. The tree anchors logical rows because recycled widgets can
+change identity. Ordinary content anchors visible descendants after scrolling.
+
+The Layout editor writes typed Taffy overrides through the shared `DevtoolsSession`. The Style tab
 uses a primitive-owned property schema: `Rect` currently publishes opacity and four independent
 corner radii, while `Text` publishes font size, line height, and letter spacing. Unsupported rows
 are omitted instead of disabled, so adding another primitive adapter extends the schema without a
@@ -227,6 +230,23 @@ To check the installation, open a fresh non-elevated shell without a layer path 
 run `cargo test --release --features vulkan --lib rendering::gpu -- --test-threads=1`.
 Run desktop suites one backend at a time to isolate window and GPU contention from loader
 errors.
+
+If several Windows Vulkan tests stall during concurrent startup or teardown, run the full
+suite serially with the same validation layer. This is a diagnostic workaround. Simultaneous
+native windows can exercise shared driver and overlay code across independent test threads.
+A passing run after excluding one overlay does not establish the cause of an intermittent hang.
+
+```powershell
+cargo test --locked --release --workspace --features vulkan,native-window-tests -- --test-threads=1
+```
+
+On a Windows system with RivaTuner Statistics Server and GamePP, parallel tests stalled with
+either overlay still loaded. To isolate both for one run, use the opt-out variables from their
+Vulkan layer manifests. This keeps Khronos validation active and leaves system settings alone.
+
+```powershell
+cargo test --locked --release --workspace --features vulkan,native-window-tests --config "env.DISABLE_RTSS_LAYER='1'" --config "env.DISABLE_GAMEPP_LAYER='1'"
+```
 
 For the native frame regression, honor temporary frame deferrals while previous presents retire.
 After injecting a configuration error, acquisition must report the latched failure immediately.

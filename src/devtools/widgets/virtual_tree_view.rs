@@ -31,7 +31,7 @@ mod controller;
 mod interaction;
 mod projection;
 
-pub use controller::{VirtualTreeRevealAlignment, VirtualTreeViewController};
+pub use controller::VirtualTreeViewController;
 
 use interaction::{
     TreeKeyCommand, activation_index, ensure_index_visible, is_tree_activation_key,

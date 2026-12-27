@@ -143,13 +143,7 @@ fn duplicate_ids_in_collapsed_nodes_are_rejected_and_later_invalid_sources_recov
         );
         assert_eq!(scroll.content.projection.highlighted.get_val(), Some(0));
         assert!(scroll.content.projection.errors.check().is_err());
-        assert!(
-            scroll
-                .content
-                .controller()
-                .reveal_node("valid", VirtualTreeRevealAlignment::Nearest)
-                .is_err()
-        );
+        assert!(scroll.content.controller().reveal_node("valid").is_err());
         for _ in 0..2 {
             assert!(settled_semantic_snapshot(scroll.as_mut(), ctx, (100.0, 100.0)).is_err());
         }

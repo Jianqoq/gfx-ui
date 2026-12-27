@@ -6,9 +6,7 @@ use std::{
 
 use crate::devtools::widgets::{
     scroll_area::ScrollAreaController,
-    virtual_tree_view::{
-        TreeNode, VirtualTreeRevealAlignment, VirtualTreeView, VirtualTreeViewController,
-    },
+    virtual_tree_view::{TreeNode, VirtualTreeView, VirtualTreeViewController},
 };
 use gfx_ui::{
     build::{BuildContext, ElementSetup, Widget},
@@ -381,7 +379,7 @@ fn reveal_key(
     controller: &VirtualTreeViewController<DevtoolsTreeItem>,
 ) -> anyhow::Result<()> {
     if let Some(key) = key {
-        controller.reveal_node(&key.to_string(), VirtualTreeRevealAlignment::End)?;
+        controller.reveal_node(&key.to_string())?;
     }
     Ok(())
 }

@@ -25,7 +25,6 @@ fn panel_positioning_observes_both_panel_and_content_layout() {
                 list_id,
                 transition: MotionPolicy::Instant,
                 show: StateCell::new(false),
-                scroll_bar_motion: None,
             },
         )
         .unwrap();

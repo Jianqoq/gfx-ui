@@ -2,105 +2,79 @@ use std::rc::Rc;
 
 use gfx_ui::{
     build::{ElementSetup, Widget},
+    elements::Rect,
     interaction::{
         hit_test::rect::Rect as HitRect,
         spatial_index::{ClipRegion, Region},
     },
+    layout::StyleExt,
     lib::peniko::kurbo::Affine,
+    prelude::px,
     props::BorderRadius,
-    testing::{pointer_handler_counts, with_build_context},
+    testing::{pointer_handler_counts, settled_semantic_snapshot, with_build_context},
 };
 
-use super::{ScrollArea, ScrollAreaStyle, ScrollBarPlacement, ScrollBarVisibility};
-use super::{horizontal_axis_metrics, inherited_clip_contains};
+use super::{ScrollArea, ScrollAreaStyle, ScrollBarVisibility, inherited_clip_contains};
+
+// A disabled horizontal rail still allocated a widget and installed a second scroll target.
+// Inspector panes only scroll vertically, even when a label is wider than its viewport.
+#[test]
+fn inspector_scrolls_vertically_without_allocating_a_horizontal_rail() {
+    with_build_context(|ctx| {
+        let mut area = ScrollArea::<Rect>::build(ctx).unwrap();
+        area.width(px(160.0)).height(px(100.0)).pad_left(px(12.0));
+        area.content
+            .width(px(320.0))
+            .height(px(300.0))
+            .flex_shrink(0.0);
+        settled_semantic_snapshot(area.as_mut(), ctx, (160.0, 100.0)).unwrap();
+        let controller = area.controller();
+        let viewport = controller.viewport().unwrap();
+        assert_eq!((viewport.x, viewport.y), (12.0, 0.0));
+        assert_eq!((viewport.width, viewport.height), (148.0, 100.0));
+        assert_eq!(controller.vertical_controller().max_offset(), 200.0);
+        assert_eq!(
+            ctx.tree.children(area.id()).unwrap(),
+            [area.content.id(), area.vertical.id()]
+        );
+    });
+}
 
 #[test]
-fn rejected_complete_style_preserves_axes_placement_and_scrollbar_geometry() {
-    use gfx_ui::{elements::Empty, testing::semantic_snapshot};
+fn rejected_scrollbar_style_preserves_the_live_hit_target() {
     with_build_context(|ctx| {
-        let mut area = ScrollArea::<Empty>::build(ctx).unwrap();
-        area.setup_styles(ScrollAreaStyle {
-            axes: super::ScrollAxes::Both,
-            placement: ScrollBarPlacement::Gutter,
-            ..ScrollAreaStyle::default()
-        })
-        .unwrap();
-        let width = area.scrollbar_width.get_val();
-        for scroll_bar in [
+        let mut area = ScrollArea::<Rect>::build(ctx).unwrap();
+        area.width(px(100.0)).height(px(100.0));
+        area.content
+            .width(px(100.0))
+            .height(px(400.0))
+            .flex_shrink(0.0);
+        let style = ScrollAreaStyle::default();
+        area.setup_styles(style).unwrap();
+        settled_semantic_snapshot(area.as_mut(), ctx, (100.0, 100.0)).unwrap();
+        assert_eq!(area.controller().vertical_controller().max_offset(), 300.0);
+        let target = area.vertical.thumb_target.get_base().get_size();
+        assert_eq!(target.0, style.scroll_bar.hit_thickness);
+        for invalid in [
             super::ScrollBarStyle {
                 hit_thickness: f32::NAN,
-                ..super::ScrollBarStyle::default()
+                ..style.scroll_bar
             },
             super::ScrollBarStyle {
                 hover_thickness: 20.0,
-                ..super::ScrollBarStyle::default()
+                ..style.scroll_bar
             },
         ] {
             assert!(
                 area.setup_styles(ScrollAreaStyle {
-                    axes: super::ScrollAxes::Horizontal,
-                    placement: ScrollBarPlacement::Overlay,
-                    scroll_bar,
-                    ..ScrollAreaStyle::default()
+                    scroll_bar: invalid,
+                    ..style
                 })
                 .is_err()
             );
-            assert_eq!(area.axes, super::ScrollAxes::Both);
-            assert_eq!(area.placement, ScrollBarPlacement::Gutter);
-            assert_eq!(area.scrollbar_width.get_val(), width);
-            semantic_snapshot(area.as_mut(), ctx, (100.0, 100.0)).unwrap();
+            settled_semantic_snapshot(area.as_mut(), ctx, (100.0, 100.0)).unwrap();
+            assert_eq!(area.vertical.thumb_target.get_base().get_size(), target);
         }
-        area.setup_styles(ScrollAreaStyle {
-            axes: super::ScrollAxes::Horizontal,
-            placement: ScrollBarPlacement::Overlay,
-            ..ScrollAreaStyle::default()
-        })
-        .unwrap();
-        assert_eq!(area.axes, super::ScrollAxes::Horizontal);
-        assert_eq!(area.placement, ScrollBarPlacement::Overlay);
-    });
-}
-
-#[test]
-fn rejected_scrollbar_style_does_not_change_reserved_width_or_poison_the_frame() {
-    use gfx_ui::{elements::Empty, testing::semantic_snapshot};
-    with_build_context(|ctx| {
-        let mut area = ScrollArea::<Empty>::build(ctx).unwrap();
-        let width = area.scrollbar_width.get_val();
-        for style in [
-            super::ScrollBarStyle {
-                hit_thickness: f32::NAN,
-                ..super::ScrollBarStyle::default()
-            },
-            super::ScrollBarStyle {
-                hover_thickness: 20.0,
-                ..super::ScrollBarStyle::default()
-            },
-        ] {
-            assert!(area.scroll_bar_style(style).is_err());
-            assert_eq!(area.scrollbar_width.get_val(), width);
-            semantic_snapshot(area.as_mut(), ctx, (100.0, 100.0)).unwrap();
-        }
-    });
-}
-
-#[test]
-fn invalid_authored_and_reactive_scroll_metrics_fail_the_frame_and_recover() {
-    use gfx_ui::{elements::Empty, testing::semantic_snapshot, var::StateCell};
-    with_build_context(|ctx| {
-        let mut area = ScrollArea::<Empty>::build(ctx).unwrap();
-        for invalid in [f32::NAN, f32::INFINITY, -1.0] {
-            area.scrollbar_width(invalid);
-            assert!(semantic_snapshot(area.as_mut(), ctx, (100.0, 100.0)).is_err());
-            area.scrollbar_width(8.0);
-            semantic_snapshot(area.as_mut(), ctx, (100.0, 100.0)).unwrap();
-        }
-        let inset = StateCell::new(0.0);
-        area.bind_horizontal_metrics_inset(&inset);
-        inset.set(f32::NAN);
-        assert!(semantic_snapshot(area.as_mut(), ctx, (100.0, 100.0)).is_err());
-        inset.set(0.0);
-        semantic_snapshot(area.as_mut(), ctx, (100.0, 100.0)).unwrap();
     });
 }
 
@@ -136,7 +110,6 @@ fn inherited_clip_rejects_hidden_viewport_pixels() {
 #[test]
 fn default_scrollbar_is_a_delayed_round_overlay() {
     let style = ScrollAreaStyle::default();
-    assert_eq!(style.placement, ScrollBarPlacement::Overlay);
     assert_eq!(style.scroll_bar.resting_thickness, 8.0);
     assert_eq!(style.scroll_bar.hover_thickness, 8.0);
     assert_eq!(style.scroll_bar.hit_thickness, 8.0);
@@ -154,13 +127,12 @@ fn default_scrollbar_is_a_delayed_round_overlay() {
     ));
 }
 
-// Regression: an OnHover scrollbar is a sibling of the viewport, so viewport-only hover wiring
-// cannot observe the pointer once the scrollbar itself wins hit testing. Dragging the hidden thumb
-// must also reveal it immediately.
+// The rail can win hit testing over the viewport. It and its drag thumb must keep the
+// overlay visible even when the viewport no longer receives pointer events.
 #[test]
 fn hover_visibility_is_wired_to_the_scrollbar_and_its_drag_thumb() {
     with_build_context(|ctx| {
-        let mut area = ScrollArea::<gfx_ui::elements::Rect>::build(ctx).unwrap();
+        let mut area = ScrollArea::<Rect>::build(ctx).unwrap();
         area.setup_styles(ScrollAreaStyle::default()).unwrap();
         area.setup_events(ctx, ()).unwrap();
 
@@ -187,7 +159,7 @@ fn hover_visibility_is_wired_to_the_scrollbar_and_its_drag_thumb() {
 #[test]
 fn persistent_scrollbar_still_wires_hover_when_its_thickness_animates() {
     with_build_context(|ctx| {
-        let mut area = ScrollArea::<gfx_ui::elements::Rect>::build(ctx).unwrap();
+        let mut area = ScrollArea::<Rect>::build(ctx).unwrap();
         area.setup_styles(ScrollAreaStyle {
             scroll_bar: super::ScrollBarStyle {
                 resting_thickness: 3.0,
@@ -209,24 +181,4 @@ fn persistent_scrollbar_still_wires_hover_when_its_thickness_animates() {
         assert!(vertical.hovered > 0 && vertical.hovered_out > 0);
         assert!(thumb.drag_started >= 2 && thumb.drag_ended > 0);
     });
-}
-
-#[test]
-fn fixed_horizontal_inset_uses_only_the_remaining_scrollable_viewport() {
-    assert_eq!(
-        horizontal_axis_metrics(300.0, 1_000.0, 200.0).unwrap(),
-        (100.0, 800.0)
-    );
-    assert_eq!(
-        horizontal_axis_metrics(300.0, 1_000.0, 0.0).unwrap(),
-        (300.0, 1_000.0)
-    );
-    assert_eq!(
-        horizontal_axis_metrics(300.0, 1_000.0, 300.0).unwrap(),
-        (0.0, 0.0)
-    );
-    assert_eq!(
-        horizontal_axis_metrics(300.0, 1_000.0, 400.0).unwrap(),
-        (0.0, 0.0)
-    );
 }

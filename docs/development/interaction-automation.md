@@ -2,15 +2,9 @@
 
 Input semantics, deterministic UI automation, and native accessibility integration.
 
-Gallery automation (`GFX_UI_AUTOMATION_TEST`, `GFX_UI_GALLERY_CAPTURE`, or
-`GFX_UI_GALLERY_CASE=column-reorder`) does not open Devtools automatically. Inspect mode
-consumes pointer input; attaching it during a component gesture can prevent the drag from
-starting. Interactive Gallery launches still open Devtools. The focused column-reorder case
-shares the full scenario's gesture and animation assertions. The row-reorder gesture
-waits for source-extraction layout motion before snapshotting its destination. Reading
-coordinates mid-animation races the next dispatched pointer event on faster or slower
-backends and can place it outside the final row; this is an automation geometry barrier,
-not a change to drag behavior.
+Inspect mode consumes pointer input. Leave it off during automated component gestures unless the
+scenario is testing inspection. Wait for layout motion to settle before sampling a drag destination.
+Reading coordinates mid-animation can place the next pointer event outside the final row.
 
 See [macOS and Metal](macos-metal.md) for AppKit event mapping and the
 `logical_size`, `resize_logical`, and `screenshot_logical` Retina APIs. Physical
@@ -241,7 +235,7 @@ pointer press/release ownership live separately in `scene/scene/event_dispatch.r
 `TabFocusController`. Each `TreeView` pool entry is a `RowSlot` containing its row, guide, focus
 ring, and binding, so adding or removing slot state cannot desynchronize parallel vectors.
 
-`gfx_components::button::Button` is the reference control contract: its model accepts reactive
+The archived `gfx_components::button::Button` illustrates the control contract. Its model accepts reactive
 availability, its palette covers every visual state, and its activation callback is input-source
 independent. New controls should follow the same state priority (`disabled` > `pressed` > `hover` >
 resting) and keyboard semantics.
@@ -377,7 +371,7 @@ The public `CommandCatalog::from_entries` and `from_commands` constructors enfor
 CommandId projection: first position determines presentation order, while a later enabled
 definition replaces an earlier disabled definition for that ID.
 
-`gfx_components::CommandPalette` is the product discovery surface. The application registers the
+In the archived `gfx_components::CommandPalette` design, discovery follows focus. The application registers the
 ordinary command and shortcut that call `CommandPaletteController::open`; the component must not
 reserve a hidden global shortcut. `open` snapshots the catalog before the palette modal changes the
 focus route. Search filters label, ID, and keywords, keeps disabled results visible, and presents
@@ -738,7 +732,7 @@ adjustment.
 
 ### Modal focus scopes
 
-`gfx_components::Modal` owns its `open` state and must be wired with `ModalEvents`. Its visibility
+The archived `gfx_components::Modal` owns its `open` state and uses `ModalEvents`. Its visibility
 hook activates a Scene focus scope after layout, when descendant availability is authoritative.
 Opening captures both the previous focus owner and its `focus_visible` modality, then focuses the
 configured initial target or the first enabled focusable descendant. Closing restores the captured
@@ -857,20 +851,13 @@ tree, screenshot, action order and outcomes. Reports contain no timing samples. 
 window and returns failure through `AppRunner::run`; `spawn_automation_scenario` leaves the window
 open for local inspection. An operation-level `.timeout(...)` never extends the enclosing scenario
 step deadline; cold-start scenarios must set `AutomationScenario::step_timeout` to at least their
-longest startup wait. The button example contains a reusable scenario.
+longest startup wait.
 
-Run the real scenario using:
-
-```powershell
-$env:GFX_UI_AUTOMATION_SCENARIO='1'
-cargo run --release -p gfx_components --example button
-```
-
-Run the same scenario as a self-closing CI test whose process status reflects the result:
+`tests/native_declared_child_clip.rs` uses a self-closing scenario and verifies rendered pixels.
+Run it on a Windows desktop with the DX12 backend.
 
 ```powershell
-$env:GFX_UI_AUTOMATION_TEST='1'
-cargo run --release -p gfx_components --example button
+cargo test --release -p gfx_ui --features dx12,native-window-tests --test native_declared_child_clip
 ```
 
 Attach stable IDs and accessible names through the shared `Widget` API. Standard controls already
@@ -1078,12 +1065,13 @@ layout. Custom virtual collections expose
 the same contract with `semantic_item_count` and `on_scroll_to_index` rather than adding
 automation-specific application commands.
 
-`ScrollArea` installs both wheel and semantic `ScrollBy` handlers on its clipped viewport during
-`build`, once per scrollbar state. Virtualized controls compose their content inside `ScrollArea`
-and read the area's controllers; they must not install a second scroll target or own parallel
-scrollbar state. The handlers may coexist for two
-axes: each consumes only its matching delta, so diagonal and deterministic two-axis scrolling
-update both controllers without duplicating offset arithmetic. A handler reads
+The private Devtools `ScrollArea` installs wheel and semantic `ScrollBy` handlers on its clipped
+viewport once during construction. Its single vertical controller handles both event types.
+Virtualized content shares that controller and leaves routing to the viewport. Horizontal input
+remains available for ancestor chaining and does not reveal the vertical overlay.
+
+A widget using the public axis controls may install both on one viewport. Each consumes only its
+matching delta, so diagonal scrolling can update both controllers. A handler reads
 `EventCtx::remaining_delta` and reports its actual same-direction consumption with
 `EventCtx::consume_delta`; `event` itself remains the original input so visual/activity observers
 do not depend on callback order. For device Wheel input, any non-zero boundary remainder continues
@@ -1113,13 +1101,9 @@ The lock also gates direct queued Wheel/semantic callbacks, while internal popup
 operable and application-owned controller setters remain independent. Neither registration adds
 frame polling or layout work; live availability is checked only on scroll input/reveal.
 
-Application-owned `ScrollAreaController::{scroll_to, scroll_by, ensure_visible}` and semantic
-`ScrollBy` dispatch share the same `ScrollController` range/clamping implementation. The area-level
-API uses positive offsets toward the right/down; semantic event deltas retain their content-motion
-sign described above and convert once at the axis controller. `ensure_visible` validates that the
-target belongs to the area's content subtree and uses the area's effective post-gutter viewport,
-not its outer border box. Its `EventCtx` path requests presentation when movement occurs, so an
-atomic Automation click cannot complete with a changed logical offset but stale visual geometry.
+Programmatic `ScrollController::set_offset` and semantic `ScrollBy` dispatch use the same range
+and clamping. Positive offsets move right or down. Semantic input uses the content-motion sign
+described above and converts once at the axis controller.
 
 Logical scroll offsets may retain fractional input so high-resolution devices accumulate motion
 without rounding in the wrong direction. Scene placement, public offset observation, and redraw
@@ -1299,8 +1283,8 @@ they must remain available while an ordinary application window has focus. The n
 that platform-neutral request to its topmost-window facility and keeps the utility surface outside
 the primary content rather than treating topmost status as an overlay.
 
-Linking `gfx_components` registers one detached Devtools window for the complete application; no
-Cargo feature is required. `AppRunner` creates a shared `DevtoolsSession` on the first runtime open
+`gfx_ui` provides a detached Devtools window for the application without an extra crate or feature.
+`AppRunner` creates a shared `DevtoolsSession` on the first runtime open
 and then attaches it to every application window reached by `App::visit`; applications do not
 construct, place, or route events to the inspector. The core type-erases only that concrete Window
 at the registration seam, then visits it alongside application windows for native events, redraw,
@@ -1404,16 +1388,12 @@ On Win32, the top-level window owns the client-sized surface. Build pipelines an
 first frame while hidden, then show the window and redraw its exposed DWM backing before returning
 to the event loop. Native move, resize, maximize, restore, and Snap use that same window.
 
-Use `gfx_components::window_title_bar::WindowTitleBar` when applications want the standard gfx_ui
-chrome. It centralizes native drag/control behavior and the reversible minimize, maximize, and close
-button hover/focus animations; the application supplies its title, SVG icon, palette, and close
-callback. The three controls use semantic activation and keyboard focus, while the drag region stays
-pointer-only so Enter or Space can never start an OS move loop. Its default desktop geometry is a
-32-logical-pixel bar with 46-pixel control targets, a 16-pixel app icon, and a 13-pixel title; apps
-may override those metrics through `WindowTitleBarStyle` when their platform or density requires it.
+The private Devtools `WindowTitleBar` uses semantic activation and keyboard focus for its
+window controls. Keep the drag region pointer-only so Enter or Space cannot start an OS move
+loop. The Windows caption tests cover maximize and restore on resizable windows.
 
 ```powershell
-cargo run --release -p gfx_components --example custom_title_bar
+cargo test --release -p gfx_ui --features dx12 --lib window::platform_window::tests::custom_caption
 ```
 
 ---
@@ -1573,8 +1553,7 @@ forward-index correction in header events.
 Keyboard, commands, accessibility,
 or application code may call the same controller methods. IDs must remain unique after external
 state replacement; mutations validate that invariant rather than silently moving an arbitrary
-duplicate. The runnable `gfx_components/examples/drag_drop.rs` includes a UiAction regression that
-performs the real pointer drag. `ReorderMotion` observes post-layout position changes and applies a
+duplicate. `ReorderMotion` observes post-layout position changes and applies a
 post-layout FLIP transform. `DragMotion` and `ReorderMotion` update that same motion channel during capture;
 cancel and failed drop animate back to the reserved slot, while successful drop retargets from the
 current visible sample when the authoritative order produces its new layout.

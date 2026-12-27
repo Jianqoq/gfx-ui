@@ -14,7 +14,7 @@ use gfx_ui::{
     var::{DerivedCell, ListModel, RowToken, StateCell},
 };
 
-use crate::devtools::widgets::scroll_area::{ScrollAnchor, ScrollAreaController};
+use crate::devtools::widgets::scroll_area::ScrollAreaController;
 
 const DEFAULT_ITEM_HEIGHT: f32 = 32.0;
 mod binding;
@@ -228,14 +228,7 @@ impl<Row: Widget + StyleExt> VirtualList<Row> {
         controller: ScrollAreaController,
     ) -> anyhow::Result<&mut Self> {
         self.binding.ensure_live()?;
-        anyhow::ensure!(
-            controller.owns_content(self.id()),
-            "VirtualList must attach its owning ScrollArea"
-        );
-        // Pool slots change logical identity while retaining their layout node IDs, so ordinary
-        // node-based anchoring would preserve the wrong item after recycling. VirtualList already
-        // restores its logical scroll anchor when the row height changes.
-        controller.set_anchor(ScrollAnchor::Disabled);
+        controller.attach_virtual_rows(self.id())?;
         self.scroll = Some(controller);
         self.rows_dirty.set(true);
         self.bg.get_base().request_redraw();
@@ -247,10 +240,6 @@ impl<Row: Widget + StyleExt> VirtualList<Row> {
         self.scroll
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("VirtualList must be attached to its owning ScrollArea"))
-    }
-
-    fn scroll_offset(&self) -> anyhow::Result<(f32, f32)> {
-        Ok(self.scroll_controller()?.offset())
     }
 
     /// Initialize each pooled row once and retain a handle to its changing logical index.

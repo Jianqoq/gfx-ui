@@ -50,7 +50,7 @@ fn height_resize_with_unchanged_rows_settles_in_one_pass() {
                         .collect::<Vec<_>>(),
                     row_ids
                 );
-                assert_eq!(area.controller().max_offset().1, 0.0);
+                assert_eq!(area.controller().vertical_controller().max_offset(), 0.0);
             }
         });
     }
@@ -95,7 +95,7 @@ fn viewport_width_change_updates_scroll_extent_before_presentation() {
                 area.content.scroll_extent.get_size().0,
                 area.controller().viewport().unwrap().width
             );
-            assert_eq!(area.controller().max_offset().0, 0.0);
+            assert_eq!(area.controller().viewport().unwrap().width, width);
         }
     });
 }
@@ -122,12 +122,15 @@ fn growing_viewport_repopulates_rows_at_clamped_scroll_offset() {
         let mut area = area(ctx, &items);
         area.height(px(100.0));
         settled_semantic_snapshot(area.as_mut(), ctx, (200.0, 100.0)).unwrap();
-        area.controller().scroll_to(0.0, 1900.0).unwrap();
+        area.controller()
+            .vertical_controller()
+            .set_offset(1900.0)
+            .unwrap();
         settled_semantic_snapshot(area.as_mut(), ctx, (200.0, 100.0)).unwrap();
         area.height(px(500.0));
         assert!(semantic_snapshot(area.as_mut(), ctx, (200.0, 500.0)).is_err());
         settled_semantic_snapshot(area.as_mut(), ctx, (200.0, 500.0)).unwrap();
-        assert_eq!(area.controller().offset().1, 1500.0);
+        assert_eq!(area.controller().offset(), 1500.0);
         let active = &area.content.slots[..area.content.active_row_count];
         assert!(active[0].binding.index().unwrap() <= 75);
         assert_eq!(active.last().unwrap().binding.index(), Some(99));
@@ -147,12 +150,12 @@ fn changing_row_height_preserves_the_leading_row_and_intra_row_offset() {
 
         area.content.item_height(30.0).unwrap();
         settled_semantic_snapshot(area.as_mut(), ctx, size).unwrap();
-        assert_eq!(area.controller().offset().1, 65.0);
+        assert_eq!(area.controller().offset(), 65.0);
 
         area.content.item_height(25.0).unwrap();
         area.content.requested_scroll_offset.set(Some(200.0));
         settled_semantic_snapshot(area.as_mut(), ctx, size).unwrap();
-        assert_eq!(area.controller().offset().1, 200.0);
+        assert_eq!(area.controller().offset(), 200.0);
     });
 }
 

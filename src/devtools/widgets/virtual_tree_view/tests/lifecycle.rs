@@ -16,11 +16,7 @@ fn removing_a_retained_tree_retires_its_failed_projection_and_controller() {
         assert!(tree.projection.errors.check().is_err());
         tree.drop_widget(ctx).unwrap();
         tree.projection.errors.check().unwrap();
-        assert!(
-            !controller
-                .reveal_node("accepted", VirtualTreeRevealAlignment::Nearest)
-                .unwrap()
-        );
+        assert!(!controller.reveal_node("accepted").unwrap());
         items.set(vec![TreeNode::leaf("later", ())]);
         assert_eq!(tree.projection.flat_rows.get_ref()[0].node_id, "accepted");
         assert!(

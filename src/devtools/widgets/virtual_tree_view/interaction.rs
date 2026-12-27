@@ -78,7 +78,7 @@ pub(super) fn ensure_index_visible(
     index: usize,
     row_height: f32,
 ) -> anyhow::Result<()> {
-    let current = scroll.offset().1;
+    let current = scroll.offset();
     let viewport = scroll
         .viewport()
         .ok_or_else(|| anyhow::anyhow!("virtual tree viewport has not completed layout"))?

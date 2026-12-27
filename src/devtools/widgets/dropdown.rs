@@ -21,9 +21,7 @@ use crate::devtools::widgets::dropdown_panel::{
     hit_test_panel_portals, render_panel_drag_preview, render_panel_portals, shows_scroll_bar,
     wire_dropdown_trigger, wire_open_transition,
 };
-use crate::devtools::widgets::scroll_area::{
-    ScrollArea, ScrollAreaStyle, ScrollAxes, ScrollBarPlacement,
-};
+use crate::devtools::widgets::scroll_area::{ScrollArea, ScrollAreaStyle};
 use crate::devtools::widgets::scroll_bar::ScrollBarStyle;
 
 pub struct DropdownStyleArgs {
@@ -317,7 +315,6 @@ impl<Trigger: Widget, Row: Widget + ElementSetup> Dropdown<Trigger, Row> {
                 list_id,
                 transition,
                 show: self.show.clone(),
-                scroll_bar_motion: None,
             },
         )
     }
@@ -336,8 +333,6 @@ impl<Trigger: Widget, Row: Widget + ElementSetup> ElementSetup for Dropdown<Trig
         let scroll_bar = style.scroll_bar.validate()?;
         self.panel.set_max_height(style.max_height)?;
         self.list_area.setup_styles(ScrollAreaStyle {
-            axes: ScrollAxes::Vertical,
-            placement: ScrollBarPlacement::Overlay,
             scroll_bar,
             ..ScrollAreaStyle::default()
         })?;

@@ -5,14 +5,14 @@ use std::time::Duration;
 use gfx_ui::{
     Color, MotionPolicy,
     build::{BuildContext, Widget},
-    elements::{ScrollAxis, ScrollBar},
+    elements::ScrollBarY,
     props::BorderRadius,
     var::{CheckedDerivedCell, DerivedCell, StateCell},
 };
 
 mod motion;
 
-pub(crate) use motion::ScrollBarMotion;
+use motion::ScrollBarMotion;
 
 /// Controls when scrollbar chrome is painted.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -133,8 +133,8 @@ impl ScrollBarVisual {
         }
     }
 
-    pub(crate) fn attach<D: ScrollAxis>(
-        scroll_bar: &mut ScrollBar<D>,
+    pub(crate) fn attach(
+        scroll_bar: &mut ScrollBarY,
         ctx: &mut BuildContext,
     ) -> gfx_ui::errors::Result<Self> {
         let visual = Self::new(ctx);
@@ -171,12 +171,8 @@ impl ScrollBarVisual {
         self.base_track_color.set(color);
     }
 
-    pub(crate) fn apply_style<D: ScrollAxis>(
-        &mut self,
-        scroll_bar: &mut ScrollBar<D>,
-        style: ScrollBarStyle,
-    ) {
-        // Public style entry points validate before changing either axis or component state.
+    pub(crate) fn apply_style(&mut self, scroll_bar: &mut ScrollBarY, style: ScrollBarStyle) {
+        // ScrollArea validates the entire style before changing the bar.
         self.apply_visibility(style.visibility);
         self.apply_thickness(style);
         scroll_bar
@@ -216,14 +212,14 @@ impl ScrollBarVisual {
         });
     }
 
-    pub(crate) fn wire<D: ScrollAxis>(
+    pub(crate) fn wire(
         &self,
-        scroll_bar: &mut ScrollBar<D>,
+        scroll_bar: &mut ScrollBarY,
         viewport: &mut impl Widget,
         ctx: &mut BuildContext,
-    ) -> Option<ScrollBarMotion> {
+    ) {
         if self.visibility == ScrollBarVisibility::Always && !self.expands {
-            return None;
+            return;
         }
 
         let motion = ScrollBarMotion::new(
@@ -271,7 +267,6 @@ impl ScrollBarVisual {
             Ok(())
         });
         let drag_motion = motion.clone();
-        let scrollbar_id = scroll_bar.id();
         scroll_bar.thumb_target.on_drag_ended(ctx, move |ctx| {
             drag_motion.drag_end_if_outside(
                 ctx,
@@ -285,12 +280,8 @@ impl ScrollBarVisual {
         let wheel_motion = motion.clone();
         let wheel_scroll = scroll_bar.controller();
         viewport.on_wheel(ctx, move |ctx| {
-            // A viewport can own both axes. Gate activity by this axis's delta so a vertical wheel
-            // does not reveal the horizontal thumb (or vice versa) merely because it can scroll.
-            if has_scroll_activity(
-                wheel_scroll.max_offset(),
-                D::delta(ctx.event.delta_x, ctx.event.delta_y),
-            )? {
+            // A horizontal wheel gesture must not reveal this vertical overlay.
+            if has_scroll_activity(wheel_scroll.max_offset(), ctx.event.delta_y)? {
                 wheel_motion.wheel_activity(ctx);
             }
             Ok(())
@@ -298,15 +289,20 @@ impl ScrollBarVisual {
         let thumb_wheel_motion = motion.clone();
         let thumb_wheel_scroll = scroll_bar.controller();
         scroll_bar.on_wheel(ctx, move |ctx| {
-            if has_scroll_activity(
-                thumb_wheel_scroll.max_offset(),
-                D::delta(ctx.event.delta_x, ctx.event.delta_y),
-            )? {
+            if has_scroll_activity(thumb_wheel_scroll.max_offset(), ctx.event.delta_y)? {
                 thumb_wheel_motion.wheel_activity(ctx);
             }
             Ok(())
         });
-        Some(motion)
+        motion.activate();
+        viewport.on_visible(ctx, move |ctx| {
+            if ctx.event.visible {
+                motion.activate();
+            } else {
+                motion.deactivate(ctx);
+            }
+            Ok(())
+        });
     }
 }
 

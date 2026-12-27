@@ -128,7 +128,7 @@ impl<Row: Widget + StyleExt> Widget for VirtualList<Row> {
         let viewport = self.scroll_controller()?.viewport();
         let width = viewport.map(|viewport| viewport.width);
         self.reset_row_pool(ctx)?;
-        let current_offset = self.scroll_controller()?.offset().1;
+        let current_offset = self.scroll_controller()?.offset();
         let extents = RowExtents::new(self.item_count(), self.item_height)?;
         let previous = self.extents.replace(extents);
         // Explicit tree navigation wins over preserving the leading row on resize.
@@ -255,7 +255,7 @@ impl<Row: Widget + StyleExt> Widget for VirtualList<Row> {
                 "owning ScrollArea must publish its viewport before virtual content scene layout"
             )
         })?;
-        let scroll_y = self.scroll_offset()?.1;
+        let scroll_y = self.scroll_controller()?.offset();
         // Retry only when the committed viewport changes the rows or the scroll extent.
         if self.prepared_width != Some(viewport.width)
             || self.prepared_range != self.viewport_range(Some(viewport), scroll_y)

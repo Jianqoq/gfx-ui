@@ -146,7 +146,6 @@ mod tests {
     fn visible_and_collapsed_ranges_do_not_request_a_position_change() {
         assert_eq!(reveal_offset(-12.0, 0.0, 100.0, 20.0, 10.0).unwrap(), None);
         assert_eq!(reveal_offset(42.0, 0.0, 0.0, 200.0, 20.0).unwrap(), None);
-        assert_eq!(reveal_offset(100.0, 20.0, 80.0, 0.0, 140.0).unwrap(), None);
     }
 
     #[test]
@@ -161,5 +160,35 @@ mod tests {
         );
         assert!(reveal_offset(42.0, 0.0, -1.0, 20.0, 10.0).is_err());
         assert!(reveal_offset(42.0, 0.0, 0.0, f32::NAN, 10.0).is_err());
+        let offset = reveal_offset(42.0, f32::MAX, f32::MAX, 0.0, 20.0)
+            .unwrap()
+            .unwrap();
+        assert!(offset.is_finite() && offset < 0.0);
+    }
+
+    #[test]
+    fn ensure_visible_uses_the_minimum_offset_change() {
+        assert_eq!(
+            reveal_offset(100.0, 20.0, 80.0, 10.0, 20.0).unwrap(),
+            Some(90.0)
+        );
+        assert_eq!(
+            reveal_offset(100.0, 20.0, 80.0, 90.0, 30.0).unwrap(),
+            Some(120.0)
+        );
+        assert_eq!(reveal_offset(100.0, 20.0, 80.0, 30.0, 20.0).unwrap(), None);
+    }
+
+    #[test]
+    fn a_target_covering_the_viewport_does_not_jump_between_edges() {
+        assert_eq!(reveal_offset(100.0, 20.0, 80.0, 0.0, 140.0).unwrap(), None);
+        assert_eq!(
+            reveal_offset(100.0, 20.0, 80.0, 90.0, 140.0).unwrap(),
+            Some(170.0)
+        );
+        assert_eq!(
+            reveal_offset(100.0, 20.0, 80.0, -80.0, 120.0).unwrap(),
+            Some(40.0)
+        );
     }
 }
