@@ -1,20 +1,22 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { unstable_dev } from "wrangler";
 
-async function render() {
-  const workerUrl = new URL("../dist/server/index.js", import.meta.url);
-  workerUrl.searchParams.set("test", `${process.pid}-${Date.now()}`);
-  const { default: worker } = await import(workerUrl.href);
-  return worker.fetch(
-    new Request("http://localhost/", { headers: { accept: "text/html" } }),
-    { ASSETS: { fetch: async () => new Response("Not found", { status: 404 }) } },
-    { waitUntil() {}, passThroughOnException() {} },
-  );
-}
-
-test("server-renders the component archive with navigation and themes", async () => {
-  const response = await render();
+test("server-renders the component archive with navigation and themes", async (t) => {
+  // The production bundle imports cloudflare:workers. Run the built entry in
+  // the local Workers runtime so its platform imports and assets are exercised.
+  const worker = await unstable_dev("dist/server/index.js", {
+    config: "dist/server/wrangler.json",
+    local: true,
+    ip: "127.0.0.1",
+    port: 0,
+    persist: false,
+    logLevel: "error",
+    experimental: { disableDevRegistry: true, watch: false },
+  });
+  t.after(() => worker.stop());
+  const response = await worker.fetch("/", { headers: { accept: "text/html" } });
   assert.equal(response.status, 200);
   assert.match(response.headers.get("content-type") ?? "", /^text\/html\b/i);
 
@@ -34,6 +36,10 @@ test("server-renders the component archive with navigation and themes", async ()
   assert.match(html, /ButtonStyle/);
   assert.match(html, /gfx-ui-docs-theme/);
   assert.match(html, /href="\/licenses\.txt"/);
+
+  const licenses = await worker.fetch("/licenses.txt");
+  assert.equal(licenses.status, 200);
+  assert.equal(await licenses.text(), await readFile(new URL("../public/licenses.txt", import.meta.url), "utf8"));
 });
 
 test("publishes font and bundled code notices with the client", async () => {
@@ -48,7 +54,7 @@ test("publishes font and bundled code notices with the client", async () => {
       const id = `${name}@${version}`;
       assert.ok(notices.includes(id), `Review the license for ${id}`);
       // The published plugin omits its repository's MIT file.
-      if (!text && id === "@vitejs/plugin-rsc@0.5.26") {
+      if (!text && id === "@vitejs/plugin-rsc@0.5.41") {
         assert.ok(notices.includes("Yuxi (Evan) You and Vite contributors"));
       } else {
         assert.ok(text && notices.includes(normalize(text)), `Missing license text for ${id}`);
