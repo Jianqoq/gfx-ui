@@ -39,21 +39,19 @@ pub(super) fn verify(gpu: &mut Gpu, window: &PlatformWindow) {
         fixture.body.translate(&translation).opacity(&alpha);
         let x = MotionValue::new(0.0).unwrap();
         let opacity = MotionValue::new(1.0).unwrap();
-        let output = translation.clone();
         build
             .motion(fixture.body.id())
             .unwrap()
             .bind(&x, move |value| {
-                output.set_if_changed(Affine::translate((value, 0.0)));
+                translation.set_if_changed(Affine::translate((value, 0.0)));
                 Ok(())
             })
             .unwrap();
-        let output = alpha.clone();
         build
             .motion(fixture.body.id())
             .unwrap()
             .bind(&opacity, move |value| {
-                output.set_if_changed(value as f32);
+                alpha.set_if_changed(value as f32);
                 Ok(())
             })
             .unwrap();

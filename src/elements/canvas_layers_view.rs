@@ -432,14 +432,7 @@ impl Widget for CanvasLayersView {
     }
 
     fn contains_point(&self, pos: (f32, f32)) -> crate::errors::Result<bool> {
-        crate::elements::geometry::validate_size(self.props.base.get_size())?;
-        let Some(inverse) = self.props.base.hit_inverse(self.id())? else {
-            return Ok(false);
-        };
-        let local = inverse * Point::new(pos.0.into(), pos.1.into());
-        let (width, height) = self.props.base.get_size();
-        Ok((0.0..f64::from(width)).contains(&local.x)
-            && (0.0..f64::from(height)).contains(&local.y))
+        super::geometry::contains_box(self, pos, super::geometry::BoxEdges::HalfOpen)
     }
 
     fn hit_test(

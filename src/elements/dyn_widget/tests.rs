@@ -304,9 +304,8 @@ fn queued_mutations_apply_at_before_layout_and_completion_enqueue_waits_for_next
         let (first_id, first_ticket) = handle.push::<Rect>().unwrap();
         let second = Rc::new(RefCell::new(None));
         let callback_result = Rc::clone(&second);
-        let callback_handle = handle.clone();
         first_ticket.on_complete(move |_| {
-            *callback_result.borrow_mut() = Some(callback_handle.push::<Rect>().unwrap());
+            *callback_result.borrow_mut() = Some(handle.push::<Rect>().unwrap());
         });
 
         assert_eq!(host.len(), 0);
@@ -552,9 +551,8 @@ fn new_submission_changes_the_stamp_when_pending_count_is_unchanged() {
         let (_, first_ticket) = handle.push::<Rect>().unwrap();
         let second = Rc::new(RefCell::new(None));
         let callback_result = Rc::clone(&second);
-        let callback_handle = handle.clone();
         first_ticket.on_complete(move |_| {
-            *callback_result.borrow_mut() = Some(callback_handle.push::<Rect>().unwrap());
+            *callback_result.borrow_mut() = Some(handle.push::<Rect>().unwrap());
         });
         let initial_stamp = context.scene.dynamic_mutation_pending_stamp().unwrap();
         let redraw_signal = Rc::clone(context.redraw_signal);

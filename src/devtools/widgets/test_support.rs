@@ -6,58 +6,65 @@ use gfx_ui::{
     var::{CheckedDerived, CheckedDerivedCell, StateCell},
 };
 
-pub(crate) fn assert_cell_owner_retires<W: Widget, T: Copy + 'static>(
-    widget: &mut W,
-    ctx: &mut BuildContext<'_>,
-    output: CheckedDerivedCell<T>,
-) {
-    let source = StateCell::new(true);
-    let valid = source.clone();
-    let initial = output.get_val();
-    output.bind([source.dependency()], move || {
-        anyhow::ensure!(valid.get_val(), "owned computation failed");
-        Ok(initial)
-    });
-    assert_owner_retires(widget, ctx, source, || output.check());
+pub(super) trait CheckedOutput {
+    fn fail_when_false(&self, source: &StateCell<bool>);
+    fn failed(&self) -> bool;
 }
 
-pub(crate) fn assert_owner_retires_state<W: Widget, T: Clone + 'static>(
-    widget: &mut W,
-    ctx: &mut BuildContext<'_>,
-    output: CheckedDerived<T>,
-) {
-    let source = StateCell::new(true);
-    let valid = source.clone();
-    let initial = (*output.get()).clone();
-    output.bind([source.dependency()], move || {
-        anyhow::ensure!(valid.get_val(), "owned computation failed");
-        Ok(initial.clone())
-    });
-    assert_owner_retires(widget, ctx, source, || output.check());
+impl<T: Copy + 'static> CheckedOutput for CheckedDerivedCell<T> {
+    fn fail_when_false(&self, source: &StateCell<bool>) {
+        let valid = source.clone();
+        let initial = self.get_val();
+        self.bind([source.dependency()], move || {
+            anyhow::ensure!(valid.get_val(), "owned computation failed");
+            Ok(initial)
+        });
+    }
+
+    fn failed(&self) -> bool {
+        self.check().is_err()
+    }
+}
+
+impl<T: Clone + 'static> CheckedOutput for CheckedDerived<T> {
+    fn fail_when_false(&self, source: &StateCell<bool>) {
+        let valid = source.clone();
+        let initial = (*self.get()).clone();
+        self.bind([source.dependency()], move || {
+            anyhow::ensure!(valid.get_val(), "owned computation failed");
+            Ok(initial.clone())
+        });
+    }
+
+    fn failed(&self) -> bool {
+        self.check().is_err()
+    }
 }
 
 #[track_caller]
-fn assert_owner_retires<W: Widget>(
-    widget: &mut W,
+pub(super) fn assert_owner_retires(
+    outputs: &[&dyn CheckedOutput],
+    widget: &mut impl Widget,
     ctx: &mut BuildContext<'_>,
-    source: StateCell<bool>,
-    check: impl Fn() -> gfx_ui::errors::Result<()>,
 ) {
+    let source = StateCell::new(true);
+    for output in outputs {
+        output.fail_when_false(&source);
+    }
+    let check = |failed, stage| {
+        for (index, output) in outputs.iter().enumerate() {
+            assert_eq!(output.failed(), failed, "output {index} after {stage}");
+        }
+    };
     source.set(false);
-    assert!(check().is_err());
+    check(true, "source failure");
     widget.drop_events(ctx).unwrap();
-    assert!(
-        check().is_err(),
-        "event teardown must preserve the live computation"
-    );
+    check(true, "event teardown");
     widget.drop_widget(ctx).unwrap();
-    assert!(check().is_ok());
+    check(false, "widget removal");
     source.set(true);
     source.set(false);
-    assert!(
-        check().is_ok(),
-        "removed owners must detach their source computation"
-    );
+    check(false, "changing a detached source");
     let mut remaining = Rect::build(ctx).unwrap();
     semantic_snapshot(remaining.as_mut(), ctx, (20.0, 20.0)).unwrap();
     remaining.drop_widget(ctx).unwrap();

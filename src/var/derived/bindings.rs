@@ -1,16 +1,16 @@
 //! A computation is owned by its registered inputs; retained dispatches cannot keep it active.
 use super::super::{
-    WatchHandle,
+    Dependency, WatchHandle,
     watch::{Callback, NotificationNode},
 };
 use fxhash::FxHashMap;
 use std::{cell::RefCell, rc::Rc};
 
 #[derive(Clone, Default)]
-pub(super) struct Computation(Rc<()>);
+struct Computation(Rc<()>);
 
 impl Computation {
-    pub(super) fn callback<T: 'static>(
+    fn callback<T: 'static>(
         &self,
         compute: impl Fn() -> T + 'static,
         publish: impl Fn(T) + 'static,
@@ -51,15 +51,42 @@ impl Drop for BindingSet {
 pub(super) struct Bindings(Rc<BindingSet>);
 
 impl Bindings {
-    pub(super) fn insert(
+    pub(super) fn bind<T: 'static>(
+        &self,
+        source: &Rc<NotificationNode>,
+        target: &Rc<NotificationNode>,
+        compute: impl Fn() -> T + 'static,
+        publish: impl Fn(T) + 'static,
+    ) {
+        let computation = Computation::default();
+        let callback = computation.callback(compute, publish);
+        // Register before computing. A cycle must leave the old output and inputs intact.
+        self.insert(source, target, callback.clone(), computation);
+        callback();
+    }
+
+    pub(super) fn bind_inputs<T: 'static>(
+        &self,
+        inputs: impl IntoIterator<Item = Dependency>,
+        target: &Rc<NotificationNode>,
+        compute: impl Fn() -> T + 'static,
+        publish: impl Fn(T) + 'static,
+    ) {
+        // The initial value already exists. All inputs share one recomputation per batch.
+        let computation = Computation::default();
+        let callback = computation.callback(compute, publish);
+        for Dependency(source) in inputs {
+            self.insert(&source, target, callback.clone(), computation.clone());
+        }
+    }
+
+    fn insert(
         &self,
         source: &Rc<NotificationNode>,
         target: &Rc<NotificationNode>,
         callback: Callback,
         computation: Computation,
     ) {
-        // Validate and register before replacement: a rejected cycle preserves the old value
-        // and inputs. Every source retains its own registration even for a shared computation.
         let handle = source.watch_binding(target, callback, None);
         let retired = self.0.registrations.borrow_mut().insert(
             source.id(),

@@ -2,7 +2,8 @@
 use crate::{
     build::{BuildContext, Clippable, Widget},
     elements::{
-        Callout, CalloutSide, CalloutTail, Checkerboard, Circle, Empty, Icon, Rect, Svg, Triangle,
+        Callout, CalloutSide, CalloutTail, CanvasLayersView, CanvasView, Checkerboard, Circle,
+        Empty, Icon, Rect, Svg, Triangle,
     },
     hit_test::result::BoxHitTestResult,
     layout::StyleExt,
@@ -82,6 +83,8 @@ fn finite_collapsed_primitives_have_no_pointer_interior_and_recover_without_rela
         verify(Callout::build(ctx).unwrap().as_mut(), ctx);
         verify(Empty::build(ctx).unwrap().as_mut(), ctx);
         verify(Checkerboard::build(ctx).unwrap().as_mut(), ctx);
+        verify(CanvasView::build(ctx).unwrap().as_mut(), ctx);
+        verify(CanvasLayersView::build(ctx).unwrap().as_mut(), ctx);
         verify(Icon::build(ctx).unwrap().as_mut(), ctx);
         verify(Svg::build(ctx).unwrap().as_mut(), ctx);
     });
@@ -118,6 +121,33 @@ fn empty_pointer_target_tracks_the_full_transform_and_keeps_inclusive_edges() {
 
         transform.set(Affine::scale(f64::NAN));
         assert!(target.contains_point((5.0, 5.0)).is_err());
+    });
+}
+
+#[test]
+fn canvas_hits_exclude_the_far_edges_after_world_projection() {
+    use crate::rendering::backend::kurbo::Affine;
+    fn verify<W: Widget + StyleExt>(widget: &mut W, ctx: &mut BuildContext<'_>) {
+        widget.width(px(20.0)).height(px(10.0));
+        semantic_snapshot(widget, ctx, (64.0, 48.0)).unwrap();
+        let id = widget.id();
+        let transform = Affine::translate((4.0, 6.0)) * Affine::scale(2.0);
+        widget
+            .get_base_mut()
+            .set_transform(id, W::POSITION_DIRTY, transform);
+        assert!(widget.contains_point((4.0, 6.0)).unwrap());
+        assert!(widget.contains_point((43.5, 25.5)).unwrap());
+        assert!(!widget.contains_point((44.0, 10.0)).unwrap());
+        assert!(!widget.contains_point((10.0, 26.0)).unwrap());
+        assert!(!widget.contains_point((f32::NAN, 10.0)).unwrap());
+        widget
+            .get_base_mut()
+            .set_transform(id, W::POSITION_DIRTY, Affine::scale(f64::NAN));
+        assert!(widget.contains_point((10.0, 10.0)).is_err());
+    }
+    with_build_context(|ctx| {
+        verify(CanvasView::build(ctx).unwrap().as_mut(), ctx);
+        verify(CanvasLayersView::build(ctx).unwrap().as_mut(), ctx);
     });
 }
 

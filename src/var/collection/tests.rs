@@ -256,8 +256,7 @@ fn range_splice_journals_remain_contiguous_under_batching_and_reentry() {
     let rows = KeyedList::new([(0, 0), (1, 1), (2, 2)]).unwrap();
     let model = rows.model();
     let reentrant = rows.clone();
-    let once = Rc::new(Cell::new(false));
-    let ran = once.clone();
+    let ran = Cell::new(false);
     let _first = model.watch(move || {
         if !ran.replace(true) {
             reentrant.splice(0..0, [(5, 5)]).unwrap();

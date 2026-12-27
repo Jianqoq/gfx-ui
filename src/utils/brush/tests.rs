@@ -279,10 +279,11 @@ fn color_cell_brush_argument_keeps_derived_mapping_alive() {
 fn memory_image_brushes_validate_dimensions_and_share_a_stable_identity() {
     let image = ImageBrush::from_rgba8(2, 1, vec![1, 2, 3, 255, 4, 5, 6, 255]).unwrap();
     assert!(image.path().is_none());
-    assert_eq!(image, image.clone());
+    let shared = image.clone();
+    assert_eq!(image, shared);
     assert!(std::rc::Rc::ptr_eq(
         &image.image().unwrap(),
-        &image.clone().image().unwrap()
+        &shared.image().unwrap()
     ));
     assert!(Brush::Image(image).is_well_formed());
     assert!(ImageBrush::from_rgba8(0, 1, vec![]).is_err());
@@ -345,11 +346,13 @@ fn replacing_memory_pixels_keeps_one_renderer_slot_without_reusing_the_old_paint
 #[test]
 fn checked_image_dimensions_share_the_exact_decoded_pixels_used_for_paint() {
     let brush = ImageBrush::from_rgba8(2, 3, vec![255; 24]).unwrap();
+    let shared = brush.clone();
     let before = brush.image().unwrap();
     assert_eq!(brush.dimensions().unwrap(), (2, 3));
-    assert_eq!(brush.clone().dimensions().unwrap(), (2, 3));
-    assert!(Rc::ptr_eq(&before, &brush.image().unwrap()));
+    assert_eq!(shared.dimensions().unwrap(), (2, 3));
+    assert!(Rc::ptr_eq(&before, &shared.image().unwrap()));
     let invalid = ImageBrush::new("invalid-avatar.png");
+    let shared_invalid = invalid.clone();
     invalid
         .image
         .set(Err("invalid image data".to_owned()))
@@ -357,5 +360,5 @@ fn checked_image_dimensions_share_the_exact_decoded_pixels_used_for_paint() {
     let error = invalid.dimensions().unwrap_err().to_string();
     assert!(error.contains("invalid-avatar.png"));
     assert!(error.contains("invalid image data"));
-    assert!(invalid.clone().dimensions().is_err());
+    assert_eq!(shared_invalid.dimensions().unwrap_err().to_string(), error);
 }

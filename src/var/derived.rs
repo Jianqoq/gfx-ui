@@ -6,7 +6,7 @@ use std::{
 };
 
 mod bindings;
-use bindings::{Bindings, Computation};
+use bindings::Bindings;
 
 /// Computed reactive state for `Copy` values.
 ///
@@ -81,16 +81,11 @@ impl<T: Copy> DerivedCell<T> {
     {
         let result = Self::new(compute());
         let state = result.state.clone();
-        let computation = Computation::default();
-        let callback = computation.callback(compute, move |value| publish(&state, value));
-        for Dependency(source) in inputs {
-            result.bindings.insert(
-                &source,
-                &result.state.node,
-                callback.clone(),
-                computation.clone(),
-            );
-        }
+        result
+            .bindings
+            .bind_inputs(inputs, &result.state.node, compute, move |value| {
+                publish(&state, value)
+            });
         result
     }
 
@@ -105,18 +100,12 @@ impl<T: Copy> DerivedCell<T> {
     {
         let input = source.clone();
         let state = self.state.clone();
-        let computation = Computation::default();
-        let callback = computation.callback(
+        self.bindings.bind(
+            &source.node,
+            &self.state.node,
             move || compute(input.get_val()),
             move |value| state.set(value),
         );
-        self.bindings.insert(
-            &source.node,
-            &self.state.node,
-            callback.clone(),
-            computation,
-        );
-        callback();
     }
     /// The closure receives the state so it controls the lifetime of source borrows.
     pub fn bind_state<U: 'static>(
@@ -128,15 +117,12 @@ impl<T: Copy> DerivedCell<T> {
     {
         let input = source.clone();
         let state = self.state.clone();
-        let computation = Computation::default();
-        let callback = computation.callback(move || compute(&input), move |value| state.set(value));
-        self.bindings.insert(
+        self.bindings.bind(
             &source.node,
             &self.state.node,
-            callback.clone(),
-            computation,
+            move || compute(&input),
+            move |value| state.set(value),
         );
-        callback();
     }
 }
 impl<T: Copy> From<&DerivedCell<T>> for VariableCell<T> {
@@ -221,16 +207,11 @@ impl<T> Derived<T> {
     {
         let result = Self::new(compute());
         let state = result.state.clone();
-        let computation = Computation::default();
-        let callback = computation.callback(compute, move |value| publish(&state, value));
-        for Dependency(source) in inputs {
-            result.bindings.insert(
-                &source,
-                &result.state.node,
-                callback.clone(),
-                computation.clone(),
-            );
-        }
+        result
+            .bindings
+            .bind_inputs(inputs, &result.state.node, compute, move |value| {
+                publish(&state, value)
+            });
         result
     }
     /// Replace the computation owned for one source. The closure must be pure.
@@ -243,18 +224,12 @@ impl<T> Derived<T> {
     {
         let input = source.clone();
         let state = self.state.clone();
-        let computation = Computation::default();
-        let callback = computation.callback(
+        self.bindings.bind(
+            &source.node,
+            &self.state.node,
             move || compute(input.get_val()),
             move |value| state.set(value),
         );
-        self.bindings.insert(
-            &source.node,
-            &self.state.node,
-            callback.clone(),
-            computation,
-        );
-        callback();
     }
     /// Select a value from the source's shared borrow. Do not write state inside `compute`.
     pub fn bind_state<U: 'static>(&self, source: &State<U>, compute: impl Fn(&U) -> T + 'static)
@@ -263,19 +238,13 @@ impl<T> Derived<T> {
     {
         let input = source.clone();
         let state = self.state.clone();
-        let computation = Computation::default();
-        // End the input borrow when compute returns, before publication can notify observers.
-        let callback = computation.callback(
+        // End the input borrow before publication can notify observers.
+        self.bindings.bind(
+            &source.node,
+            &self.state.node,
             move || compute(&input.get_ref()),
             move |value| state.set(value),
         );
-        self.bindings.insert(
-            &source.node,
-            &self.state.node,
-            callback.clone(),
-            computation,
-        );
-        callback();
     }
 }
 impl<T> From<&Derived<T>> for Variable<T> {

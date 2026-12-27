@@ -157,7 +157,7 @@ fn pending_computed_inputs(clear_all: bool) {
     let total = Rc::new(DerivedCell::computed(
         [a.dependency(), b.dependency(), middle.dependency()],
         {
-            let (a, b, middle, calls) = (a.clone(), b.clone(), middle.clone(), calls.clone());
+            let (a, b, calls) = (a.clone(), b.clone(), calls.clone());
             move || {
                 calls.set(calls.get() + 1);
                 a.get_val() + b.get_val() + middle.get().value

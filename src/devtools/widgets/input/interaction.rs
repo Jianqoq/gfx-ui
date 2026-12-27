@@ -6,22 +6,18 @@ use gfx_ui::{
 };
 
 use super::selection_drag::{extend_selection_drag, start_selection_drag};
-use super::{Input, InputEventArgs, InputSubmitHandler, editor::apply_semantic_text_value};
+use super::{
+    Input, InputEventArgs, InputSubmitHandler, commands::EditAction,
+    editor::apply_semantic_text_value,
+};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum NamedEditAction {
-    Undo,
-    Redo,
-    Text(TextEditCommand),
-}
-
-fn named_edit_action(key: &Key) -> Option<NamedEditAction> {
+fn named_edit_action(key: &Key) -> Option<EditAction> {
     match key {
-        Key::Named(NamedKey::Undo) => Some(NamedEditAction::Undo),
-        Key::Named(NamedKey::Redo) => Some(NamedEditAction::Redo),
-        Key::Named(NamedKey::Cut) => Some(NamedEditAction::Text(TextEditCommand::Cut)),
-        Key::Named(NamedKey::Copy) => Some(NamedEditAction::Text(TextEditCommand::Copy)),
-        Key::Named(NamedKey::Paste) => Some(NamedEditAction::Text(TextEditCommand::Paste)),
+        Key::Named(NamedKey::Undo) => Some(EditAction::Undo),
+        Key::Named(NamedKey::Redo) => Some(EditAction::Redo),
+        Key::Named(NamedKey::Cut) => Some(EditAction::Text(TextEditCommand::Cut)),
+        Key::Named(NamedKey::Copy) => Some(EditAction::Text(TextEditCommand::Copy)),
+        Key::Named(NamedKey::Paste) => Some(EditAction::Text(TextEditCommand::Paste)),
         _ => None,
     }
 }
@@ -169,15 +165,7 @@ pub(super) fn wire_input_events(
             event_ctx.restart_caret_blink();
             if let Some(action) = named_edit_action(&event_ctx.event.logical_key) {
                 if !event_ctx.event.repeat {
-                    event_ctx.cancel_ime_composition()?;
-                    match action {
-                        NamedEditAction::Undo => edit_controller.undo(),
-                        NamedEditAction::Redo => edit_controller.redo(),
-                        NamedEditAction::Text(command) => {
-                            edit_controller.invoke_text_command(event_ctx.font_system, command)?
-                        }
-                    }
-                    event_ctx.request_redraw();
+                    action.invoke(&edit_controller, event_ctx)?;
                 }
                 return Ok(());
             }
@@ -297,11 +285,11 @@ mod tests {
     fn native_edit_keys_share_the_explicit_command_path() {
         assert_eq!(
             named_edit_action(&Key::Named(NamedKey::Undo)),
-            Some(NamedEditAction::Undo)
+            Some(EditAction::Undo)
         );
         assert_eq!(
             named_edit_action(&Key::Named(NamedKey::Paste)),
-            Some(NamedEditAction::Text(TextEditCommand::Paste))
+            Some(EditAction::Text(TextEditCommand::Paste))
         );
         assert_eq!(named_edit_action(&Key::Named(NamedKey::ArrowLeft)), None);
     }

@@ -18,7 +18,7 @@ fn install_finite_unmount_chain(
         Box::new(move |ctx| {
             visits.set(visits.get() + 1);
             if remaining != 0 {
-                install_finite_unmount_chain(ctx, remaining - 1, visits.clone())?;
+                install_finite_unmount_chain(ctx, remaining - 1, visits)?;
             }
             Ok(())
         }),

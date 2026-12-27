@@ -340,10 +340,12 @@ mod tests {
             SHADOW_DIRTY,
             &brush,
         );
-        dirty.set(Flag::from(0));
+        dirty.set(Flag::EMPTY);
+        redraw.set(false);
 
         theme.set(Color::rgba(255, 0, 0, 0.5));
 
+        assert!(redraw.get());
         assert!(
             dirty.get().contains(SHADOW_DIRTY),
             "reactive shadow brush must mark SHADOW_DIRTY"

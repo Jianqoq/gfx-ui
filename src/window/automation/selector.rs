@@ -258,7 +258,7 @@ mod tests {
             bounds: AutomationBounds::new(0.0, 0.0, 100.0, 100.0),
             ..AutomationNode::for_test(dialog_id, SemanticRole::Dialog)
         };
-        let snapshot = AutomationSnapshot {
+        let mut snapshot = AutomationSnapshot {
             idle: true,
             roots: vec![dialog.id],
             // Snapshot consumers must not depend on storage order to resolve ancestry.
@@ -290,19 +290,18 @@ mod tests {
 
         let mut duplicate_parent = snapshot.nodes[2].clone();
         duplicate_parent.id = AutomationNodeId(3);
-        let mut duplicate_snapshot = snapshot.clone();
-        duplicate_snapshot.roots.push(duplicate_parent.id);
-        duplicate_snapshot.nodes.push(duplicate_parent);
+        snapshot.roots.push(duplicate_parent.id);
+        snapshot.nodes.push(duplicate_parent);
         assert!(matches!(
             resolve_automation_node(
-                &duplicate_snapshot,
+                &snapshot,
                 &AutomationSelector::by_role(SemanticRole::Button).within("dialog")
             ),
             Err(UiAutomationError::AmbiguousAncestor { count: 2, .. })
         ));
         assert!(matches!(
             automation_selector_exists(
-                &duplicate_snapshot,
+                &snapshot,
                 &AutomationSelector::by_role(SemanticRole::Button).within("dialog")
             ),
             Err(UiAutomationError::AmbiguousAncestor { count: 2, .. })

@@ -44,7 +44,7 @@ fn diamond_computes_once_and_observers_see_settled_branches() {
     let total = DerivedCell::computed(
         [left.dependency(), right.dependency(), left.dependency()],
         {
-            let (left, right, count) = (left.clone(), right.clone(), count.clone());
+            let count = count.clone();
             move || {
                 count.set(count.get() + 1);
                 left.get_val() + right.get_val()
@@ -211,22 +211,23 @@ fn batch_invalidates_live_element_properties_at_the_boundary() {
     let dirty = Rc::new(Cell::new(Flag::EMPTY));
     let redraw = Rc::new(Cell::new(false));
     let id = ElementId::new(1);
-    let subscription = source.subscribe(
-        id,
-        dirty.clone(),
-        redraw.clone(),
-        crate::utils::flags::common::CommonFlag::LAYOUT_DIRTY,
-    );
+    let layout = crate::utils::flags::common::CommonFlag::LAYOUT_DIRTY;
+    // The subscription keeps weak references. The element owns both signals through the flush.
+    let subscription = source.subscribe(id, dirty.clone(), redraw.clone(), layout);
     batch(|| {
         source.set(1);
         source.set(2);
+        assert!(dirty.get().is_empty());
         assert!(!redraw.get());
         assert_eq!(source.get_val(), 2);
     });
+    assert_eq!(dirty.get(), layout);
     assert!(redraw.get());
     drop(subscription);
+    dirty.set(Flag::EMPTY);
     redraw.set(false);
     batch(|| source.set(3));
+    assert!(dirty.get().is_empty());
     assert!(!redraw.get());
 }
 

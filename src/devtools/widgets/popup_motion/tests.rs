@@ -118,7 +118,7 @@ fn unmount_cancels_pending_motion_and_releases_the_open_observer() {
             owner.as_mut(),
             open.clone(),
             presented.clone(),
-            progress.clone(),
+            progress,
             DEFAULT_TRANSITION,
         )
         .unwrap();

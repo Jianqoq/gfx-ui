@@ -65,7 +65,7 @@ fn focused_descendant_prefers_the_nearest_enabled_scope() {
     let (tree, [root_id, local_id, target_id, _]) = tree();
     let shortcut = Shortcut::new(Key::Character("s".into())).control();
     let root = command("root", shortcut.clone());
-    let local = command("local", shortcut.clone());
+    let local = command("local", shortcut);
     let mut registry = CommandRegistry::default();
     registry.register(root_id, &root).unwrap();
     registry.register(local_id, &local).unwrap();
@@ -325,7 +325,7 @@ fn removing_a_scope_removes_its_command_bindings() {
     let shortcut = Shortcut::new(Key::Named(NamedKey::F2));
     let mut registry = CommandRegistry::default();
     registry
-        .register(root_id, &command("rename", shortcut.clone()))
+        .register(root_id, &command("rename", shortcut))
         .unwrap();
     registry.remove_owner(root_id);
 
@@ -518,7 +518,7 @@ fn keymap_override_drives_routing_and_catalog_presentation() {
     let (tree, [root_id, _, _, _]) = tree();
     let default = Shortcut::new(Key::Character("s".into())).control();
     let replacement = Shortcut::new(Key::Character("s".into())).control().shift();
-    let save = command("file.save", default.clone());
+    let save = command("file.save", default);
     let mut registry = CommandRegistry::default();
     registry.register(root_id, &save).unwrap();
 

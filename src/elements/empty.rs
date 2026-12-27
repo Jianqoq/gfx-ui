@@ -108,7 +108,7 @@ impl Widget for Empty {
     }
 
     fn contains_point(&self, pos: (f32, f32)) -> crate::errors::Result<bool> {
-        super::geometry::contains_closed_box(self, pos)
+        super::geometry::contains_box(self, pos, super::geometry::BoxEdges::Closed)
     }
 
     fn hit_test(

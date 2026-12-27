@@ -91,15 +91,12 @@ pub(super) fn verify(gpu: &mut Gpu, window: &PlatformWindow) {
         let spacing = MotionValue::new(1.0).unwrap();
         let offset = MotionValue::new(0.0).unwrap();
         let inputs = [length.clone(), spacing, offset];
-        let output = draw.clone();
-        let changed = scene.clone();
-        let publish = painter.clone();
         build
             .motion(view.path.id())
             .unwrap()
             .bind_values(&inputs, move |values| {
-                output.borrow_mut().stroke = values.try_into().unwrap();
-                changed.set(publish.clone());
+                draw.borrow_mut().stroke = values.try_into().unwrap();
+                scene.set(painter.clone());
                 Ok(())
             })
             .unwrap();
@@ -200,8 +197,6 @@ fn verify_leaf_origin(gpu: &mut Gpu, window: &PlatformWindow) {
         let scene = State::new(painter.clone());
         view.path.view.scene(&scene);
         let angle = MotionValue::new(0.0).unwrap();
-        let output = matrix.clone();
-        let changed = scene.clone();
         build
             .motion(view.path.id())
             .unwrap()
@@ -212,8 +207,8 @@ fn verify_leaf_origin(gpu: &mut Gpu, window: &PlatformWindow) {
                         ..Default::default()
                     })
                     .map_err(|_| gfx_motion::Error::OutputRejected)?;
-                *output.borrow_mut() = candidate;
-                changed.set(painter.clone());
+                *matrix.borrow_mut() = candidate;
+                scene.set(painter.clone());
                 Ok(())
             })
             .unwrap();

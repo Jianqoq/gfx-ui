@@ -244,11 +244,10 @@ fn a_retired_source_callback_in_a_dispatch_snapshot_cannot_restore_the_old_tree(
         // This watcher runs first; NotificationNode's immutable dispatch snapshot still contains
         // the retired tree-source callback afterward, even though its handle was just removed.
         let rebind = tree.clone();
-        let next = new.clone();
         let _switch = old.watch(move || {
             rebind
                 .borrow_mut()
-                .items(&next)
+                .items(&new)
                 .unwrap()
                 .bind_row(|_, _, _, _, _| Ok(()));
         });

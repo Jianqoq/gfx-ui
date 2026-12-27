@@ -478,7 +478,7 @@ mod tests {
         let open = StateCell::new(true);
         let enabled = StateCell::new(false);
         let controller = SelectController {
-            open: open.clone(),
+            open,
             enabled: enabled.clone(),
             highlighted: StateCell::new(None),
             selected: StateCell::new(Some(2)),

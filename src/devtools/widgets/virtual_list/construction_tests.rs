@@ -43,9 +43,9 @@ fn pool_growth_failure_keeps_old_pool_and_retires_every_staged_row() {
         let mut list = VirtualList::<Rect>::build(ctx).unwrap();
         let baseline = layout_node_count(ctx);
         let fail = Rc::new(Cell::new(true));
-        let attempts = Rc::new(Cell::new(0));
+        let calls = Cell::new(0);
         let ids = Rc::new(RefCell::new(Vec::new()));
-        let (should_fail, calls, mounted) = (fail.clone(), attempts.clone(), ids.clone());
+        let (should_fail, mounted) = (fail.clone(), ids.clone());
         list.mount_bound_row(move |ctx, _, row| {
             calls.set(calls.get() + 1);
             mounted.borrow_mut().push(row.id());

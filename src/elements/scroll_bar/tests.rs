@@ -381,7 +381,7 @@ fn controller_scroll_by_uses_offset_direction_and_reports_boundary_consumption()
     state.viewport_size.set((100.0, 100.0));
     state.content_size.set((100.0, 500.0));
     let controller: ScrollControllerY = ScrollController {
-        state: state.clone(),
+        state,
         phantom: PhantomData,
     };
 

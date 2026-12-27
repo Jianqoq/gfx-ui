@@ -331,7 +331,7 @@ fn source_revisions_publish_before_reentrant_observers_and_batch_delivery() {
     assert_eq!(s.revision(), 2);
     s.update(|v| v.push(4));
     assert_eq!(s.revision(), 3);
-    assert_eq!(s.clone().revision(), 3);
+    assert_eq!(observed.get(), 3);
     let c = StateCell::new(1);
     c.set(2);
     assert_eq!(c.revision(), 1);

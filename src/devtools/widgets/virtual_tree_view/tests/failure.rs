@@ -48,7 +48,7 @@ fn controllers_do_not_keep_a_failed_view_alive_and_do_not_require_clone_items() 
         let mut tree = VirtualTreeView::<Rect, NotClone>::build(ctx).unwrap();
         let items = State::new(vec![TreeNode::leaf("valid", NotClone)]);
         tree.items(&items).unwrap().bind_row(|_, _, _, _, _| Ok(()));
-        let controller = tree.controller().clone();
+        let controller = tree.controller();
         items.set(vec![
             TreeNode::leaf("duplicate", NotClone),
             TreeNode::leaf("duplicate", NotClone),

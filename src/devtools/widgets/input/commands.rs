@@ -30,53 +30,53 @@ impl InputCommands {
     pub(super) fn new(controller: &EditController) -> Self {
         let availability = &controller.availability;
         Self {
-            undo: history_command(
+            undo: edit_command(
                 Self::UNDO_ID,
                 "Undo",
                 primary_shortcut("z"),
                 controller,
-                HistoryDirection::Undo,
+                EditAction::Undo,
             )
             .with_enabled_state(&availability.undo),
-            redo: history_command(
+            redo: edit_command(
                 Self::REDO_ID,
                 "Redo",
                 redo_shortcut(),
                 controller,
-                HistoryDirection::Redo,
+                EditAction::Redo,
             )
             .shortcuts(alternate_redo_shortcuts())
             .with_enabled_state(&availability.redo),
-            cut: text_command(
+            cut: edit_command(
                 Self::CUT_ID,
                 "Cut",
                 primary_shortcut("x"),
                 controller,
-                TextEditCommand::Cut,
+                EditAction::Text(TextEditCommand::Cut),
             )
             .with_enabled_state(&availability.cut),
-            copy: text_command(
+            copy: edit_command(
                 Self::COPY_ID,
                 "Copy",
                 primary_shortcut("c"),
                 controller,
-                TextEditCommand::Copy,
+                EditAction::Text(TextEditCommand::Copy),
             )
             .with_enabled_state(&availability.copy),
-            paste: text_command(
+            paste: edit_command(
                 Self::PASTE_ID,
                 "Paste",
                 primary_shortcut("v"),
                 controller,
-                TextEditCommand::Paste,
+                EditAction::Text(TextEditCommand::Paste),
             )
             .with_enabled_state(&availability.paste),
-            select_all: text_command(
+            select_all: edit_command(
                 Self::SELECT_ALL_ID,
                 "Select all",
                 primary_shortcut("a"),
                 controller,
-                TextEditCommand::SelectAll,
+                EditAction::Text(TextEditCommand::SelectAll),
             )
             .with_enabled_state(&availability.select_all),
         }
@@ -101,47 +101,39 @@ impl InputCommands {
     }
 }
 
-#[derive(Clone, Copy)]
-enum HistoryDirection {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum EditAction {
     Undo,
     Redo,
+    Text(TextEditCommand),
 }
 
-fn history_command(
-    id: &'static str,
-    label: &'static str,
-    shortcut: Shortcut,
-    controller: &EditController,
-    direction: HistoryDirection,
-) -> Command {
-    let controller = controller.clone();
-    Command::new(id, label, move |ctx| {
+impl EditAction {
+    pub(super) fn invoke<E>(
+        self,
+        controller: &EditController,
+        ctx: &mut EventCtx<'_, E>,
+    ) -> anyhow::Result<()> {
         ctx.cancel_ime_composition()?;
-        match direction {
-            HistoryDirection::Undo => controller.undo(),
-            HistoryDirection::Redo => controller.redo(),
+        match self {
+            Self::Undo => controller.undo(),
+            Self::Redo => controller.redo(),
+            Self::Text(command) => controller.invoke_text_command(ctx.font_system, command)?,
         }
         ctx.request_redraw();
         Ok(())
-    })
-    .shortcut(shortcut)
+    }
 }
 
-fn text_command(
+fn edit_command(
     id: &'static str,
     label: &'static str,
     shortcut: Shortcut,
     controller: &EditController,
-    command: TextEditCommand,
+    action: EditAction,
 ) -> Command {
     let controller = controller.clone();
-    Command::new(id, label, move |ctx: &mut EventCtx<_>| {
-        ctx.cancel_ime_composition()?;
-        controller.invoke_text_command(ctx.font_system, command)?;
-        ctx.request_redraw();
-        Ok(())
-    })
-    .shortcut(shortcut)
+    Command::new(id, label, move |ctx| action.invoke(&controller, ctx)).shortcut(shortcut)
 }
 
 #[cfg(target_os = "macos")]

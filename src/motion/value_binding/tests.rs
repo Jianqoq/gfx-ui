@@ -154,7 +154,7 @@ fn grouped_binding_can_destroy_an_input_from_its_own_output() {
         let binding = ctx
             .motion(owner.id())
             .unwrap()
-            .bind_values(&[a.clone(), b.clone()], move |_| {
+            .bind_values(&[a, b.clone()], move |_| {
                 std::hint::black_box(&resource);
                 input.destroy();
                 Ok(())

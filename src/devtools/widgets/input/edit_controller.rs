@@ -198,21 +198,19 @@ impl EditController {
     }
 
     pub(super) fn undo(&self) {
-        self.selection.reset_pointer_sequence();
-        self.preedit.set_if_changed(None);
-        let current = self.snapshot();
-        let snapshot = self.history.borrow_mut().undo(current);
-        if let Some(snapshot) = snapshot {
-            self.apply_snapshot(snapshot);
-        }
-        self.refresh_availability();
+        self.step_history(EditHistory::undo);
     }
 
     pub(super) fn redo(&self) {
+        self.step_history(EditHistory::redo);
+    }
+
+    fn step_history(&self, step: fn(&mut EditHistory, EditSnapshot) -> Option<EditSnapshot>) {
         self.selection.reset_pointer_sequence();
         self.preedit.set_if_changed(None);
         let current = self.snapshot();
-        let snapshot = self.history.borrow_mut().redo(current);
+        // Release history before publishing the snapshot. Observers can edit again immediately.
+        let snapshot = step(&mut self.history.borrow_mut(), current);
         if let Some(snapshot) = snapshot {
             self.apply_snapshot(snapshot);
         }
@@ -238,7 +236,7 @@ impl EditController {
         }
         self.history.borrow_mut().record(before);
         self.buffer_dirty.set(true);
-        self.commit_value(text.clone());
+        self.commit_value(&text);
         self.refresh_availability();
         text
     }
@@ -251,19 +249,19 @@ impl EditController {
         self.selection.set(snapshot.selection);
         // Publish the cursor before the value. If an application watcher normalizes that value,
         // value_changed must be the final owner and clear this now-stale snapshot selection.
-        self.commit_value(snapshot.text);
+        self.commit_value(&snapshot.text);
     }
 
-    fn commit_value(&self, text: String) {
+    fn commit_value(&self, text: &str) {
         if *self.value.get_ref() == text {
             return;
         }
-        *self.pending_internal_value.borrow_mut() = Some(text.clone());
-        self.value.set(text.clone());
+        *self.pending_internal_value.borrow_mut() = Some(text.to_owned());
+        self.value.set(text.to_owned());
         self.pending_internal_value.borrow_mut().take();
         let on_change = self.on_change.borrow().clone();
         if let Some(on_change) = on_change {
-            self.validation_error.set_if_changed(on_change(&text).err());
+            self.validation_error.set_if_changed(on_change(text).err());
         }
     }
 
@@ -273,9 +271,11 @@ impl EditController {
 
     fn value_changed(&self) {
         self.selection.reset_pointer_sequence();
-        let current = self.value.get_ref().clone();
-        let internal = self.pending_internal_value.borrow().as_ref() == Some(&current);
-        self.pending_internal_value.borrow_mut().take();
+        let internal = self
+            .pending_internal_value
+            .borrow_mut()
+            .take()
+            .is_some_and(|pending| pending == *self.value.get_ref());
         if !internal {
             // An application-owned replacement starts a new edit session. Comparing the requested
             // value also detects a reentrant watcher that normalizes an internal write.

@@ -7,7 +7,7 @@ use crate::{
     ids::ElementId,
     interaction::spatial_index::ClipRegion,
     layout::{Style, StyleExt},
-    rendering::backend::{Canvas, TextContext, TextFontSystem, kurbo::Point},
+    rendering::backend::{Canvas, TextContext, TextFontSystem},
     scene::scene_ctx::SceneCtx,
     utils::{flags::flag::Flag, scene::update_scene, state::handle_arg},
     var::{VarArg, Variable},
@@ -267,14 +267,7 @@ impl Widget for CanvasView {
     }
 
     fn contains_point(&self, pos: (f32, f32)) -> crate::errors::Result<bool> {
-        crate::elements::geometry::validate_size(self.props.base.get_size())?;
-        let Some(inverse) = self.props.base.hit_inverse(self.id())? else {
-            return Ok(false);
-        };
-        let local = inverse * Point::new(pos.0.into(), pos.1.into());
-        let (width, height) = self.props.base.get_size();
-        Ok((0.0..f64::from(width)).contains(&local.x)
-            && (0.0..f64::from(height)).contains(&local.y))
+        super::geometry::contains_box(self, pos, super::geometry::BoxEdges::HalfOpen)
     }
 
     fn hit_test(
@@ -292,6 +285,7 @@ mod tests {
     use std::{cell::Cell, rc::Rc};
 
     use super::*;
+    use crate::rendering::backend::kurbo::Point;
 
     #[test]
     fn scene_receives_exact_committed_metrics() {

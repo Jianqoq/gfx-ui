@@ -104,10 +104,9 @@ fn a_foreground_callback_copied_before_rebinding_cannot_wake_the_retired_binding
         let old = StateCell::new(None);
         let current = StateCell::new(None);
         let owner = host.clone();
-        let source = current.clone();
         let redraw = ctx.redraw_signal.clone();
         let _first = old.watch(move |_| {
-            owner.borrow_mut().foreground_child(&source);
+            owner.borrow_mut().foreground_child(&current);
             redraw.set(false);
         });
         host.borrow_mut().foreground_child(&old);
@@ -275,10 +274,9 @@ fn multiple_foreground_copied_callbacks_cannot_wake_a_replaced_projection() {
         let old = crate::var::State::new(vec![]);
         let current = crate::var::State::new(vec![]);
         let owner = host.clone();
-        let source = current.clone();
         let redraw = ctx.redraw_signal.clone();
         let _first = old.watch(move || {
-            owner.borrow_mut().foreground_children(&source);
+            owner.borrow_mut().foreground_children(&current);
             redraw.set(false);
         });
         host.borrow_mut().foreground_children(&old);

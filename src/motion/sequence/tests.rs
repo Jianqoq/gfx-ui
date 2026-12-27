@@ -55,7 +55,6 @@ fn native_group_completion_follows_every_final_bound_output_and_retries_rejected
         let completed = Rc::new(Cell::new(0));
         let count = completed.clone();
         let observed_a = native_a.clone();
-        let observed_b = native_b.clone();
         let bindings = BTreeMap::from([(1, a), (2, b)]);
         let group = ctx
             .motion(owner.id())
@@ -65,7 +64,7 @@ fn native_group_completion_follows_every_final_bound_output_and_retries_rejected
                 &bindings,
                 Default::default(),
                 Some(Box::new(move || {
-                    assert_eq!((observed_a.get_val(), observed_b.get_val()), (100.0, 200.0));
+                    assert_eq!((observed_a.get_val(), native_b.get_val()), (100.0, 200.0));
                     count.set(count.get() + 1);
                 })),
             )

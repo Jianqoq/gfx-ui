@@ -105,13 +105,10 @@ fn style_setter_callbacks_can_add_an_edit_for_the_next_frame() {
         session
             .set_style_override(DevtoolsStyleProperty::RectOpacity, 0.5)
             .unwrap();
-        widget.on_set = Some(Box::new({
-            let session = session.clone();
-            move || {
-                session
-                    .set_style_override(DevtoolsStyleProperty::RectRadiusTopLeft, 12.0)
-                    .unwrap()
-            }
+        widget.on_set = Some(Box::new(move || {
+            session
+                .set_style_override(DevtoolsStyleProperty::RectRadiusTopLeft, 12.0)
+                .unwrap()
         }));
 
         target.apply_style_overrides(widget.as_mut()).unwrap();
@@ -147,14 +144,11 @@ fn style_setter_callbacks_can_clear_then_replace_the_pending_edits() {
         session
             .set_style_override(DevtoolsStyleProperty::RectRadiusTopLeft, 12.0)
             .unwrap();
-        widget.on_set = Some(Box::new({
-            let session = session.clone();
-            move || {
-                assert!(session.clear_selected_overrides());
-                session
-                    .set_style_override(DevtoolsStyleProperty::RectOpacity, 0.75)
-                    .unwrap();
-            }
+        widget.on_set = Some(Box::new(move || {
+            assert!(session.clear_selected_overrides());
+            session
+                .set_style_override(DevtoolsStyleProperty::RectOpacity, 0.75)
+                .unwrap();
         }));
 
         target.apply_style_overrides(widget.as_mut()).unwrap();
@@ -189,13 +183,10 @@ fn clearing_a_primitive_preserves_edits_added_by_its_clear_callback() {
             .unwrap();
         target.apply_style_overrides(widget.as_mut()).unwrap();
         assert!(session.clear_selected_overrides());
-        widget.on_clear = Some(Box::new({
-            let session = session.clone();
-            move || {
-                session
-                    .set_style_override(DevtoolsStyleProperty::RectOpacity, 0.75)
-                    .unwrap()
-            }
+        widget.on_clear = Some(Box::new(move || {
+            session
+                .set_style_override(DevtoolsStyleProperty::RectOpacity, 0.75)
+                .unwrap()
         }));
 
         target.apply_style_overrides(widget.as_mut()).unwrap();

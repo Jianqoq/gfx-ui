@@ -32,15 +32,14 @@ fn reactive_failures_block_frames_until_their_source_recovers() {
         let mut root = Rect::build(ctx).unwrap();
         let invalid = StateCell::new(false);
         let reporter = ctx.error_reporter();
-        let watch_reporter = reporter.clone();
         let _watch = invalid.watch(move |invalid| {
             if invalid {
-                watch_reporter.report(anyhow::Error::from(std::io::Error::new(
+                reporter.report(anyhow::Error::from(std::io::Error::new(
                     std::io::ErrorKind::InvalidData,
                     "invalid reactive input",
                 )));
             } else {
-                watch_reporter.clear();
+                reporter.clear();
             }
         });
         ctx.redraw_signal.set(false);

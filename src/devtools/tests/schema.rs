@@ -83,7 +83,7 @@ fn enum_overrides_update_selection_and_apply_to_the_layout_tree() {
     );
 
     let mut target = DevtoolsTargetState {
-        session: session.clone(),
+        session,
         window_id,
         consumed_primary_press: false,
         tree_generation: None,

@@ -40,7 +40,8 @@ fn nonclone_outputs_cross_the_message_boundary_and_publish_reactive_ui_state() {
     with_resource::<Value>(|resource, runtime, executor, receiver| {
         assert_eq!(resource.snapshot().status(), ResourceStatus::Idle);
         assert!(!resource.reload().unwrap());
-        let status = resource.select_cell(ResourceState::status);
+        let observer = resource.clone();
+        let status = observer.select_cell(ResourceState::status);
         let label =
             resource.select(|state| format!("value={:?}", state.value().map(|value| value.0)));
         resource
@@ -48,9 +49,9 @@ fn nonclone_outputs_cross_the_message_boundary_and_publish_reactive_ui_state() {
             .unwrap();
         assert_eq!(status.get_val(), ResourceStatus::Loading);
         let completion = next(runtime, receiver);
-        assert!(completion.belongs_to(&resource.clone()));
+        assert!(completion.belongs_to(&observer));
         assert!(resource.apply(completion));
-        assert_eq!(resource.snapshot().value().unwrap().0, 42);
+        assert_eq!(observer.snapshot().value().unwrap().0, 42);
         assert_eq!(status.get_val(), ResourceStatus::Ready);
         assert_eq!(label.get().as_str(), "value=Some(42)");
     });
@@ -61,12 +62,11 @@ fn refreshing_failure_retry_and_cancel_preserve_the_last_successful_value() {
     with_resource::<u32>(|resource, runtime, executor, receiver| {
         resource.load(executor, |_| async { Ok(7) }).unwrap();
         resource.apply(next(runtime, receiver));
-        let attempts = Rc::new(Cell::new(0));
-        let tried = attempts.clone();
+        let attempts = Cell::new(0);
         resource
             .load(executor, move |_| {
-                let attempt = tried.get();
-                tried.set(attempt + 1);
+                let attempt = attempts.get();
+                attempts.set(attempt + 1);
                 async move {
                     anyhow::ensure!(attempt != 0, "request failed");
                     Ok(9)
@@ -236,8 +236,7 @@ fn missing_message_registration_leaves_state_and_retry_unchanged_without_running
 #[test]
 fn loading_observers_can_replace_or_cancel_a_request_before_its_factory_runs() {
     with_resource::<u32>(|resource, runtime, executor, receiver| {
-        let once = Rc::new(Cell::new(false));
-        let ran = once.clone();
+        let ran = Cell::new(false);
         let nested = resource.clone();
         let executor = executor.clone();
         let nested_executor = executor.clone();

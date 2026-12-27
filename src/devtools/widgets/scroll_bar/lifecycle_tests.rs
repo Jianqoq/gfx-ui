@@ -3,22 +3,12 @@ use gfx_ui::{build::Widget, elements::ScrollBarY, testing::with_build_context};
 #[test]
 fn attached_scrollbar_owns_all_three_checked_outputs_without_event_setup() {
     with_build_context(|ctx| {
-        for index in 0..2 {
-            let mut bar = ScrollBarY::build(ctx).unwrap();
-            let visual = super::ScrollBarVisual::attach(bar.as_mut(), ctx).unwrap();
-            let output = [visual.color.clone(), visual.track_color.clone()][index].clone();
-            crate::devtools::widgets::test_support::assert_cell_owner_retires(
-                bar.as_mut(),
-                ctx,
-                output,
-            );
-        }
         let mut bar = ScrollBarY::build(ctx).unwrap();
         let visual = super::ScrollBarVisual::attach(bar.as_mut(), ctx).unwrap();
-        crate::devtools::widgets::test_support::assert_cell_owner_retires(
+        crate::devtools::widgets::test_support::assert_owner_retires(
+            &[&visual.color, &visual.track_color, &visual.paint_thickness],
             bar.as_mut(),
             ctx,
-            visual.paint_thickness.clone(),
         );
     });
 }
