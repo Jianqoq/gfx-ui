@@ -1,4 +1,4 @@
 {
     "rust-analyzer.cargo.noDefaultFeatures": false,
-    "rust-analyzer.cargo.features": []
+    "rust-analyzer.cargo.features": ["dx12"]
 }

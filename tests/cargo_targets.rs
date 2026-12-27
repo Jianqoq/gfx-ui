@@ -61,6 +61,21 @@ fn workspace_packages_respect_distribution_and_backend_boundaries() {
     }
 }
 
+#[test]
+fn rust_analyzer_selects_one_native_backend() {
+    // Without a backend the editor removes every GPU implementation during cfg expansion.
+    let settings: serde_json::Value =
+        serde_json::from_str(include_str!("../.vscode/settings.json")).unwrap();
+    let features = settings["rust-analyzer.cargo.features"]
+        .as_array()
+        .expect("rust-analyzer needs an explicit feature list");
+    let backends = features
+        .iter()
+        .filter(|feature| matches!(feature.as_str(), Some("dx12" | "vulkan" | "metal")))
+        .count();
+    assert_eq!(backends, 1, "select one backend for rust-analyzer");
+}
+
 #[path = "../build/platform.rs"]
 mod platform;
 

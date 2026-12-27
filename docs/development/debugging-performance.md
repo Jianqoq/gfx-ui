@@ -14,6 +14,14 @@ ordinary errors. Do not parse error strings or ignore failed attempts. These hel
 native hooks or validate GPU output; rendering and application acceptance still use the real
 window/renderer harness.
 
+## GPU backend in rust-analyzer
+
+The library leaves backend selection to the application. VS Code uses
+`rust-analyzer.cargo.features` in `.vscode/settings.json` to select `["dx12"]` for Windows.
+Use `["vulkan"]` for Vulkan on Windows or `["metal"]` on macOS. Select exactly one backend.
+An empty list removes every backend during conditional compilation, which produces missing
+return values and fields in `native_gpu.rs`. Reload the rust-analyzer workspace after switching.
+
 ## Debugging UI Freezes and Errors
 
 When the UI hangs or stops responding, enable logging to see which widget failed.
