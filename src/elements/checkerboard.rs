@@ -280,17 +280,7 @@ impl Widget for Checkerboard {
     }
 
     fn contains_point(&self, pos: (f32, f32)) -> crate::errors::Result<bool> {
-        crate::elements::geometry::validate_size(self.props.base.get_size())?;
-        let Some(inverse) = self.props.base.hit_inverse(self.id())? else {
-            return Ok(false);
-        };
-        let local =
-            inverse * crate::rendering::backend::kurbo::Point::new(pos.0.into(), pos.1.into());
-        let (width, height) = self.props.base.get_size();
-        Ok(width > 0.0
-            && height > 0.0
-            && (0.0..=f64::from(width)).contains(&local.x)
-            && (0.0..=f64::from(height)).contains(&local.y))
+        super::geometry::contains_closed_box(self, pos)
     }
 
     fn hit_test(

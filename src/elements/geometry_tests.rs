@@ -1,7 +1,9 @@
 //! Geometry errors must reach frame preparation and direct interaction queries alike.
 use crate::{
     build::{BuildContext, Clippable, Widget},
-    elements::{Callout, CalloutSide, CalloutTail, Circle, Icon, Rect, Svg, Triangle},
+    elements::{
+        Callout, CalloutSide, CalloutTail, Checkerboard, Circle, Empty, Icon, Rect, Svg, Triangle,
+    },
     hit_test::result::BoxHitTestResult,
     layout::StyleExt,
     prelude::px,
@@ -78,8 +80,44 @@ fn finite_collapsed_primitives_have_no_pointer_interior_and_recover_without_rela
         verify(Circle::build(ctx).unwrap().as_mut(), ctx);
         verify(Triangle::build(ctx).unwrap().as_mut(), ctx);
         verify(Callout::build(ctx).unwrap().as_mut(), ctx);
+        verify(Empty::build(ctx).unwrap().as_mut(), ctx);
+        verify(Checkerboard::build(ctx).unwrap().as_mut(), ctx);
         verify(Icon::build(ctx).unwrap().as_mut(), ctx);
         verify(Svg::build(ctx).unwrap().as_mut(), ctx);
+    });
+}
+
+#[test]
+fn empty_pointer_target_tracks_the_full_transform_and_keeps_inclusive_edges() {
+    use crate::rendering::backend::kurbo::Affine;
+
+    with_build_context(|ctx| {
+        let mut target = Empty::build(ctx).unwrap();
+        let transform = StateCell::new(Affine::translate((12.0, 4.0)));
+        target
+            .width(px(20.0))
+            .height(px(10.0))
+            .translate(&transform);
+        semantic_snapshot(target.as_mut(), ctx, (64.0, 48.0)).unwrap();
+
+        assert_eq!(target.get_base().local_transform(), transform.get_val());
+        assert!(target.contains_point((32.0, 14.0)).unwrap());
+
+        // Rotate and stretch after layout. The local box now spans x=20..30 and y=5..45.
+        transform.set(Affine::new([0.0, 2.0, -1.0, 0.0, 30.0, 5.0]));
+        assert_eq!(target.get_base().local_transform(), transform.get_val());
+        let mut hits = BoxHitTestResult::new();
+        assert!(target.hit_test(&mut hits, (25.0, 35.0), None).unwrap());
+        assert_eq!(hits.entries()[0].target, target.id());
+        assert!(target.contains_point((20.0, 45.0)).unwrap());
+        assert!(!target.contains_point((35.0, 10.0)).unwrap());
+
+        target.width(px(0.0));
+        semantic_snapshot(target.as_mut(), ctx, (64.0, 48.0)).unwrap();
+        assert!(!target.contains_point((30.0, 5.0)).unwrap());
+
+        transform.set(Affine::scale(f64::NAN));
+        assert!(target.contains_point((5.0, 5.0)).is_err());
     });
 }
 

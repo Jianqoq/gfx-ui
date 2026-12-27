@@ -4,11 +4,9 @@ use std::rc::Rc;
 use crate::{
     build::{BuildContext, RenderCtx, SceneInfo, Widget},
     elements::base::ElementBase,
-    hit_test::result::HitTestEntry,
     ids::ElementId,
-    interaction::{hit_test::shape::Shape, spatial_index::ClipRegion},
+    interaction::spatial_index::ClipRegion,
     layout::{layout::StyleExt, layout_style::Style},
-    props::BorderRadius,
     scene::scene_ctx::SceneCtx,
     utils::scene::update_scene,
     var::VarCellArg,
@@ -55,7 +53,7 @@ impl Widget for Empty {
     fn get_base_mut(&mut self) -> &mut ElementBase {
         &mut self.base
     }
-    fn build(build_context: &mut super::build::BuildContext) -> crate::errors::Result<Box<Self>> {
+    fn build(build_context: &mut BuildContext) -> crate::errors::Result<Box<Self>> {
         build_context.construct(|build_context| {
             let style = Style::default();
             let id = build_context.tree.new_leaf(style.clone())?;
@@ -67,7 +65,7 @@ impl Widget for Empty {
 
     fn before_compute_layout(
         &mut self,
-        ctx: &mut super::build::BuildContext,
+        ctx: &mut BuildContext,
         parent_visible: bool,
     ) -> crate::errors::Result<bool> {
         self.parent_visible(parent_visible);
@@ -110,13 +108,7 @@ impl Widget for Empty {
     }
 
     fn contains_point(&self, pos: (f32, f32)) -> crate::errors::Result<bool> {
-        let base = self.get_base();
-        let (x, y) = base.get_global_pos();
-        let (w, h) = base.get_size();
-        Ok(
-            crate::interaction::hit_test::rect::Rect::try_new(x, y, w, h, BorderRadius::default())?
-                .contains_point(pos.0, pos.1),
-        )
+        super::geometry::contains_closed_box(self, pos)
     }
 
     fn hit_test(
@@ -125,47 +117,6 @@ impl Widget for Empty {
         pos: (f32, f32),
         clip_region: Option<&ClipRegion>,
     ) -> crate::errors::Result<bool> {
-        if !self.can_target_pointer(result) {
-            return Ok(false);
-        }
-        if self.contains_point(pos)? {
-            if let Some(clip_region) = clip_region
-                && !clip_region.region.contains_point(pos.0, pos.1)
-            {
-                return Ok(false);
-            }
-            result.add_for_input(
-                HitTestEntry {
-                    target: self.id(),
-                    position: pos,
-                    cursor: self.get_base().get_cursor(),
-                },
-                self.get_base().is_enabled(),
-            );
-            return Ok(true);
-        }
-        Ok(false)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::var::StateCell;
-
-    #[test]
-    fn empty_supports_reactive_local_translation_without_a_paint_node() {
-        let transform = StateCell::new(Affine::translate((12.0, 4.0)));
-        let mut empty = Empty {
-            id: ElementId::new(1),
-            style: Style::default(),
-            base: ElementBase::default(),
-        };
-
-        empty.translate(&transform);
-        assert_eq!(empty.get_base().local_transform(), transform.get_val());
-
-        transform.set(Affine::translate((20.0, 8.0)));
-        assert_eq!(empty.get_base().local_transform(), transform.get_val());
+        super::geometry::hit_test_leaf(self, result, pos, clip_region)
     }
 }

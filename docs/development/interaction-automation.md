@@ -144,7 +144,11 @@ miss or clip. Immutable `Shape` predicates remain boolean: the rounded hit recta
 with `interaction::hit_test::rect::Rect::try_new` and keeps validated private geometry. Empty shapes
 contain no points. Its distance calculation uses f64, preserving finite f32 extremes and rejecting
 non-coordinate probes before SDF min/max could hide NaN. Icon and Svg use their real transformed
-layout box and inherited clip; neither keeps the old unconditional hit implementation.
+layout box and inherited clip.
+Non-painting `Empty` targets, including scrollbar parts, and `Checkerboard` include the right
+and bottom edges of a nonempty local box. Project the pointer through the full inverse world
+transform before checking those edges. Transforming only the origin leaves a stale axis-aligned
+target when the surface rotates, scales or collapses.
 
 Paint validation, primitive pointer projection and clip regions share one affine-inverse contract:
 forward coefficients, the nonzero determinant and the computed inverse must be finite. A small

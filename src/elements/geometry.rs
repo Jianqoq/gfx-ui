@@ -69,6 +69,25 @@ pub(crate) fn validate_size((width, height): (f32, f32)) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Empty and Checkerboard include the far edges of a nonempty box. Using only the
+/// transformed origin made Empty ignore scale, rotation and collapsed transforms.
+pub(super) fn contains_closed_box(
+    widget: &impl StyleExt,
+    pos: (f32, f32),
+) -> crate::errors::Result<bool> {
+    let base = widget.get_base();
+    let (width, height) = base.get_size();
+    validate_size((width, height))?;
+    let Some(inverse) = base.hit_inverse(widget.id())? else {
+        return Ok(false);
+    };
+    let local = inverse * Point::new(pos.0.into(), pos.1.into());
+    Ok(width > 0.0
+        && height > 0.0
+        && (0.0..=f64::from(width)).contains(&local.x)
+        && (0.0..=f64::from(height)).contains(&local.y))
+}
+
 /// Triangle surfaces and Callout tails share the same rounded-boundary predicate.
 pub(crate) fn rounded_triangle_contains(triangle: SdfTriangle, point: Point) -> bool {
     let [a, b, c] = [triangle.a, triangle.b, triangle.c];
