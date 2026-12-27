@@ -9,6 +9,42 @@ use crate::{
 };
 
 #[test]
+fn concurrent_first_factories_load_dxgi_debug_before_device_creation() {
+    use windows::{Win32::System::LibraryLoader::GetModuleHandleW, core::w};
+
+    // A device created by an earlier test can load the DLL and mask a cold-start regression.
+    const WORKER: &str = "GFX_UI_DXGI_STARTUP_WORKER";
+    if std::env::var_os(WORKER).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", std::thread::current().name().unwrap()])
+            .env(WORKER, "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+        return;
+    }
+
+    let start = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        for _ in 0..2 {
+            scope.spawn(|| {
+                start.wait();
+                let _factory = create_factory().unwrap();
+                assert!(
+                    unsafe { GetModuleHandleW(w!("DXGIDebug.dll")) }.is_ok(),
+                    "DXGI validation must be ready before a device or swapchain exists"
+                );
+            });
+        }
+    });
+}
+
+#[test]
 fn logical_resize_reuses_swapchain_capacity_without_retiring_pending_frames() {
     let (_event_loop, mut gpu) = test_gpu();
     gpu.backend.requested_size = [192, 136];

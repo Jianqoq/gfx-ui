@@ -13,6 +13,19 @@ top-level HWND. The HWND uses `WS_EX_NOREDIRECTIONBITMAP`; it has no child prese
 or independent window-size state. This replaces HWND swapchain presentation, where profiling found
 `WAS_STILL_DRAWING` rejecting fully rendered resize frames and causing repeated UI/render work.
 
+## Test process startup
+
+DX12 unit tests enable D3D12 validation before the first device. They also initialize DXGI
+debugging once, before any host can create a device or composition swapchain. D3D12 validation
+alone left DXGI debug state uninitialized until concurrent swapchain creation. A crash dump
+showed a null debug interface in `CDXGISwapChain::InitializeSwapChainState`.
+
+Create and release a temporary factory with
+[`DXGI_CREATE_FACTORY_DEBUG`](https://learn.microsoft.com/en-us/windows/win32/api/dxgi1_3/nf-dxgi1_3-createdxgifactory2)
+inside the startup barrier. Propagate initialization errors to all callers. Each host still
+creates its own factory with the normal flags. Device creation, presentation and teardown can
+proceed concurrently. Application builds skip the test startup barrier.
+
 ## Pixel mapping and capacity
 
 The foreground swapchain uses the composition API's required flip-sequential/STRETCH descriptor.
@@ -51,6 +64,13 @@ window storage. Scene painting remains the renderer's responsibility. The compos
 committed once during creation; ordinary resize does not rebuild or recommit the graph.
 
 ## Verification
+
+The parallel factory regression runs in a fresh process so other tests cannot preload
+`DXGIDebug.dll`. Both threads must observe the module before any device is created.
+
+```powershell
+cargo test --release --features dx12 --lib concurrent_first_factories_load_dxgi_debug_before_device_creation
+```
 
 Run normal GPU acceptance, capacity, pipeline-bound and copy-readback tests in release mode. The
 matrix/source-size regression checks that source capacity and identity mapping survive resize.

@@ -60,6 +60,31 @@ pub(crate) struct Host {
     pub(super) configuration: super::native_configuration::Configuration,
     window: Arc<PlatformWindow>,
 }
+
+fn create_factory() -> Result<IDXGIFactory4> {
+    unsafe {
+        #[cfg(test)]
+        {
+            use anyhow::Context;
+            use std::sync::OnceLock;
+
+            // All test hosts enter here before creating a device. Tileink serializes D3D12
+            // validation, but DXGI can still defer its own debug setup until the first
+            // composition swapchain. Finish it once so concurrent swapchains never see
+            // a partially initialized debug interface.
+            static DXGI_DEBUG: OnceLock<windows::core::Result<()>> = OnceLock::new();
+            NativeContext::enable_dx12_validation().map_err(super::native_error)?;
+            DXGI_DEBUG
+                .get_or_init(|| {
+                    CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_DEBUG).map(drop)
+                })
+                .clone()
+                .context("initialize DXGI validation for DX12 tests")?;
+        }
+        Ok(CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0))?)
+    }
+}
+
 impl Host {
     pub fn new(
         window: Arc<PlatformWindow>,
@@ -67,9 +92,7 @@ impl Host {
         config: PresentationConfig,
     ) -> Result<Self> {
         unsafe {
-            #[cfg(test)]
-            NativeContext::enable_dx12_validation().map_err(super::native_error)?;
-            let factory: IDXGIFactory4 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0))?;
+            let factory = create_factory()?;
             let mut tearing = 0u32;
             let supports_tearing = factory.cast::<IDXGIFactory5>().is_ok_and(|factory| {
                 factory
