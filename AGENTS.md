@@ -4,6 +4,12 @@
 
 - Run tests in release mode
 
+## Git history
+
+- Preserve existing commits. Append new commits and use normal pushes.
+- If branches diverge, preserve both histories with a merge. Only rewrite history when the user
+  explicitly requests it.
+
 ## Development documentation
 
 - Start with `UI_DEV.md`, then read the relevant documents under `docs/development/` before
