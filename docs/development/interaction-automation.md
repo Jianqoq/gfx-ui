@@ -459,7 +459,6 @@ reversible diffs with bounded entries, explicit groups and per-gesture merge key
 commands bind live labels and availability to Button/ActionMenu models and register through the
 existing focus route. See [application history](application-history.md) for callback contracts,
 failure recovery and the distinction between executing and recording an already applied edit.
-The native `history` example verifies application and Input histories in the same window.
 
 Text `Input` registers `edit.undo`, `edit.redo`, `edit.cut`, `edit.copy`, `edit.paste`, and
 `edit.select_all` at its own focus scope. Native editing keys, platform-primary shortcuts,
@@ -619,10 +618,6 @@ rebound pool slot: wheel scrolling can change its logical index without producin
 highlight only while the pointer still owns the value it published; keyboard or application
 highlight changes take ownership and must not be overwritten by a later row rebind.
 
-The DataGrid native example parses `GFX_UI_DATA_GRID_HEIGHT_MODE` once at startup and shares that mode
-between the visual model and automation. An absent variable selects precomputed heights; explicit
-values must be `fixed`, `precomputed` or `measured`. Unknown or non-Unicode values fail startup.
-
 `DataGrid` exposes `Grid`, `Row`, `ColumnHeader`, and `GridCell` semantic roles. Its root publishes
 the complete logical row count and handles `scroll_to_index`, while only viewport rows appear as
 semantic children. Without a cell-selection model, row activation and Arrow/Home/End/Page
@@ -680,9 +675,9 @@ press as well: its slot may not rebind, and a later re-enable must not resurrect
 Each column resize hit target has the stable automation ID `<column-id>-column-resize`. Resize must
 use `Dragging::total_dx`, which includes movement before the platform drag threshold; subtracting
 the `DragStarted` coordinate loses that initial distance. Header cells, pooled body cells, and total
-horizontal content width must all settle in the same awaited drag transaction. The DataGrid example
-asserts all three through `UiAutomation`. It also guards horizontal wheel bubbling, native disabled
-row semantics, and the visible row/cell pool bound.
+horizontal content width must all settle in the same awaited drag transaction. Verify all three
+through `UiAutomation`. Also check horizontal wheel bubbling, native disabled row semantics,
+and the visible row/cell pool bound.
 Row-drag automation must inspect the live overlay rather than only the landing result: its cell text
 is clipped to the row strip, and its top and partial trailing edges remain outlined until landing
 motion releases the frontmost preview.
@@ -1379,14 +1374,14 @@ extra application callback. AppKit continues to use its retained originating `NS
 The Windows desktop regression `tests/windows_titlebar_double_click.py --exe <sample.exe>
 --output <artifact-directory>` sends real native pointer input to its own child window. It checks
 maximize and restore twice each, verifies that content double clicks do not maximize, and requires
-a single-press caption drag to restore and move the window through distinct screen positions. Use the
-compiled `custom_title_bar` example or an application with a disposable profile. Semantic automation
-does not generate `WM_LBUTTONDBLCLK` and cannot replace this check. The script uses only Python's
-standard library, restores the cursor, and closes only the child it launched.
+a single-press caption drag to restore and move the window through distinct screen positions.
+Use a resizable application with a disposable profile. The script targets the caption at
+57% of client width and 18 pixels from the top. The point 24 pixels from the left
+and 36 pixels from the bottom must fall in ordinary client content. Semantic automation cannot
+generate `WM_LBUTTONDBLCLK`. The script uses Python's standard library, restores the cursor,
+and closes only the child it launched.
 
-Each backend must enter the OS move loop rather than updating coordinates itself, so system behavior
-such as Windows Aero Snap remains available. The complete example includes native minimize,
-maximize/restore, close, resize, and Snap behavior:
+Each backend must enter the OS move loop to preserve system behavior such as Windows Aero Snap.
 
 On Win32, the top-level window owns the client-sized surface. Build pipelines and prepare the
 first frame while hidden, then show the window and redraw its exposed DWM backing before returning

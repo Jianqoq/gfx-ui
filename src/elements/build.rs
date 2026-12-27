@@ -1473,7 +1473,8 @@ pub trait Widget {
     /// Query the authored shape, reporting invalid geometry rather than manufacturing a miss.
     fn contains_point(&self, pos: (f32, f32)) -> crate::errors::Result<bool>;
 
-    /// hit test on the box, this is a hit test on the taffy box. If you want to hit test on the shape, call `contains_point` instead.
+    /// Test the transformed layout box, excluding its right and bottom edges.
+    /// Use `contains_point` for the widget's own shape and edge convention.
     fn box_hit_test(&self, pos: (f32, f32)) -> crate::errors::Result<bool> {
         let base = self.get_base();
         let (w, h) = base.get_size();
@@ -1488,37 +1489,23 @@ pub trait Widget {
         Ok((0.0..f64::from(w)).contains(&local.x) && (0.0..f64::from(h)).contains(&local.y))
     }
 
-    /// this method is used to build the widget, you can this of it as `new` method.
-    ///
-    /// at the end of the implementation, you need to link the widgets by using `add_child` method.
+    /// Construct the widget and link its children with `BuildContext::add_child`.
     fn build(build_context: &mut BuildContext) -> crate::errors::Result<Box<Self>>;
 
-    /// before compute layout, call `is_common_dirty` to check if the widget need to flush the taffy style to taffy.
-    ///
-    /// call `set_widget_style` to publish both Taffy style and native placement order.
-    ///
-    /// make sure to call `remove_common_dirty` to remove the dirty flags (CommonFlag::LAYOUT_DIRTY).
-    ///
-    /// at the end of the implementation, call `mark_before_compute_layout_finished` to let it able to call `after_compute_layout`.
+    /// Propagate visibility and publish dirty layout styles before measurement.
+    /// Clear `LAYOUT_DIRTY` only after `set_widget_style` publishes the style and placement order.
     fn before_compute_layout(
         &mut self,
         build_context: &mut BuildContext,
         parent_visible: bool,
     ) -> crate::errors::Result<bool>;
 
-    /// after compute layout, this is where you can set your widget info like position, size, etc.
-    ///
-    /// at the end of the implementation, call `mark_after_compute_layout_finished` to let it able to call `render`.
+    /// Apply the computed layout to the scene and return the origin for traversal.
     fn after_compute_layout(&mut self, ctx: &mut SceneCtx) -> crate::errors::Result<SceneInfo>;
 
-    /// 1. Before recording, check `self.get_base().can_render()`. If false, return
-    ///    `Recording::Break(RecordingStop::Retry(FrameRetryReason::WidgetSceneNotUpdated { .. }))`.
-    ///
-    /// 2. skip rendering if the widget is not visible.
-    ///
-    /// 3. at the end of the implementation, you need to call `self.get_base_mut().mark_rendered()` to mark the widget as rendered to do some cleanup work.
-    ///
-    /// Note: If some of the color is variable and you are using caching strategy to render, make sure you check the color value stored changed.
+    /// Record visible content. If layout is still dirty, return a
+    /// `RecordingStop::Retry` with `FrameRetryReason::WidgetSceneNotUpdated`.
+    /// Propagate child recording stops and clear paint flags only after successful updates.
     fn render(&mut self, ctx: &mut RenderCtx<'_>) -> Recording;
 
     /// Render portal descendants into the window's frontmost component layer.

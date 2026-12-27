@@ -45,8 +45,8 @@ Register `ResourceCompletion<T>` with `AppRunner::on_message` once for each outp
 resources share `T`, use `completion.belongs_to(&resource)` to choose the destination before
 consuming the completion with `apply`. A completion for another owner or an obsolete request is
 ignored without publishing a state change. If a window may be closed/replaced, route through its
-current `get_widget_mut()` as shown in the standalone example; a new resource rejects the old
-window's completion even when its output type matches.
+current `get_widget_mut()`. A new resource rejects the old window's completion even when its
+output type matches.
 
 ## State and operations
 
