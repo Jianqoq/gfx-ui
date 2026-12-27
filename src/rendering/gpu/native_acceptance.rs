@@ -46,7 +46,7 @@ pub(crate) fn run() {
         let mut config = RenderConfig::default();
         // Exercise explicit swapchain capacity independently of resource slots.
         config.presentation.preferred_buffer_count = std::num::NonZeroU32::new(3);
-        let mut gpu = pollster::block_on(Gpu::new(window.clone(), (320, 240), config)).unwrap();
+        let mut gpu = Gpu::new(window.clone(), (320, 240), config).unwrap();
         crate::renderer::verify_drawing_resources(&mut gpu, &window);
         #[cfg(feature = "vulkan")]
         {
@@ -355,8 +355,7 @@ pub(crate) fn run() {
 #[cfg(feature = "vulkan")]
 fn verify_outdated_preflight_preserves_resources(window: &std::sync::Arc<PlatformWindow>) {
     let size = window.raw_physical_size().unwrap();
-    let mut gpu =
-        pollster::block_on(Gpu::new(window.clone(), size, RenderConfig::default())).unwrap();
+    let mut gpu = Gpu::new(window.clone(), size, RenderConfig::default()).unwrap();
     gpu.begin_configuration().unwrap();
     assert!(matches!(
         gpu.finish_configuration().unwrap(),
@@ -387,12 +386,7 @@ fn verify_outdated_preflight_preserves_resources(window: &std::sync::Arc<Platfor
 }
 
 fn verify_history_exhaustion(window: &std::sync::Arc<PlatformWindow>) {
-    let mut gpu = pollster::block_on(Gpu::new(
-        window.clone(),
-        (320, 240),
-        RenderConfig::default(),
-    ))
-    .unwrap();
+    let mut gpu = Gpu::new(window.clone(), (320, 240), RenderConfig::default()).unwrap();
     // Native allocation is published by configuration, not Gpu::new. Establish the
     // original target before checking that history exhaustion preserves it.
     gpu.begin_configuration().unwrap();

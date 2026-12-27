@@ -646,7 +646,7 @@ mod tests {
             let session = DevtoolsSession::new();
             session.select_element(devtools_selection(
                 ElementId::new(7),
-                "gfx_components::button::Button",
+                "app::button::Button",
                 &[],
             ));
             let mut content = DevtoolsPropertiesContent::build(ctx).unwrap();
@@ -654,7 +654,7 @@ mod tests {
 
             assert_eq!(
                 content.selected_path_value.get().as_str(),
-                "gfx_components::button::Button"
+                "app::button::Button"
             );
             assert_eq!(
                 ctx.tree.parent(content.selected_path.id()).unwrap(),

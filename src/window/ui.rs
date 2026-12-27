@@ -105,30 +105,18 @@ impl UIBuilder {
                 default_font,
             },
         )
-        .await
     }
 
-    pub(crate) async fn new_for_window(
-        window: Arc<PlatformWindow>,
-        sizes: SurfaceSizes,
-        fonts: &[cosmic_text::fontdb::Source],
-        config: WindowRenderConfig,
-    ) -> anyhow::Result<Self> {
-        Self::new_configured(window, sizes, fonts, config).await
-    }
-
-    pub(crate) async fn new_for_window_boxed(
+    pub(crate) fn new_for_window_boxed(
         window: Arc<PlatformWindow>,
         sizes: SurfaceSizes,
         fonts: &[cosmic_text::fontdb::Source],
         config: WindowRenderConfig,
     ) -> anyhow::Result<Box<Self>> {
-        Self::new_for_window(window, sizes, fonts, config)
-            .await
-            .map(Box::new)
+        Self::new_configured(window, sizes, fonts, config).map(Box::new)
     }
 
-    async fn new_configured(
+    fn new_configured(
         window: Arc<PlatformWindow>,
         sizes: SurfaceSizes,
         fonts: &[cosmic_text::fontdb::Source],
@@ -143,7 +131,7 @@ impl UIBuilder {
         let mut tree = LayoutTree::new();
         tree.disable_rounding();
         let resolved_default_font = require_default_font(default_font)?;
-        let mut font_system = cosmic_text::FontSystem::new_with_fonts(fonts.to_vec());
+        let mut font_system = cosmic_text::FontSystem::new_with_fonts(fonts.iter().cloned());
         configure_default_families(&mut font_system);
         validate_default_font(&font_system, resolved_default_font)?;
         let renderer = Renderer::new(
@@ -155,8 +143,7 @@ impl UIBuilder {
                 default_font: resolved_default_font,
                 render_config,
             },
-        )
-        .await?;
+        )?;
 
         Ok(Self {
             layouts: tree,
@@ -166,12 +153,13 @@ impl UIBuilder {
             motion_manager: MotionManager::default(),
             scene: Scene::default(),
             caret_blink_timer: None,
-            window: window.clone(),
+            window,
             renderer,
             redraw_signal: Rc::new(Cell::new(false)),
             default_font: resolved_default_font,
         })
     }
+
     pub fn build_context<'a>(&'a mut self) -> BuildContext<'a> {
         BuildContext {
             tree: &mut self.layouts,

@@ -118,7 +118,7 @@ impl DynHostCore {
         context: &mut BuildContext<'_>,
         parent_visible: bool,
     ) -> Result<bool> {
-        self.drain_mutations(context)?;
+        self.drain_mutations(context);
         let visible = Widget::before_compute_layout(self.root.as_mut(), context, parent_visible)?;
         for child in &mut self.children {
             child.widget.before_compute_layout(context, visible)?;
@@ -126,7 +126,7 @@ impl DynHostCore {
         Ok(visible)
     }
 
-    fn drain_mutations(&mut self, context: &mut BuildContext<'_>) -> Result<()> {
+    fn drain_mutations(&mut self, context: &mut BuildContext<'_>) {
         let snapshot = context.dynamic_mutation_epoch();
         let batches = {
             let mut state = self.state.borrow_mut();
@@ -148,7 +148,6 @@ impl DynHostCore {
         for error in routed_errors {
             context.report_dynamic_mutation_error(error);
         }
-        Ok(())
     }
 
     fn apply_batch(

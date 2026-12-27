@@ -145,10 +145,7 @@ impl<Trigger: Widget, Row: Widget> Widget for Dropdown<Trigger, Row> {
             let trigger = Trigger::build(ctx)?;
             let bg = Rect::build(ctx)?;
             let list_area = ScrollArea::<DropdownList<Row>>::build(ctx)?;
-            let bg_x = StateCell::new(0.0);
-            let bg_y = StateCell::new(0.0);
-            let show = StateCell::new(false);
-            let panel = DropdownPanelState::new(bg_x.clone(), bg_y.clone());
+            let panel = DropdownPanelState::new(StateCell::new(0.0), StateCell::new(0.0));
             ctx.tree.set_children(bg.id(), &[list_area.id()])?;
             ctx.add_child(trigger.id(), bg.id())?;
             ctx.register_portal_owner(trigger.id())?;
@@ -157,7 +154,7 @@ impl<Trigger: Widget, Row: Widget> Widget for Dropdown<Trigger, Row> {
                 bg,
                 list_area,
                 panel,
-                show,
+                show: StateCell::new(false),
                 anchor_point: Rc::new(Cell::new(None)),
             }))
         })

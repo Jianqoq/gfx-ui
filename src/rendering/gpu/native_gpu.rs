@@ -10,7 +10,7 @@ use crate::{
 use std::sync::Arc;
 
 impl Gpu {
-    pub async fn new(
+    pub fn new(
         window: Arc<PlatformWindow>,
         size: (u32, u32),
         config: RenderConfig,

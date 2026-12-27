@@ -1,7 +1,6 @@
-use crate::build::WidgetTraceCollect;
 use crate::{
     app::Window,
-    build::Widget,
+    build::{Widget, WidgetTraceCollect},
     elements::build::WidgetInit,
     utils::async_executor::AsyncExecutor,
     window::{platform_event_loop::EventLoopHandle, platform_window::PlatformWindowId},
@@ -29,12 +28,10 @@ pub trait App {
     fn visit<V: AppVisitor>(&mut self, v: &mut V) -> anyhow::Result<()>;
 
     fn close_window_by_id(&mut self, target_id: PlatformWindowId) -> anyhow::Result<()> {
-        let mut visitor = CloseByIdVisitor {
+        self.visit(&mut CloseByIdVisitor {
             target_id,
             closed: false,
-        };
-        self.visit(&mut visitor)?;
-        Ok(())
+        })
     }
 }
 
@@ -55,23 +52,10 @@ impl AppVisitor for CloseByIdVisitor {
         &mut self,
         slot: &mut Window<W>,
     ) -> crate::errors::Result<()> {
-        self.visit_window(slot)
-    }
-}
-
-impl CloseByIdVisitor {
-    fn visit_window<W: Widget + WidgetInit + 'static>(
-        &mut self,
-        slot: &mut Window<W>,
-    ) -> crate::errors::Result<()> {
-        if self.closed {
-            return Ok(());
-        }
-        if slot.is_window_id(self.target_id) {
+        if !self.closed && slot.is_window_id(self.target_id) {
             slot.close();
             self.closed = true;
         }
-
         Ok(())
     }
 }

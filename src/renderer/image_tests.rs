@@ -28,7 +28,7 @@ pub(crate) fn verify(window: Arc<PlatformWindow>, event_loop: &NativeEventLoop<A
         MessageBusBuilder::new().build(event_loop.create_proxy(), AutomationChangeHub::default());
     let executor = AsyncExecutor::new(runtime.handle().clone(), sender);
     with_build_context(|build| {
-        let mut renderer = pollster::block_on(Renderer::new(
+        let mut renderer = Renderer::new(
             window.clone(),
             SurfaceSizes::from_physical((320, 240), 1.0).unwrap(),
             RendererOptions {
@@ -37,7 +37,7 @@ pub(crate) fn verify(window: Arc<PlatformWindow>, event_loop: &NativeEventLoop<A
                 default_font: build.default_font,
                 render_config: RenderConfig::default(),
             },
-        ))
+        )
         .unwrap();
         let mut root = Rect::build(build).unwrap();
         let mut pixels = [237, 154, 32, 255];

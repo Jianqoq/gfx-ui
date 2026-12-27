@@ -19,15 +19,14 @@ use gfx_ui::{
     var::{CheckedDerived, Derived, DerivedCell, StateCell},
 };
 
-pub use icons::{WindowTitleBarIcon, window_title_bar_icon_draws};
+use icons::{WindowTitleBarIcon, window_title_bar_icon_draws};
 use interaction::install_control_transition;
 use theme::{bind_hover_background, bind_icon_draws, bind_palette_brush};
 
-/// Compact vector mark used by the title-bar example.
-pub const GFX_UI_APP_ICON: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m12 2 9 5-9 5-9-5 9-5Z" fill="#70d5ff"/><path d="m3 11 9 5 9-5v5l-9 5-9-5v-5Z" fill="#4b76ff"/><path d="m12 12 9-5v4l-9 5v-4Z" fill="#9ce8ff" opacity=".8"/></svg>"##;
+pub(super) const GFX_UI_APP_ICON: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m12 2 9 5-9 5-9-5 9-5Z" fill="#70d5ff"/><path d="m3 11 9 5 9-5v5l-9 5-9-5v-5Z" fill="#4b76ff"/><path d="m12 12 9-5v4l-9 5v-4Z" fill="#9ce8ff" opacity=".8"/></svg>"##;
 
 /// Standard logical height for compact desktop window chrome.
-pub const DEFAULT_WINDOW_TITLE_BAR_HEIGHT: f32 = 32.0;
+const DEFAULT_WINDOW_TITLE_BAR_HEIGHT: f32 = 32.0;
 
 const DEFAULT_HOVER_DURATION: Duration = Duration::from_millis(140);
 

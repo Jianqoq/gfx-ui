@@ -1,9 +1,8 @@
 use std::{cell::Cell, time::Instant};
 
-use crate::build::WidgetTraceCollect;
 use crate::{
     app::Window,
-    build::Widget,
+    build::{Widget, WidgetTraceCollect},
     elements::build::WidgetInit,
     window::{input_dispatch, multi_window::AppVisitor, window::WindowState},
 };
@@ -21,16 +20,10 @@ impl AppVisitor for AccessibilitySyncVisitor {
         &mut self,
         window: &mut Window<W>,
     ) -> crate::errors::Result<()> {
-        self.visit_window(window);
-        Ok(())
-    }
-}
-
-impl AccessibilitySyncVisitor {
-    fn visit_window<W: Widget + WidgetInit + 'static>(&self, window: &mut Window<W>) {
         if let Some(state) = &window.state {
             input_dispatch::request_accessibility_sync(&state.ui, &state.window);
         }
+        Ok(())
     }
 }
 
@@ -79,20 +72,9 @@ impl AppVisitor for IdleVisitor {
         &mut self,
         slot: &mut Window<W>,
     ) -> crate::errors::Result<()> {
-        self.visit_window(slot)
-    }
-}
-
-impl IdleVisitor {
-    fn visit_window<W: Widget + WidgetInit + 'static>(
-        &mut self,
-        slot: &mut Window<W>,
-    ) -> crate::errors::Result<()> {
-        let Some(state) = &mut slot.state else {
-            return Ok(());
-        };
-        schedule_window(state, self.redraw_now, &mut self.earliest_wake);
-
+        if let Some(state) = &mut slot.state {
+            schedule_window(state, self.redraw_now, &mut self.earliest_wake);
+        }
         Ok(())
     }
 }
@@ -154,18 +136,7 @@ impl AppVisitor for AnyOpenVisitor {
         &mut self,
         slot: &mut Window<W>,
     ) -> crate::errors::Result<()> {
-        self.visit_window(slot)
-    }
-}
-
-impl AnyOpenVisitor {
-    fn visit_window<W: Widget + WidgetInit + 'static>(
-        &mut self,
-        slot: &mut Window<W>,
-    ) -> crate::errors::Result<()> {
-        if slot.is_open() {
-            self.any_open = true;
-        }
+        self.any_open |= slot.is_open();
         Ok(())
     }
 }

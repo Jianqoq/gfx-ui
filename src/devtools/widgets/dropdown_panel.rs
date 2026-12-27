@@ -247,7 +247,6 @@ pub(crate) fn wire_open_transition<W: Widget + StyleExt, L: Widget>(
     let visible_anchor = events.anchor.clone();
     widget.on_visible(ctx, {
         let state = state.clone();
-        let motion = motion.clone();
         let show = events.show.clone();
         move |ctx| {
             if ctx.event.visible && show.get_val() {

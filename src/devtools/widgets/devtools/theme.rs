@@ -8,7 +8,6 @@ use gfx_ui::{
 pub(super) const UI_FONT: Family = Family::SansSerif;
 pub(super) const CODE_FONT: Family = Family::Monospace;
 
-// Keep Devtools visually native to the Gallery instead of maintaining a second product palette.
 pub(super) const SHELL: Color = Color::rgb(250, 251, 253);
 pub(super) const SECTION_SURFACE: Color = Color::rgb(247, 249, 252);
 pub(super) const TREE_SURFACE: Color = Color::WHITE;

@@ -144,7 +144,7 @@ impl EditController {
             };
             Ok::<_, anyhow::Error>((start, end, buffer_to_string(buffer)))
         })?;
-        self.finish_edit(before, text, TextSelection::new(new_start, Some(new_end)))
+        Ok(self.finish_edit(before, text, TextSelection::new(new_start, Some(new_end))))
     }
 
     pub(super) fn commit_ime_text(&self, text: &str) -> anyhow::Result<()> {
@@ -165,7 +165,7 @@ impl EditController {
             };
             Ok::<_, anyhow::Error>((buffer_to_string(buffer), cursor))
         })?;
-        self.finish_edit(before, current_text, TextSelection::new(None, Some(cursor)))?;
+        self.finish_edit(before, current_text, TextSelection::new(None, Some(cursor)));
         Ok(())
     }
 
@@ -193,7 +193,7 @@ impl EditController {
             };
             Ok::<_, anyhow::Error>((start, end, buffer_to_string(buffer)))
         })?;
-        self.finish_edit(before, text, TextSelection::new(new_start, Some(new_end)))?;
+        self.finish_edit(before, text, TextSelection::new(new_start, Some(new_end)));
         Ok(())
     }
 
@@ -219,20 +219,11 @@ impl EditController {
         self.refresh_availability();
     }
 
-    fn finish_edit(
-        &self,
-        before: EditSnapshot,
-        text: String,
-        selection: TextSelection,
-    ) -> anyhow::Result<String> {
+    fn finish_edit(&self, before: EditSnapshot, text: String, selection: TextSelection) -> String {
         self.selection.set(selection);
-        self.commit_edit(before, text)
-    }
-
-    fn commit_edit(&self, before: EditSnapshot, text: String) -> anyhow::Result<String> {
         if text == before.text {
             self.refresh_availability();
-            return Ok(text);
+            return text;
         }
         let candidate_filter = self.candidate_filter.borrow().clone();
         if candidate_filter.is_some_and(|filter| !filter(&text)) {
@@ -243,13 +234,13 @@ impl EditController {
             self.buffer_dirty.set(true);
             self.selection.set(before.selection);
             self.refresh_availability();
-            return Ok(before.text);
+            return before.text;
         }
         self.history.borrow_mut().record(before);
         self.buffer_dirty.set(true);
         self.commit_value(text.clone());
         self.refresh_availability();
-        Ok(text)
+        text
     }
 
     fn apply_snapshot(&self, snapshot: EditSnapshot) {

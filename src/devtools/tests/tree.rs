@@ -4,7 +4,7 @@ use super::*;
 fn short_widget_names_identify_the_outer_generic_type() {
     for (full, short) in [
         ("gfx_ui::elements::Rect", "Rect"),
-        ("gfx_components::VirtualList<app::Row>", "VirtualList"),
+        ("app::VirtualList<app::Row>", "VirtualList"),
         ("gfx_ui::DynSlot<app::List<app::Row>>", "DynSlot"),
         ("List<Row>", "List"),
         ("Rect", "Rect"),

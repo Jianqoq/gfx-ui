@@ -23,12 +23,7 @@ fn test_gpu() -> (NativeEventLoop<AppEvent>, Arc<PlatformWindow>, Gpu) {
         },
     )
     .unwrap();
-    let mut gpu = pollster::block_on(Gpu::new(
-        window.clone(),
-        (320, 240),
-        RenderConfig::default(),
-    ))
-    .unwrap();
+    let mut gpu = Gpu::new(window.clone(), (320, 240), RenderConfig::default()).unwrap();
     gpu.begin_configuration().unwrap();
     assert!(matches!(
         gpu.finish_configuration().unwrap(),

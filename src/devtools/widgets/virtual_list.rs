@@ -156,11 +156,10 @@ impl<Row: Widget + StyleExt> VirtualList<Row> {
         item_count.set(items.get_ref().len());
         items_dirty.set(true);
 
-        let watch_source = items.clone();
         let value_source = items.clone();
         let active = Rc::new(Cell::new(true));
         let generation = active.clone();
-        let watch = watch_source.watch(move || {
+        let watch = items.watch(move || {
             if !generation.get() || !owner.upgrade().is_some_and(|owner| owner.is_live()) {
                 return;
             }

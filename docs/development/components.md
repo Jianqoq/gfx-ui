@@ -165,9 +165,11 @@ binding to children mounted later. Motion is bound once to each concrete draw le
 layout origins exclude that framework-owned motion so the same offset cannot accumulate by depth.
 
 Window configuration is staged by the infallible `Window::new`. Native creation and GPU
-configuration fail when the window opens. `UIBuilder` owns its required font system and renderer
-directly; consuming it assembles the UI without optional-resource recovery or another error
-boundary. Explicit font-file requests return IO errors with their path and source intact.
+configuration fail when the window opens. The native window path initializes the boxed builder
+and renderer synchronously without an executor. The public `UIBuilder::new` still starts work
+when polled. `UIBuilder` owns its font system and renderer directly, so consuming it assembles
+the UI without optional-resource recovery or another error boundary. Explicit font-file requests
+return IO errors with their path and source intact.
 Application event and teardown context must preserve structured source errors rather than
 formatting them into a new root error.
 

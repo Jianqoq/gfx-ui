@@ -85,12 +85,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn configure_default_families_on_empty_db_does_not_panic() {
-        let mut font_system = cosmic_text::FontSystem::new_with_fonts([]);
-        configure_default_families(&mut font_system);
-    }
-
-    #[test]
     fn require_default_font_errors_when_unset() {
         let err = require_default_font(None).expect_err("unset default_font should fail");
         let message = err.to_string();
@@ -106,18 +100,19 @@ mod tests {
     }
 
     #[test]
-    fn validate_default_font_errors_when_family_missing() {
-        let mut font_system = cosmic_text::FontSystem::new_with_fonts([]);
+    fn configuring_an_empty_database_reports_no_available_families() {
+        // new_with_fonts([]) still discovers system fonts, even without extra sources.
+        let mut font_system = cosmic_text::FontSystem::new_with_locale_and_db(
+            "en-US".into(),
+            cosmic_text::fontdb::Database::new(),
+        );
         configure_default_families(&mut font_system);
+        assert_eq!(font_system.db().faces().count(), 0);
         let err = validate_default_font(&font_system, Family::Name("NoSuchFont"))
             .expect_err("missing named font should fail validation");
-        assert!(
-            err.to_string().contains("default font"),
-            "unexpected error: {err}"
-        );
-        assert!(
-            err.to_string().contains("available fonts:"),
-            "error should list available fonts: {err}"
-        );
+        let message = err.to_string();
+        assert!(message.contains("default font"), "{message}");
+        assert!(message.contains("NoSuchFont"), "{message}");
+        assert!(message.contains("available fonts: [(none)]"), "{message}");
     }
 }

@@ -760,7 +760,7 @@ mod tests {
 
     #[test]
     fn double_press_selects_only_the_hit_path_segment() {
-        let value = "gfx_components::button::Button";
+        let value = "app::button::Button";
         let segment_start = value.find("button").unwrap();
         let selection = selection_handle(value);
         let now = Instant::now();

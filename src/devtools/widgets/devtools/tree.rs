@@ -134,12 +134,11 @@ impl ElementSetup for DevtoolsElementsContent {
         });
 
         let selected_for_rows = selected.clone();
-        let hovered_for_rows = hovered.clone();
         self.tree
             .items(&self.items)?
             .bind_row(move |_, _, node, meta, row| {
                 let selected = selected_for_rows.get_ref();
-                let hovered = hovered_for_rows.get_ref();
+                let hovered = hovered.get_ref();
                 row.bind(
                     &node.id,
                     &node.item,

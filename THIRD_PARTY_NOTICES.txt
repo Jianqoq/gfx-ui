@@ -543,7 +543,6 @@ parking_lot_core 0.9.12
 peniko 0.6.1
 pin-project-lite 0.2.17
 png 0.18.1
-pollster 1.0.1
 polycool 0.4.0
 profiling 1.0.18
 pxfm 0.1.29

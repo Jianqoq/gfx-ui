@@ -292,12 +292,8 @@ pub(crate) fn verify_nested_window_creation<T: Send + 'static>(event_loop: &Nati
         child.cancel_ime_composition().unwrap();
         child.set_ime_allowed(false).unwrap();
     }
-    let mut gpu = pollster::block_on(crate::rendering::gpu::Gpu::new(
-        child.clone(),
-        (100, 80),
-        Default::default(),
-    ))
-    .unwrap();
+    let mut gpu =
+        crate::rendering::gpu::Gpu::new(child.clone(), (100, 80), Default::default()).unwrap();
     drop(crate::rendering::gpu::native_acceptance::acquire_ready(
         &mut gpu, event_loop,
     ));

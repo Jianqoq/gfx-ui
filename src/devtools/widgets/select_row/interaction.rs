@@ -40,7 +40,6 @@ pub(super) fn install_option_feedback(
 
     if hover.is_present() || press.is_present() {
         target.on_hovered_out(ctx, {
-            let hover = hover.clone();
             let press = press.clone();
             let hover_owns_visual = hover_owns_visual.clone();
             move |event_ctx| {

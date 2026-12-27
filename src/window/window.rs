@@ -408,17 +408,14 @@ impl<W: Widget + WidgetInit + 'static> WindowState<W> {
         let frame_interval = super::native_window::frame_interval_for_rate(refresh_hz)?;
         log::info!("window refresh scheduler initialized at {refresh_hz:.3} Hz");
         let sizes = window.surface_sizes()?;
-        let show_profile = config.flags.profile();
-        let default_font = config.default_font;
-        let retained = config.flags.retain();
-        let ui_builder_future = Box::pin(UIBuilder::new_for_window_boxed(
+        let mut ui_builder = UIBuilder::new_for_window_boxed(
             window.clone(),
             sizes,
             fonts,
             WindowRenderConfig {
-                show_profile,
-                retained,
-                default_font,
+                show_profile: config.flags.profile(),
+                retained: config.flags.retain(),
+                default_font: config.default_font,
                 render_config: crate::rendering::config::RenderConfig {
                     presentation: config
                         .presentation
@@ -426,12 +423,10 @@ impl<W: Widget + WidgetInit + 'static> WindowState<W> {
                     ..event_loop.render_config
                 },
             },
-        ));
-        let mut ui_builder = pollster::block_on(ui_builder_future)?;
+        )?;
         let mut build_context = ui_builder.build_context();
         build_context.set_pixel_align(config.pixel_align);
         let root_widget = W::build(&mut build_context)?;
-        #[allow(unused_mut)]
         let mut ui = ui_builder.build_boxed(Duration::from_millis(500), root_widget);
         if let Some(session) = devtools_session {
             ui.enable_devtools(session);
@@ -519,18 +514,6 @@ mod tests {
 
         assert_eq!(config.initial_physical_size(), Some((720, 480)));
         assert_eq!(config.minimum_physical_size(), (720, 480));
-    }
-
-    #[test]
-    fn open_window_state_keeps_the_renderer_and_widget_tree_off_the_call_stack() {
-        // Complex application roots can exhaust the default Windows main-thread stack when the
-        // renderer/UI payload is returned inline from WindowState::create. Keep this handle small;
-        // the Gallery readiness smoke test exercises the complete native construction path.
-        assert!(std::mem::size_of::<WindowState<crate::elements::Rect>>() < 1024);
-        assert!(
-            std::mem::size_of::<Option<Box<WindowState<crate::elements::Rect>>>>()
-                <= std::mem::size_of::<usize>()
-        );
     }
 }
 

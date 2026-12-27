@@ -3,12 +3,8 @@ use gfx_ui::{
     elements::{IconBrush, IconDrawCommand, IconDrawList, IconLineCap},
 };
 
-/// Standard vector glyphs used by [`WindowTitleBar`](super::WindowTitleBar).
-///
-/// Custom application title bars can use these glyphs to keep native window controls visually
-/// aligned with the built-in gfx_ui chrome without copying its geometry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum WindowTitleBarIcon {
+pub(super) enum WindowTitleBarIcon {
     Minimize,
     Maximize,
     Close,
@@ -16,8 +12,7 @@ pub enum WindowTitleBarIcon {
 
 type Line = ((f64, f64), (f64, f64));
 
-/// Build the same retained vector draw list used by the built-in window title bar.
-pub fn window_title_bar_icon_draws(icon: WindowTitleBarIcon, color: Color) -> IconDrawList {
+pub(super) fn window_title_bar_icon_draws(icon: WindowTitleBarIcon, color: Color) -> IconDrawList {
     let points: &[Line] = match icon {
         WindowTitleBarIcon::Minimize => &[((5.0, 12.0), (19.0, 12.0))],
         WindowTitleBarIcon::Maximize => &[
@@ -54,7 +49,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn public_window_control_glyphs_keep_gallery_geometry() {
+    fn window_control_glyphs_preserve_geometry_and_color() {
         let color = Color::rgba(17, 31, 47, 0.5);
         let brush = IconBrush::solid([17, 31, 47, 127]);
         assert_eq!(

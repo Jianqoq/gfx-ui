@@ -77,7 +77,7 @@ pub(crate) struct RendererOptions {
 }
 
 impl Renderer {
-    pub(crate) async fn new(
+    pub(crate) fn new(
         window: Arc<PlatformWindow>,
         sizes: SurfaceSizes,
         options: RendererOptions,
@@ -92,8 +92,7 @@ impl Renderer {
             !sizes.is_empty(),
             "cannot initialize GPU rendering for an empty native surface"
         );
-        let gpu = crate::rendering::gpu::Gpu::new(window.clone(), sizes.physical(), render_config)
-            .await?;
+        let gpu = crate::rendering::gpu::Gpu::new(window.clone(), sizes.physical(), render_config)?;
         let logical_size = sizes.logical();
         let resources = WindowResources::new(
             &gpu,

@@ -202,14 +202,14 @@ pub(super) fn test_gpu_with_presentation(
         },
     )
     .unwrap();
-    let gpu = pollster::block_on(Gpu::new(
+    let gpu = Gpu::new(
         window,
         (160, 120),
         RenderConfig {
             presentation,
             ..Default::default()
         },
-    ))
+    )
     .unwrap();
     (event_loop, gpu)
 }

@@ -191,7 +191,7 @@ int main(void) {
         NSRect oversized = initialWindowFrame(NSMakeRect(400, 350, 1800, 1000), visible, YES);
         assert(oversized.size.width == 1800 && oversized.size.height == 1000);
         assert(NSMinX(oversized) == NSMinX(visible) && NSMaxY(oversized) == NSMaxY(visible));
-        // Standard window, Gallery, floating Devtools, and non-resizable custom window.
+        // Standard window, resizable custom window, floating Devtools, and fixed-size custom window.
         for (NSNumber *flags in @[@1, @5, @13, @4]) {
             void *pointer = gfx_window_new("Native input regression", &(GfxExtent){1000, 700}, 0, 0,
                 flags.unsignedIntValue, NULL, receive, NULL);

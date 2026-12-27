@@ -451,7 +451,6 @@ fn install_trigger_feedback(
     }
     if hover.is_present() || press.is_present() {
         target.on_hovered_out(ctx, {
-            let hover = hover.clone();
             let press = press.clone();
             move |ctx| {
                 hover.backward(ctx);
