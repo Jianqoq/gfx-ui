@@ -1,0 +1,13 @@
+gfx_ui
+Copyright (c) 2025-2026 The gfx_ui contributors
+
+Unless otherwise indicated, the original code in this workspace is licensed
+at your option under either the MIT License (LICENSE-MIT) or the Apache
+License, Version 2.0 (LICENSE-APACHE).
+
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+Third-party code, data and fonts retain their own terms. See
+THIRD_PARTY_NOTICES.txt for the native library, tests/fonts/OFL-Inter.txt
+for the Inter test fixture, and docs-site/public/licenses.txt for the
+documentation site.

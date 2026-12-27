@@ -1,0 +1,9 @@
+[package]
+name = "financial_chart_fixture"
+version = "0.0.0"
+edition = "2024"
+license.workspace = true
+publish = false
+
+[dependencies]
+indexed_market_simulation = { path = "../indexed_market_simulation" }

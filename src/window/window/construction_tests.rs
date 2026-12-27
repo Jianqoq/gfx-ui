@@ -1,0 +1,34 @@
+use super::*;
+use crate::{elements::Rect, macros::component};
+
+#[component(hierarchy: root)]
+struct Root {
+    #[child]
+    root: Rect,
+}
+
+impl WidgetInit for Root {
+    type Args<'a> = ();
+}
+
+#[test]
+fn staged_window_construction_needs_no_native_backend() {
+    let window = Window::<Root>::new(WindowConfig::default());
+    assert!(window.state.is_none());
+    assert!(window.last_window_id.is_none());
+}
+
+#[test]
+fn missing_requested_font_is_an_io_error() {
+    let path = std::env::temp_dir().join(format!("gfx-ui-missing-font-{}.ttf", std::process::id()));
+    assert!(!path.exists());
+    let error = Window::<Root>::new(WindowConfig::default())
+        .load_font_files(&[&path])
+        .err()
+        .unwrap();
+    assert_eq!(
+        error.downcast_ref::<std::io::Error>().unwrap().kind(),
+        std::io::ErrorKind::NotFound
+    );
+    assert!(error.to_string().contains(path.to_str().unwrap()));
+}

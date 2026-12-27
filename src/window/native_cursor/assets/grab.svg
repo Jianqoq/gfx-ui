@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+  <!-- Original gfx_ui hand design. Shared palm hotspot: (16, 19). -->
+  <g stroke="#202b35" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round">
+    <path fill="#fffdf9" d="M10.4 17.7V7.5C10.4 4.7 14.2 4.7 14.2 7.5V5.1C14.2 2.3 18.2 2.3 18.2 5.1V7.3C18.2 4.6 22.1 4.6 22.1 7.3V10.1C22.1 7.7 26 7.7 26 10.1V18.9C26 25.3 23.1 28.2 17.5 28.2C12.4 28.2 10.4 26.7 8.5 23.7L4.3 17.2C2.9 15.1 5.1 13.3 6.8 14.8Z"/>
+    <path fill="none" d="M14.2 7.5V14.5M18.2 7.3V14.5M22.1 10.1V15.1"/>
+  </g>
+</svg>

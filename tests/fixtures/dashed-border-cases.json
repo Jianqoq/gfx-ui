@@ -1,0 +1,482 @@
+[
+  {
+    "name": "border-0",
+    "x": 20,
+    "y": 20,
+    "width": 160,
+    "height": 58,
+    "radius": 14,
+    "widths": [
+      1,
+      1,
+      1,
+      1
+    ],
+    "alpha": 1
+  },
+  {
+    "name": "border-1",
+    "x": 200,
+    "y": 20,
+    "width": 264,
+    "height": 58,
+    "radius": 10,
+    "widths": [
+      1,
+      1,
+      1,
+      1
+    ],
+    "alpha": 1
+  },
+  {
+    "name": "border-2",
+    "x": 484,
+    "y": 20,
+    "width": 120,
+    "height": 58,
+    "radius": 0,
+    "widths": [
+      1,
+      1,
+      1,
+      1
+    ],
+    "alpha": 1
+  },
+  {
+    "name": "border-3",
+    "x": 624,
+    "y": 20,
+    "width": 181.5,
+    "height": 58,
+    "radius": 21,
+    "widths": [
+      1,
+      1,
+      1,
+      1
+    ],
+    "alpha": 1
+  },
+  {
+    "name": "border-4",
+    "x": 20,
+    "y": 135,
+    "width": 160,
+    "height": 47,
+    "radius": 14,
+    "widths": [
+      2,
+      2,
+      2,
+      2
+    ],
+    "alpha": 1
+  },
+  {
+    "name": "border-5",
+    "x": 200,
+    "y": 135,
+    "width": 264,
+    "height": 47,
+    "radius": 10,
+    "widths": [
+      2,
+      2,
+      2,
+      2
+    ],
+    "alpha": 1
+  },
+  {
+    "name": "border-6",
+    "x": 484,
+    "y": 135,
+    "width": 120,
+    "height": 47,
+    "radius": 0,
+    "widths": [
+      2,
+      2,
+      2,
+      2
+    ],
+    "alpha": 1
+  },
+  {
+    "name": "border-7",
+    "x": 624,
+    "y": 135,
+    "width": 181.5,
+    "height": 47,
+    "radius": 21,
+    "widths": [
+      2,
+      2,
+      2,
+      2
+    ],
+    "alpha": 1
+  },
+  {
+    "name": "border-8",
+    "x": 20,
+    "y": 250,
+    "width": 160,
+    "height": 43,
+    "radius": 14,
+    "widths": [
+      3,
+      3,
+      3,
+      3
+    ],
+    "alpha": 1
+  },
+  {
+    "name": "border-9",
+    "x": 200,
+    "y": 250,
+    "width": 264,
+    "height": 43,
+    "radius": 10,
+    "widths": [
+      3,
+      3,
+      3,
+      3
+    ],
+    "alpha": 1
+  },
+  {
+    "name": "border-10",
+    "x": 484,
+    "y": 250,
+    "width": 120,
+    "height": 43,
+    "radius": 0,
+    "widths": [
+      3,
+      3,
+      3,
+      3
+    ],
+    "alpha": 1
+  },
+  {
+    "name": "border-11",
+    "x": 624,
+    "y": 250,
+    "width": 181.5,
+    "height": 43,
+    "radius": 21,
+    "widths": [
+      3,
+      3,
+      3,
+      3
+    ],
+    "alpha": 1
+  },
+  {
+    "name": "border-12",
+    "x": 20,
+    "y": 365,
+    "width": 160,
+    "height": 80,
+    "radius": 14,
+    "widths": [
+      4,
+      4,
+      4,
+      4
+    ],
+    "alpha": 1
+  },
+  {
+    "name": "border-13",
+    "x": 200,
+    "y": 365,
+    "width": 264,
+    "height": 80,
+    "radius": 10,
+    "widths": [
+      4,
+      4,
+      4,
+      4
+    ],
+    "alpha": 1
+  },
+  {
+    "name": "border-14",
+    "x": 484,
+    "y": 365,
+    "width": 120,
+    "height": 80,
+    "radius": 0,
+    "widths": [
+      4,
+      4,
+      4,
+      4
+    ],
+    "alpha": 1
+  },
+  {
+    "name": "border-15",
+    "x": 624,
+    "y": 365,
+    "width": 181.5,
+    "height": 80,
+    "radius": 21,
+    "widths": [
+      4,
+      4,
+      4,
+      4
+    ],
+    "alpha": 1
+  },
+  {
+    "name": "border-16",
+    "x": 20,
+    "y": 480,
+    "width": 160,
+    "height": 58,
+    "radius": 14,
+    "widths": [
+      1,
+      1,
+      1,
+      1
+    ],
+    "alpha": 1
+  },
+  {
+    "name": "border-17",
+    "x": 200,
+    "y": 480,
+    "width": 264,
+    "height": 58,
+    "radius": 10,
+    "widths": [
+      1,
+      1,
+      1,
+      1
+    ],
+    "alpha": 1
+  },
+  {
+    "name": "border-18",
+    "x": 484,
+    "y": 480,
+    "width": 120,
+    "height": 58,
+    "radius": 0,
+    "widths": [
+      1,
+      1,
+      1,
+      1
+    ],
+    "alpha": 1
+  },
+  {
+    "name": "border-19",
+    "x": 624,
+    "y": 480,
+    "width": 181.5,
+    "height": 58,
+    "radius": 21,
+    "widths": [
+      1,
+      1,
+      1,
+      1
+    ],
+    "alpha": 1
+  },
+  {
+    "name": "border-20",
+    "x": 20,
+    "y": 595,
+    "width": 160,
+    "height": 47,
+    "radius": 14,
+    "widths": [
+      1,
+      1,
+      1,
+      1
+    ],
+    "alpha": 0.4
+  },
+  {
+    "name": "border-21",
+    "x": 200,
+    "y": 595,
+    "width": 264,
+    "height": 47,
+    "radius": 10,
+    "widths": [
+      1,
+      1,
+      1,
+      1
+    ],
+    "alpha": 0.4
+  },
+  {
+    "name": "border-22",
+    "x": 484,
+    "y": 595,
+    "width": 120,
+    "height": 47,
+    "radius": 0,
+    "widths": [
+      1,
+      1,
+      1,
+      1
+    ],
+    "alpha": 0.4
+  },
+  {
+    "name": "border-23",
+    "x": 624,
+    "y": 595,
+    "width": 181.5,
+    "height": 47,
+    "radius": 21,
+    "widths": [
+      1,
+      1,
+      1,
+      1
+    ],
+    "alpha": 0.4
+  },
+  {
+    "name": "border-24",
+    "x": 20,
+    "y": 710,
+    "width": 160,
+    "height": 58,
+    "radius": 14,
+    "widths": [
+      6,
+      4,
+      0,
+      2
+    ],
+    "alpha": 1
+  },
+  {
+    "name": "border-25",
+    "x": 200,
+    "y": 710,
+    "width": 264,
+    "height": 58,
+    "radius": 10,
+    "widths": [
+      2,
+      0,
+      5,
+      7
+    ],
+    "alpha": 1
+  },
+  {
+    "name": "border-26",
+    "x": 484,
+    "y": 710,
+    "width": 120,
+    "height": 58,
+    "radius": 0,
+    "widths": [
+      3,
+      7,
+      1,
+      4
+    ],
+    "alpha": 1
+  },
+  {
+    "name": "border-27",
+    "x": 624,
+    "y": 710,
+    "width": 181.5,
+    "height": 58,
+    "radius": 21,
+    "widths": [
+      1,
+      6,
+      3,
+      9
+    ],
+    "alpha": 1
+  },
+  {
+    "name": "border-28",
+    "x": 20,
+    "y": 825,
+    "width": 40,
+    "height": 30,
+    "radius": 10,
+    "widths": [
+      6,
+      4,
+      0,
+      2
+    ],
+    "alpha": 1
+  },
+  {
+    "name": "border-29",
+    "x": 200,
+    "y": 825,
+    "width": 100,
+    "height": 100,
+    "radius": 50,
+    "widths": [
+      0,
+      0,
+      0,
+      60
+    ],
+    "alpha": 1
+  },
+  {
+    "name": "border-30",
+    "x": 484,
+    "y": 825,
+    "width": 12,
+    "height": 6,
+    "radius": 3,
+    "widths": [
+      20,
+      20,
+      20,
+      20
+    ],
+    "alpha": 1
+  },
+  {
+    "name": "border-31",
+    "x": 624,
+    "y": 825,
+    "width": 70,
+    "height": 28,
+    "radius": 14,
+    "widths": [
+      16,
+      3,
+      16,
+      2
+    ],
+    "alpha": 1
+  }
+]

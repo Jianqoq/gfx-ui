@@ -1,0 +1,10 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(cargo build:*)",
+      "WebSearch",
+      "WebFetch(domain:tkalmi.dev)",
+      "Bash(cargo metadata *)"
+    ]
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(xargs grep:*)",
+      "Bash(grep -n \"rotate\\\\|transform\\\\|rotation\\\\|spin\\\\|loop_animation\\\\|loop_anim\\\\|repeat\" \"c:/Users/JianJian Li/renderer/src/animation\"/*.rs)",
+      "Bash(cargo check *)"
+    ]
+  }
+}
