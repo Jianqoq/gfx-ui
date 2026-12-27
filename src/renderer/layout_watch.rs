@@ -26,7 +26,7 @@ pub(super) fn capture(
 /// Readiness depends on committed geometry and visible ancestry, not another layout change.
 pub(super) fn ready_visible(
     tree: &LayoutTree,
-    positions: &fxhash::FxHashMap<ElementId, (f32, f32)>,
+    positions: &rustc_hash::FxHashMap<ElementId, (f32, f32)>,
     ids: impl IntoIterator<Item = ElementId>,
 ) -> anyhow::Result<Vec<ElementId>> {
     let mut ready = Vec::new();
@@ -163,7 +163,7 @@ mod tests {
         tree.remove(retired).unwrap();
         for id in [retired, ElementId::new(u64::MAX)] {
             assert!(capture(&tree, [id]).is_err());
-            assert!(ready_visible(&tree, &fxhash::FxHashMap::default(), [id]).is_err());
+            assert!(ready_visible(&tree, &rustc_hash::FxHashMap::default(), [id]).is_err());
         }
     }
 
@@ -200,7 +200,8 @@ mod tests {
             )
             .unwrap();
         }
-        let positions = fxhash::FxHashMap::from_iter([(hidden, (0.0, 0.0)), (visible, (0.0, 0.0))]);
+        let positions =
+            rustc_hash::FxHashMap::from_iter([(hidden, (0.0, 0.0)), (visible, (0.0, 0.0))]);
         assert_eq!(
             ready_visible(&tree, &positions, [hidden, visible]).unwrap(),
             [visible]

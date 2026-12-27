@@ -7,7 +7,7 @@ use std::{
 };
 
 use crate::semantics::{AutomationNodeId, AutomationSnapshot};
-use fxhash::FxHashMap;
+use rustc_hash::FxHashMap;
 
 use super::{AutomationFailureArtifacts, AutomationScenario, AutomationStepReport};
 use crate::window::automation::{

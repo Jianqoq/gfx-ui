@@ -16,13 +16,13 @@ pub(crate) enum BindingCommand {
         easing: Ease,
         duration: Duration,
         delay: Duration,
-        keyframes: SmallVec<[Keyframe; 4]>,
+        keyframes: SmallVec<Keyframe, 4>,
     },
     AnimateBrush {
         easing: Ease,
         duration: Duration,
         delay: Duration,
-        keyframes: SmallVec<[BrushKeyframe; 4]>,
+        keyframes: SmallVec<BrushKeyframe, 4>,
     },
     RetargetNumber(Rc<dyn Fn() -> NumberMotionUpdate>),
     Cancel,
@@ -108,7 +108,7 @@ impl NumberMotion {
         if !self.state.alive.get() || duration.is_zero() {
             return false;
         }
-        let keyframes: SmallVec<[Keyframe; 4]> = keyframes.into_iter().collect();
+        let keyframes: SmallVec<Keyframe, 4> = keyframes.into_iter().collect();
         if !valid_property_keyframes(&keyframes) {
             return false;
         }
@@ -170,7 +170,7 @@ impl BrushMotion {
         if !self.state.alive.get() || duration.is_zero() {
             return false;
         }
-        let keyframes: SmallVec<[BrushKeyframe; 4]> = keyframes.into_iter().collect();
+        let keyframes: SmallVec<BrushKeyframe, 4> = keyframes.into_iter().collect();
         if !valid_brush_keyframes(&keyframes) {
             return false;
         }

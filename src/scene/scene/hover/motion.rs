@@ -1,7 +1,7 @@
 //! Motion hover owns pointer boundaries independently of routed `Hovered` callbacks.
 use super::Scene;
 use crate::{ids::ElementId, interaction::flags::Interaction, layout::LayoutTree, var::StateCell};
-use fxhash::FxHashMap;
+use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 use std::{
     cell::Cell,
@@ -21,8 +21,8 @@ struct Pressed {
 #[derive(Default)]
 pub(crate) struct HoverGestures {
     owners: FxHashMap<ElementId, Weak<MotionHover>>,
-    inside: SmallVec<[ElementId; 8]>,
-    pressed: SmallVec<[Pressed; 8]>,
+    inside: SmallVec<ElementId, 8>,
+    pressed: SmallVec<Pressed, 8>,
 }
 
 impl HoverGestures {
@@ -91,7 +91,7 @@ impl HoverGestures {
         available: impl Fn(ElementId) -> bool,
     ) {
         self.reset_where(|owner| !available(owner));
-        let next: SmallVec<[ElementId; 8]> = hits
+        let next: SmallVec<ElementId, 8> = hits
             .iter()
             .copied()
             .filter(|id| {

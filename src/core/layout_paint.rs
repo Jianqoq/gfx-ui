@@ -29,7 +29,7 @@ pub(crate) fn max_uncovered_area(scale: f32) -> f64 {
 pub(crate) struct LayoutPaintContext<'a> {
     pub(crate) batch: &'a mut FractionalLayoutBatch,
     pub(crate) tree: &'a LayoutTree,
-    pub(crate) flags: &'a fxhash::FxHashMap<ElementId, Flags>,
+    pub(crate) flags: &'a rustc_hash::FxHashMap<ElementId, Flags>,
 }
 
 impl LayoutPaintContext<'_> {

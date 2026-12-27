@@ -17,7 +17,7 @@ use std::ops::Range;
 
 #[derive(Default)]
 pub(super) struct InlineEllipsis {
-    lines: SmallVec<[Line; 1]>,
+    lines: SmallVec<Line, 1>,
     marker: Option<Buffer>,
     advance: f32,
 }

@@ -7,7 +7,7 @@ mod event_handlers;
 pub(crate) use automation::AutomationScrollPlan;
 use commands::{ActiveShortcut, consume_active_shortcut};
 
-use fxhash::FxHashMap;
+use rustc_hash::FxHashMap;
 use std::time::{Duration, Instant};
 
 use crate::command::{CommandRegistry, CommandSource};

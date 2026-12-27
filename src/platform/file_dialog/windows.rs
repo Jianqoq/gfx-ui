@@ -16,7 +16,7 @@ use windows::{
             IFileOpenDialog, SIGDN_FILESYSPATH,
         },
     },
-    core::{HRESULT, HSTRING, w},
+    core::{HSTRING, w},
 };
 
 pub(super) fn open(
@@ -30,7 +30,7 @@ pub(super) fn open(
     let _apartment = Apartment::enter()?;
     let dialog = create(options)?;
     if let Err(error) = unsafe { dialog.Show(Some(HWND(handle.hwnd.get() as _))) } {
-        if error.code() == HRESULT::from_win32(ERROR_CANCELLED.0) {
+        if error.code() == ERROR_CANCELLED.to_hresult() {
             return Ok(None);
         }
         return Err(error).context("Show the Windows Open dialog");

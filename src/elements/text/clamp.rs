@@ -233,11 +233,11 @@ impl LineClamp {
     ) -> Option<MarkerPaint> {
         let p = self.projection.as_ref()?;
         Some(MarkerPaint {
-            positions: smallvec::smallvec![MarkerPosition {
+            positions: smallvec::SmallVec::from([MarkerPosition {
                 line: p.line,
                 origin: p.origin,
                 baseline: p.baseline,
-            }],
+            }]),
             layout: context.layout_buffer(fonts, &mut self.marker.as_mut()?.1),
         })
     }

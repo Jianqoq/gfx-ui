@@ -5,7 +5,7 @@ use cosmic_text::{
     Attrs, AttrsList, Buffer, BufferLine, Font, FontSystem, fontdb,
     skrifa::{FontRef, MetadataProvider, Tag},
 };
-use fxhash::FxHashMap;
+use rustc_hash::FxHashMap;
 use std::{borrow::Cow, cmp::Reverse, ops::Range, sync::Arc};
 use unicode_script::{Script, UnicodeScript};
 use unicode_segmentation::UnicodeSegmentation;

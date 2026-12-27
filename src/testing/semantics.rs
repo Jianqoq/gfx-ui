@@ -5,7 +5,7 @@ use crate::{
     scene::finalize::finalize_root_scene,
     semantics::AutomationSnapshot,
 };
-use fxhash::FxHashMap;
+use rustc_hash::FxHashMap;
 use std::ops::ControlFlow;
 
 /// Build one layout frame and return the same semantic snapshot consumed by automation clients.

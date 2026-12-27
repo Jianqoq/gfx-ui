@@ -1,5 +1,5 @@
 //! Authored percentage sizes in an explicitly indefinite block containing box.
-use fxhash::{FxHashMap, FxHashSet};
+use rustc_hash::{FxHashMap, FxHashSet};
 use taffy::{
     Dimension, ExpandedDimension, ExpandedLengthPercentageAuto, LengthPercentageAuto, NodeId,
     Style, TaffyError, TaffyTree,

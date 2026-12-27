@@ -1,12 +1,13 @@
 //! Score soft-wrap breaks and project the original shaped glyphs.
 use super::{
     balance::{MAX_BALANCED_LINES, WrapOptions, align_rows},
+    projection::copy_spans,
     unwrapped,
     wrap::TextWrapStyle,
 };
 use cosmic_text::{
     Align, Attrs, AttrsList, Buffer, Direction, Ellipsize, FontSystem, LayoutLine, ShapeBuffer,
-    ShapeLine, ShapeSpan, ShapeWord, Shaping, Wrap,
+    ShapeLine, Shaping, Wrap,
 };
 use std::ops::Range;
 use unicode_linebreak::{BreakOpportunity, linebreaks};
@@ -106,7 +107,9 @@ pub(crate) fn scored_lines(
     );
     tail.rtl = shape.rtl;
     tail.metrics_opt = shape.metrics_opt;
-    copy_spans(&mut tail.spans, shape, first..source.len());
+    copy_spans(&mut tail.spans, shape, |lo, hi| {
+        first <= lo && hi <= source.len()
+    });
     let mut scratch = ShapeBuffer::default();
     let mut projections = Vec::new();
     project(&tail, buffer, None, &mut scratch, &mut projections);
@@ -164,7 +167,9 @@ pub(crate) fn scored_lines(
     let mut section = tail.clone();
     let mut rows = Vec::with_capacity(ranges.len());
     for plan in ranges {
-        copy_spans(&mut section.spans, &tail, plan.source);
+        copy_spans(&mut section.spans, &tail, |lo, hi| {
+            plan.source.start <= lo && hi <= plan.source.end
+        });
         project(
             &section,
             buffer,
@@ -249,40 +254,6 @@ fn score(
     }
     ranges.reverse();
     Some(ranges)
-}
-
-fn copy_spans(output: &mut Vec<ShapeSpan>, source: &ShapeLine, range: Range<usize>) {
-    output.clear();
-    for span in &source.spans {
-        let words: Vec<_> = span
-            .words
-            .iter()
-            .filter_map(|word| {
-                let glyphs: Vec<_> = word
-                    .glyphs
-                    .iter()
-                    .filter(|glyph| range.start <= glyph.start && glyph.end <= range.end)
-                    .cloned()
-                    .collect();
-                (!glyphs.is_empty()).then_some(ShapeWord {
-                    blank: word.blank,
-                    glyphs,
-                })
-            })
-            .collect();
-        if !words.is_empty() {
-            output.push(ShapeSpan {
-                level: span.level,
-                words,
-                decoration_spans: span
-                    .decoration_spans
-                    .iter()
-                    .filter(|(part, _)| part.start < range.end && part.end > range.start)
-                    .cloned()
-                    .collect(),
-            });
-        }
-    }
 }
 
 fn project(

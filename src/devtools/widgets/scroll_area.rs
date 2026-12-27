@@ -258,12 +258,10 @@ impl<Content: Widget> Widget for ScrollArea<Content> {
             self.render_portals(ctx)?;
             return std::ops::ControlFlow::Continue(true);
         }
-        if self.content.render_drag_preview(ctx, source)?
-            || self.vertical.render_drag_preview(ctx, source)?
-        {
-            return std::ops::ControlFlow::Continue(true);
-        }
-        std::ops::ControlFlow::Continue(false)
+        std::ops::ControlFlow::Continue(
+            self.content.render_drag_preview(ctx, source)?
+                || self.vertical.render_drag_preview(ctx, source)?,
+        )
     }
 
     fn render_drag_preview_companions(

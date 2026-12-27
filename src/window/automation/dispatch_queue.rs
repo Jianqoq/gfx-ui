@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 
-use fxhash::{FxHashMap, FxHashSet};
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::UiActionRequestParts;
 use crate::window::platform_window::PlatformWindowId;

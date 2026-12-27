@@ -2,7 +2,7 @@
 //! than pretending that every row changed. Structural edits preserve stable row identities.
 
 use super::{State, WatchHandle};
-use fxhash::FxHashMap;
+use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 use std::{
     cell::{Cell, Ref, RefCell},
@@ -27,7 +27,7 @@ struct RowStamp {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RowToken {
     stamp: RowStamp,
-    projection: SmallVec<[usize; 2]>,
+    projection: SmallVec<usize, 2>,
 }
 impl RowToken {
     /// Stable within the source collection, including across index moves.

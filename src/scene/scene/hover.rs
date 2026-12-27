@@ -12,8 +12,8 @@ use crate::{
     layout::LayoutTree,
     window::platform_window::PlatformWindow,
 };
-use fxhash::FxHashSet;
 use peniko::kurbo::{Point, Rect};
+use rustc_hash::FxHashSet;
 
 pub(crate) mod motion;
 

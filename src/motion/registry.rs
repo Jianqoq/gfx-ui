@@ -1,7 +1,7 @@
 //! Opt-in window-local logical motion tree. Ordinary native nodes register no animation tasks.
 use super::{AnimationType, MotionController, controller::Node};
 use crate::{build::BuildContext, ids::ElementId, layout::LayoutTree};
-use fxhash::FxHashMap;
+use rustc_hash::FxHashMap;
 use std::{
     cell::{Cell, RefCell},
     rc::{Rc, Weak},
@@ -13,7 +13,7 @@ pub(super) struct Registry {
     next_slot: Cell<u32>,
     pub(super) measurements: RefCell<FxHashMap<u32, Weak<RefCell<Node>>>>,
     plans: RefCell<Vec<Rc<RefCell<super::orchestration::Plan>>>>,
-    exits: RefCell<fxhash::FxHashSet<ElementId>>,
+    exits: RefCell<rustc_hash::FxHashSet<ElementId>>,
 }
 impl Registry {
     pub(super) fn get(ctx: &mut BuildContext<'_>) -> Rc<Self> {

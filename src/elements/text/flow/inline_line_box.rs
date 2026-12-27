@@ -1,7 +1,7 @@
 //! Compose inline leading from the root font strut and the styled, already-shaped runs.
 use crate::elements::text::metrics::{FontLineMetrics, font_metrics_at};
 use cosmic_text::{Attrs, FontSystem, LayoutLine, fontdb};
-use fxhash::FxHashMap;
+use rustc_hash::FxHashMap;
 use tileink::TextLinePlacement;
 
 #[derive(Clone, Copy, Debug, PartialEq)]

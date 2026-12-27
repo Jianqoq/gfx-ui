@@ -1,7 +1,7 @@
 //! Resource ownership while a widget or a pool slot is being assembled.
 use super::*;
 use crate::layout::tree::ConstructionScope;
-use fxhash::FxHashSet;
+use rustc_hash::FxHashSet;
 use std::{
     any::Any,
     panic::{AssertUnwindSafe, catch_unwind},

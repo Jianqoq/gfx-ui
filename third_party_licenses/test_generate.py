@@ -36,7 +36,8 @@ class NativeNotices(unittest.TestCase):
 
     def test_complete_upstream_texts_are_kept_alongside_package_licenses(self):
         for key, path in (
-            ("glam 0.33.6", "ATTRIBUTION.md"),
+            ("yoke 0.8.4", "LICENSE"),
+            ("glam 0.34.4", "ATTRIBUTION.md"),
             ("color_quant 1.1.0", "LICENSE"),
             ("tiny-skia-path 0.12.0", "LICENSE"),
         ):

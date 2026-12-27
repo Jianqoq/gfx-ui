@@ -11,7 +11,7 @@ use crate::{
     var::{State, StateCell},
     window::platform_window::{PlatformWindow, PlatformWindowId},
 };
-use fxhash::FxHashMap;
+use rustc_hash::FxHashMap;
 use std::{
     cell::{Cell, RefCell},
     rc::{Rc, Weak as RcWeak},

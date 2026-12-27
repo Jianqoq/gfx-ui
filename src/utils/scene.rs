@@ -41,8 +41,8 @@ pub(crate) fn update_scene_with_offset<W: Widget + StyleExt>(
     );
     let (new_width, new_height) = (taffy_layout.size.width, taffy_layout.size.height);
     let content_size = (
-        taffy_layout.scrollable_overflow_rect.right,
-        taffy_layout.scrollable_overflow_rect.bottom,
+        taffy_layout.scrollable_overflow_rect.right(),
+        taffy_layout.scrollable_overflow_rect.bottom(),
     );
     sync_scene_geometry(
         ctx,

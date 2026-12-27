@@ -1,6 +1,6 @@
 //! Window/tree-local typed resources. Public handles are weak; no process-global ownership.
 use crate::{build::BuildContext, layout::LayoutTreeScope};
-use fxhash::FxHashMap;
+use rustc_hash::FxHashMap;
 use std::{
     any::{Any, TypeId},
     rc::{Rc, Weak},

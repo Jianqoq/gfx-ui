@@ -18,7 +18,7 @@ use crate::{
     ids::ElementId,
     layout::LayoutTree,
 };
-use fxhash::FxHashMap;
+use rustc_hash::FxHashMap;
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,

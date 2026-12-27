@@ -8,6 +8,7 @@ pub(crate) mod features;
 pub(crate) mod font_defaults;
 pub(crate) mod glyph_fill;
 pub(crate) mod overflow;
+pub(crate) mod projection;
 pub(crate) mod rich;
 pub(crate) mod scored_wrap;
 pub(crate) mod span_paint;

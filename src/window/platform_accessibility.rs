@@ -6,8 +6,8 @@ use std::sync::{
 };
 
 use accesskit::{ActionHandler, ActionRequest, ActivationHandler, TreeUpdate};
-use accesskit_windows::{Adapter, LPARAM, LRESULT, WPARAM};
-use windows::Win32::Foundation::HWND;
+use accesskit_windows::{self as uia, Adapter};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 
 use crate::{
     accessibility::{AccessibilityTree, action_from_request},
@@ -39,7 +39,8 @@ impl PlatformAccessibility {
         let native_events = NativeEventSender { window_id, events };
         Self {
             adapter: Mutex::new(Adapter::new(
-                hwnd,
+                // AccessKit wraps these native handles with its own windows crate version.
+                uia::HWND(hwnd.0),
                 false,
                 NativeActionHandler(native_events.clone()),
             )),
@@ -81,7 +82,11 @@ impl PlatformAccessibility {
         let initial = native_state(&self.tree, "accessibility snapshot")?.full_update();
         let mut activation = SnapshotActivation(initial);
         let mut adapter = native_state(&self.adapter, "accessibility adapter")?;
-        let result = adapter.handle_wm_getobject(wparam, lparam, &mut activation);
+        let result = adapter.handle_wm_getobject(
+            uia::WPARAM(wparam.0),
+            uia::LPARAM(lparam.0),
+            &mut activation,
+        );
         drop(adapter);
         if result.is_some() && !self.active.swap(true, Ordering::AcqRel) {
             // Activation may happen while no frame is pending. Queue a UI-thread snapshot now;
@@ -90,7 +95,7 @@ impl PlatformAccessibility {
             self.native_events
                 .send(PlatformEvent::AccessibilityRefreshRequested)?;
         }
-        Ok(result.map(Into::into))
+        Ok(result.map(|result| LRESULT(result.into().0)))
     }
 
     pub(crate) fn update_window_focus(&self, focused: bool) -> anyhow::Result<()> {

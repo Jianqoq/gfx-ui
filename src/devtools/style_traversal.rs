@@ -8,7 +8,7 @@ use crate::{
     var::State,
     window::platform_window::PlatformWindowId,
 };
-use fxhash::FxHashMap;
+use rustc_hash::FxHashMap;
 
 enum DevtoolsStyleOperation<'a> {
     Sync {

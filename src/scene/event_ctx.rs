@@ -8,7 +8,7 @@ mod scroll;
 #[cfg(target_os = "macos")]
 pub use native_menu::NativeMenuBinding;
 
-use fxhash::FxHashMap;
+use rustc_hash::FxHashMap;
 use std::time::Instant;
 
 use crate::{

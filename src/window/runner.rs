@@ -1,6 +1,6 @@
 use std::{any::Any, cell::RefCell, marker::PhantomData, rc::Rc, sync::Arc, time::Instant};
 
-use fxhash::FxHashMap;
+use rustc_hash::FxHashMap;
 
 use crate::utils::async_executor::AsyncExecutor;
 use crate::window::app_event::AppEvent;

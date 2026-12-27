@@ -1,5 +1,5 @@
 use crate::{build::BuildContext, ids::ElementId, interaction::PointerEvents};
-use fxhash::FxHashMap;
+use rustc_hash::FxHashMap;
 use taffy::{Dimension, GridPlacement, Line};
 
 /// Native SVG defaults supplied by a containing surface. Layout and pointer declarations

@@ -1,5 +1,5 @@
 use super::*;
-use fxhash::FxHashMap;
+use rustc_hash::FxHashMap;
 use taffy::{AvailableSpace, Size, Style};
 
 #[test]

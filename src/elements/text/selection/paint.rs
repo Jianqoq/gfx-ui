@@ -25,7 +25,7 @@ pub(in crate::elements::text) struct UnderlineSelection {
 #[derive(Clone, PartialEq)]
 pub(in crate::elements::text) struct SelectionDecoration {
     pub(super) color: Color,
-    pub(super) rects: SmallVec<[Rect; 2]>,
+    pub(super) rects: SmallVec<Rect, 2>,
 }
 
 impl SelectionDecoration {
@@ -42,7 +42,7 @@ impl SelectionDecoration {
 pub(crate) struct PaintReading {
     pub rects: Vec<Rect>,
     pub foreground: Option<Brush>,
-    pub(in crate::elements::text) underlines: SmallVec<[UnderlineSelection; 2]>,
+    pub(in crate::elements::text) underlines: SmallVec<UnderlineSelection, 2>,
     pub(super) brush: Brush,
     pub(in crate::elements::text) decoration: Option<SelectionDecoration>,
 }

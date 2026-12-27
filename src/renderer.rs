@@ -1,6 +1,6 @@
 use std::{cell::Cell, rc::Rc, sync::Arc};
 
-use fxhash::FxHashMap;
+use rustc_hash::FxHashMap;
 
 use crate::errors::hook_error;
 use crate::ids::ElementId;

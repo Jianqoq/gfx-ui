@@ -1,5 +1,5 @@
 //! One owned, fallible computation with an explicit window-frame failure boundary.
-use fxhash::FxHashSet;
+use rustc_hash::FxHashSet;
 use std::{
     cell::{Cell, Ref, RefCell},
     rc::Rc,

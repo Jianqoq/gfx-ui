@@ -1,7 +1,7 @@
 use std::{fmt, rc::Rc};
 
 use anyhow::{Result, bail, ensure};
-use fxhash::FxHashSet;
+use rustc_hash::FxHashSet;
 
 use crate::{
     drag_drop::{DragDropPhase, DragSource, DropTarget},

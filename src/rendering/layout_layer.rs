@@ -127,7 +127,7 @@ impl FractionalLayoutLayer {
         let mut signature = [0; 11];
         for (pos, words) in [rect.x0, rect.y0, rect.x1, rect.y1]
             .into_iter()
-            .zip(signature[..8].chunks_exact_mut(2))
+            .zip(signature[..8].as_chunks_mut::<2>().0.iter_mut())
         {
             let bits = pos.to_bits();
             words.copy_from_slice(&[bits as u32, (bits >> 32) as u32]);

@@ -1,6 +1,6 @@
 //! Materialize platform text from declared relationships without reading painted glyphs.
 use accesskit::{Node, NodeId, Role};
-use fxhash::{FxHashMap, FxHashSet};
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::semantics::{AutomationNodeId, SemanticNameSources};
 

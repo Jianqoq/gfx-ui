@@ -16,7 +16,7 @@ use smallvec::SmallVec;
 struct Ink {
     brush: Brush,
     ranges: Vec<Rect>,
-    underlines: SmallVec<[UnderlineSelection; 2]>,
+    underlines: SmallVec<UnderlineSelection, 2>,
     extent: Option<Rect>,
 }
 pub(in crate::elements::text) struct RepaintableGlyphs {
@@ -115,7 +115,7 @@ impl RepaintableGlyphs {
         self.ink = foreground.map(|brush| Ink {
             brush: brush.clone(),
             ranges: ranges.to_vec(),
-            underlines: SmallVec::from_slice(underlines),
+            underlines: SmallVec::from(underlines),
             extent,
         });
         self.glyph_fill = glyph_fill;

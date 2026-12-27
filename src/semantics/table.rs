@@ -1,7 +1,7 @@
 //! Sparse table coordinates for immutable accessibility and automation snapshots.
 use std::{rc::Rc, sync::Arc};
 
-use fxhash::FxHashMap;
+use rustc_hash::FxHashMap;
 
 use super::{AutomationNode, AutomationNodeId, SemanticRole};
 

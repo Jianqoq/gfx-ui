@@ -3,7 +3,7 @@ use crate::window::surface_sizes::SurfaceSizes;
 use accesskit::{
     Action, Node, NodeId, Orientation, Rect, Role, Toggled, TreeId, TreeInfo, TreeUpdate,
 };
-use fxhash::FxHashMap;
+use rustc_hash::FxHashMap;
 
 use crate::semantics::{
     AutomationBounds, AutomationNode, AutomationNodeId, AutomationSnapshot, AutomationValue,

@@ -66,12 +66,12 @@ pub(super) struct MarkerPosition {
 
 pub(super) struct MarkerPaint {
     pub layout: TextLayout,
-    pub positions: SmallVec<[MarkerPosition; 1]>,
+    pub positions: SmallVec<MarkerPosition, 1>,
 }
 
 pub(super) struct PreparedPaint {
     pub layout: PreparedText,
-    pub line_baselines: SmallVec<[f32; 1]>,
+    pub line_baselines: SmallVec<f32, 1>,
     pub brush: Brush,
     pub clip: Option<Rect>,
     pub marker: Option<MarkerPaint>,

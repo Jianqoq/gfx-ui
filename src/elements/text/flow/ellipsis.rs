@@ -1,7 +1,7 @@
 //! Reflow only visible shaped content; never rewrite or re-shape the logical source.
 use cosmic_text::{
     Buffer, BufferLine, Direction, Ellipsize, EllipsizeHeightLimit, FontSystem, LayoutLine,
-    ShapeLine, ShapeSpan, ShapeWord, Shaping, Wrap,
+    ShapeLine, ShapeSpan, Shaping, Wrap,
 };
 use std::ops::Range;
 
@@ -27,8 +27,8 @@ pub(super) fn with_distinct_initial_span(shape: &ShapeLine, buffer: &Buffer) -> 
         0,
         ShapeSpan {
             level: first.level,
+            byte_range: first.byte_range.start..first.byte_range.start,
             words: Vec::new(),
-            decoration_spans: Vec::new(),
         },
     );
     Some(projection)
@@ -107,52 +107,12 @@ pub(in crate::elements::text) fn visible_shape(
     let mut result = marker.clone();
     result.rtl = source.rtl;
     result.metrics_opt = source.metrics_opt;
-    result.spans = source
-        .spans
-        .iter()
-        .filter_map(|span| {
-            let words: Vec<_> = span
-                .words
-                .iter()
-                .filter_map(|word| {
-                    let glyphs: Vec<_> = word
-                        .glyphs
-                        .iter()
-                        .filter(|g| {
-                            g.end <= prefix
-                                || ranges.iter().any(|r| r.start <= g.start && g.end <= r.end)
-                        })
-                        .cloned()
-                        .collect();
-                    (!glyphs.is_empty()).then_some(ShapeWord {
-                        blank: word.blank,
-                        glyphs,
-                    })
-                })
-                .collect();
-            if words.is_empty() {
-                return None;
-            }
-            let end = words
-                .iter()
-                .flat_map(|w| &w.glyphs)
-                .map(|g| g.end)
-                .max()
-                .unwrap_or(0);
-            Some(ShapeSpan {
-                level: span.level,
-                words,
-                decoration_spans: span
-                    .decoration_spans
-                    .iter()
-                    .filter(|(r, _)| r.start < end)
-                    .cloned()
-                    .collect(),
-            })
-        })
-        .collect();
-    let mut virtual_marker = marker.spans.clone();
+    let mut virtual_marker = std::mem::take(&mut result.spans);
+    crate::text_sys::projection::copy_spans(&mut result.spans, source, |lo, hi| {
+        hi <= prefix || ranges.iter().any(|r| r.start <= lo && hi <= r.end)
+    });
     for span in &mut virtual_marker {
+        span.byte_range = seam..seam;
         for word in &mut span.words {
             for glyph in &mut word.glyphs {
                 glyph.start = seam;

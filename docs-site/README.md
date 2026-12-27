@@ -28,3 +28,10 @@ The lockfile update addresses advisories in the site dependencies. Satori 0.33.5
 pins a vulnerable version of `fflate`. The scoped override selects its patched
 0.7.5 release until Satori updates that pin. Check `npm audit` and the bundled
 licenses after changing dependencies.
+
+Cloudflare Vite 2 produces a Worker bundle and static assets in the local
+`.cloudflare/output` directory. The build packages them in the existing
+Sites layout under dist/ alongside the Vinext build IDs. The production test
+checks that Wrangler serves both HTML and the client license file from it.
+Keep TypeScript and ESLint within the peer ranges of eslint-config-next
+and its plugins. Verify with npm ls --all after updating them.

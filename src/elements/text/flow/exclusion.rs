@@ -104,11 +104,11 @@ pub(super) fn layout(
     } else if let Some(start) = start {
         let mut remainder = shape.clone();
         remainder.spans.retain_mut(|span| {
+            span.byte_range.start = span.byte_range.start.max(start);
             span.words.retain_mut(|word| {
                 word.glyphs.retain(|glyph| glyph.end > start);
                 !word.glyphs.is_empty()
             });
-            span.decoration_spans.retain(|(range, _)| range.end > start);
             !span.words.is_empty()
         });
         reflow(&remainder, width, &mut tail);

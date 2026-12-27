@@ -18,7 +18,7 @@ use crate::{
         surface_sizes::SurfaceSizes,
     },
 };
-use fxhash::FxHashMap;
+use rustc_hash::FxHashMap;
 
 mod tasks;
 use tasks::Task;

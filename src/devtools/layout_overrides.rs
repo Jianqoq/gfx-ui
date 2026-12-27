@@ -1,7 +1,7 @@
 //! Validated transient edits. Input conversion happens once, before the session is mutated;
 //! frame application only writes concrete Taffy values and cannot encounter an invalid unit.
 
-use fxhash::FxHashMap;
+use rustc_hash::FxHashMap;
 use taffy::{Dimension, LengthPercentage, LengthPercentageAuto};
 
 use super::{

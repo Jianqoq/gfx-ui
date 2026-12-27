@@ -84,9 +84,9 @@ pub(crate) struct Prepared {
     revision: u64,
     paragraphs: Vec<Paragraph>,
     end_marker: Option<Buffer>,
-    object_glyphs: fxhash::FxHashSet<(usize, usize, usize, usize)>,
+    object_glyphs: rustc_hash::FxHashSet<(usize, usize, usize, usize)>,
     object_strut: Option<FontLineMetrics>,
-    inline_line_boxes: fxhash::FxHashMap<(usize, usize), inline_line_box::LineBox>,
+    inline_line_boxes: rustc_hash::FxHashMap<(usize, usize), inline_line_box::LineBox>,
     clamp_reflowed: bool,
     pub(super) clamp: LineClamp,
 }
@@ -629,7 +629,7 @@ impl Prepared {
         });
         self.clamp_reflowed |= clamped && result.is_some();
         let (start, result) =
-            scored.map_or_else(|| (0, result), |scored| (scored.start, Some(scored.rows)));
+            scored.map_or((0, result), |scored| (scored.start, Some(scored.rows)));
         let entry = self.paragraph_mut(paragraph);
         entry.ready = true;
         entry.start = start;
@@ -705,7 +705,7 @@ impl Prepared {
 fn placed_runs<'a>(
     buffer: &'a Buffer,
     paragraphs: &'a [Paragraph],
-    boxes: Option<&'a fxhash::FxHashMap<(usize, usize), inline_line_box::LineBox>>,
+    boxes: Option<&'a rustc_hash::FxHashMap<(usize, usize), inline_line_box::LineBox>>,
 ) -> impl Iterator<Item = LayoutRun<'a>> {
     let boxes = boxes.filter(|boxes| !boxes.is_empty());
     tileink::text_layout_runs_with_placement(buffer, move |paragraph, row| {

@@ -494,7 +494,7 @@ impl MotionManager {
         if let Some(motion) = &self.motion {
             motion.runtime.pause_all().expect("live motion tracks");
         }
-        let running_ids: SmallVec<[BindingId; 32]> = self
+        let running_ids: SmallVec<BindingId, 32> = self
             .animations
             .iter()
             .filter_map(|(id, animation)| animation.is_running().then_some(id))
@@ -510,7 +510,7 @@ impl MotionManager {
         if let Some(motion) = &self.motion {
             motion.runtime.resume_all().expect("live motion tracks");
         }
-        let paused_ids: SmallVec<[BindingId; 32]> = self
+        let paused_ids: SmallVec<BindingId, 32> = self
             .animations
             .iter()
             .filter_map(|(id, animation)| (animation.state() == BindingState::Paused).then_some(id))
@@ -525,7 +525,7 @@ impl MotionManager {
         if let Some(motion) = &self.motion {
             motion.runtime.cancel_all().expect("live motion tracks");
         }
-        let ids: SmallVec<[BindingId; 32]> = self.animations.keys().collect();
+        let ids: SmallVec<BindingId, 32> = self.animations.keys().collect();
         for id in ids {
             self.cancel_animation(id);
         }
@@ -559,7 +559,7 @@ impl MotionManager {
         if pending.get() == 0 {
             return;
         }
-        let commands: SmallVec<[(BindingId, BindingCommand); 8]> = self
+        let commands: SmallVec<(BindingId, BindingCommand), 8> = self
             .triggers
             .iter()
             .filter_map(|(&id, state)| {

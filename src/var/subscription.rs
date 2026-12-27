@@ -1,5 +1,5 @@
 use crate::{ids::ElementId, utils::flags::flag::Flag};
-use fxhash::FxHashMap;
+use rustc_hash::FxHashMap;
 use std::{
     cell::{Cell, RefCell},
     rc::{Rc, Weak},

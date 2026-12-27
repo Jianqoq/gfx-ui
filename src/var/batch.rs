@@ -1,8 +1,8 @@
 //! Explicit, synchronous notification transactions. Source values are written immediately;
 //! dependency propagation and UI invalidation settle at the outermost batch boundary.
 use super::watch::{NotificationNode, Watcher};
-use fxhash::FxHashMap;
 use indexmap::IndexMap;
+use rustc_hash::FxHashMap;
 use std::{
     cell::{Cell, RefCell},
     collections::VecDeque,
@@ -17,7 +17,7 @@ use job::BindingJob;
 struct Scheduler {
     depth: usize,
     flushing: bool,
-    pending: IndexMap<usize, Rc<NotificationNode>, fxhash::FxBuildHasher>,
+    pending: IndexMap<usize, Rc<NotificationNode>, rustc_hash::FxBuildHasher>,
     observers: FxHashMap<usize, ObserverEvent>,
     observer_order: VecDeque<usize>,
     deferred_flags: Vec<Rc<Cell<bool>>>,
@@ -149,7 +149,7 @@ struct PlanNode {
     snapshot: Rc<[Watcher]>,
     edges: Vec<usize>,
     incoming: usize,
-    jobs: IndexMap<usize, BindingJob, fxhash::FxBuildHasher>,
+    jobs: IndexMap<usize, BindingJob, rustc_hash::FxBuildHasher>,
 }
 impl PlanNode {
     fn new(node: Rc<NotificationNode>) -> Self {

@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use fxhash::FxHashSet;
+use rustc_hash::FxHashSet;
 
 use super::*;
 

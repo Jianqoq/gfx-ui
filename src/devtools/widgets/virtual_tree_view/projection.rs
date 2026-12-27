@@ -3,11 +3,11 @@ use super::TreeNode;
 use crate::devtools::widgets::tree_view::flatten::{
     FlatRow, append_flat_rows, node_by_path, rebuild_flat_rows,
 };
-use fxhash::FxHashSet;
 use gfx_ui::{
     errors::FrameErrorReporter,
     var::{KeyedList, State, StateCell, WatchHandle, batch},
 };
+use rustc_hash::FxHashSet;
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,

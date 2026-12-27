@@ -3,52 +3,57 @@ use taffy::prelude::TaffyMaxContent;
 
 #[test]
 fn content_size_uses_reachable_scroll_overflow_extent() {
-    // Taffy 0.14 replaced content_size with a rectangle that can include unreachable
-    // leading-edge overflow. gfx_ui's positive-only scroll offsets must use its trailing
-    // extents, not the rectangle's total width and height.
-    let mut tree = LayoutTree::new();
-    let mut viewport_style = Style::default();
-    viewport_style
-        .width
-        .set_value(taffy::Dimension::length(100.0));
-    viewport_style
-        .height
-        .set_value(taffy::Dimension::length(100.0));
-    viewport_style.overflow_x.set_value(taffy::Overflow::Scroll);
-    viewport_style.overflow_y.set_value(taffy::Overflow::Scroll);
-    let viewport = tree.new_leaf(viewport_style).unwrap();
+    // Taffy clips unreachable leading overflow on a scroll container but preserves
+    // it for a visible parent. Both must expose the same positive trailing extents.
+    for mode in [taffy::Overflow::Scroll, taffy::Overflow::Visible] {
+        let mut tree = LayoutTree::new();
+        let mut viewport_style = Style::default();
+        viewport_style
+            .width
+            .set_value(taffy::Dimension::length(100.0));
+        viewport_style
+            .height
+            .set_value(taffy::Dimension::length(100.0));
+        viewport_style.overflow_x.set_value(mode);
+        viewport_style.overflow_y.set_value(mode);
+        let viewport = tree.new_leaf(viewport_style).unwrap();
 
-    let mut child_style = Style::default();
-    child_style.position.set_value(taffy::Position::Absolute);
-    child_style
-        .inset_left
-        .set_value(taffy::LengthPercentageAuto::length(-20.0));
-    child_style
-        .inset_top
-        .set_value(taffy::LengthPercentageAuto::length(-30.0));
-    child_style.width.set_value(taffy::Dimension::length(250.0));
-    child_style
-        .height
-        .set_value(taffy::Dimension::length(300.0));
-    let child = tree.new_leaf(child_style).unwrap();
-    tree.set_children(viewport, &[child]).unwrap();
+        let mut child_style = Style::default();
+        child_style.position.set_value(taffy::Position::Absolute);
+        child_style
+            .inset_left
+            .set_value(taffy::LengthPercentageAuto::length(-20.0));
+        child_style
+            .inset_top
+            .set_value(taffy::LengthPercentageAuto::length(-30.0));
+        child_style.width.set_value(taffy::Dimension::length(250.0));
+        child_style
+            .height
+            .set_value(taffy::Dimension::length(300.0));
+        let child = tree.new_leaf(child_style).unwrap();
+        tree.set_children(viewport, &[child]).unwrap();
 
-    tree.tree
-        .compute_layout(
-            viewport.0,
-            taffy::Size {
-                width: taffy::AvailableSpace::Definite(100.0),
-                height: taffy::AvailableSpace::Definite(100.0),
-            },
-        )
-        .unwrap();
+        tree.tree
+            .compute_layout(
+                viewport.0,
+                taffy::Size {
+                    width: taffy::AvailableSpace::Definite(100.0),
+                    height: taffy::AvailableSpace::Definite(100.0),
+                },
+            )
+            .unwrap();
 
-    let overflow = tree.layout(viewport).unwrap().scrollable_overflow_rect;
-    let content = tree.content_size(viewport).unwrap();
-    assert!(overflow.left < 0.0 && overflow.top < 0.0);
-    assert_eq!(content, (overflow.right, overflow.bottom));
-    assert_ne!(content.0, overflow.right - overflow.left);
-    assert_ne!(content.1, overflow.bottom - overflow.top);
+        let overflow = tree.layout(viewport).unwrap().scrollable_overflow_rect;
+        let content = tree.content_size(viewport).unwrap();
+        let origin = if mode == taffy::Overflow::Scroll {
+            (0.0, 0.0)
+        } else {
+            (-20.0, -30.0)
+        };
+        assert_eq!((overflow.left(), overflow.top()), origin);
+        assert_eq!((overflow.right(), overflow.bottom()), (230.0, 270.0));
+        assert_eq!(content, (230.0, 270.0));
+    }
 }
 
 #[test]

@@ -6,8 +6,8 @@ use std::{
 };
 
 use anyhow::{Result, bail};
-use fxhash::FxHashMap;
 use peniko::kurbo::Affine;
+use rustc_hash::FxHashMap;
 
 use crate::{
     MotionPolicy,

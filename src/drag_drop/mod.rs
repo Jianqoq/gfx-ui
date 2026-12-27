@@ -12,7 +12,7 @@ mod types;
 use std::{cell::RefCell, rc::Rc};
 
 use anyhow::Result;
-use fxhash::{FxHashMap, FxHashSet};
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
     build::{BuildContext, Widget},

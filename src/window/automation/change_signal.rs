@@ -3,7 +3,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-use fxhash::FxHashMap;
+use rustc_hash::FxHashMap;
 use tokio::sync::watch;
 
 use crate::window::platform_window::PlatformWindowId;

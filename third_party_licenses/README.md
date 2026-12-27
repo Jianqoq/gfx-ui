@@ -54,7 +54,7 @@ version and extraction rule, then check the regenerated text and tests. A matchi
 - [cursor-icon](https://github.com/rust-windowing/cursor-icon/blob/766287581de8b4895d018c2d15ada77627a954f0/src/lib.rs)
   includes cursor names and descriptions from CSS UI Level 3. Keep the W3C license,
   short notice and attribution accessible when redistributing that material.
-- [glam](https://github.com/bitshifter/glam-rs/blob/8b4cf297ae39396e9ff96b7205bc01878ad3e6f1/ATTRIBUTION.md)
+- [glam](https://github.com/bitshifter/glam-rs/blob/d902673a966c181f5422b6e9b8ee3acf4f722fef/ATTRIBUTION.md)
   includes MIT notices for DirectXMath, Realtime Math and GLM.
 
 ## Reviewed sources
@@ -69,11 +69,10 @@ version and extraction rule, then check the regenerated text and tests. A matchi
   for data such as the HarfRust emoji tables. It also includes package-level NOTICE,
   COPYRIGHT and PATENTS files when present.
 - Some registry archives omit license texts. The versioned supplements come from
-  [Taffy](https://github.com/DioxusLabs/taffy/blob/0064bd54cbe38bf1d8bcd6ec6ab0704d45fb048a/LICENSE),
-  [HarfRust](https://github.com/harfbuzz/harfrust/blob/efdae3142ab76a2f1524d72cff9e3dfdc5afd7ca/LICENSE),
-  [clipboard-win](https://github.com/DoumanAsh/clipboard-win/blob/3b27cf2bfd1adcfa6e0264eb51c1025ddaf0f342/LICENSE)
-  and [objc2](https://github.com/madsmtm/objc2/blob/4fc083f1c6d6784577e38b0ee8dbd344481e2fd2/LICENSE.txt).
-  The [later objc2 license notes](https://github.com/madsmtm/objc2/blob/8852b424193ca41602281b3d7540d7c8ed51e49a/LICENSE.md)
+  [Taffy](https://github.com/DioxusLabs/taffy/blob/c74da34971bf2dceb597dedb937e7dbbf83a96dc/LICENSE),
+  [clipboard-win](https://github.com/DoumanAsh/clipboard-win/blob/f5c82a7986ab40b61fc11969cdc10a243e73c175/LICENSE)
+  and [objc2](https://github.com/madsmtm/objc2/blob/5237cbf081d04ef75a1f6a207b4018e7c1ae7438/LICENSE.txt).
+  The [later objc2 license notes](https://github.com/madsmtm/objc2/blob/d7d2fa23ceaa5e6096c923b081040e5d81b3b9df/LICENSE.md)
   identify the MIT components and discuss the separate Apple SDK terms.
 - [Inter.ttf](../tests/fonts/Inter.ttf) is the Google Fonts
   [Inter variable font](https://github.com/google/fonts/tree/main/ofl/inter),

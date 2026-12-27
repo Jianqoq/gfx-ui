@@ -3,7 +3,7 @@
 //! Registrations copy only when dispatch currently shares the affected map/list. Ordinary
 //! notifications clone one Rc, and cancellation invalidates every older view of that owner.
 use crate::ids::ElementId;
-use fxhash::FxHashMap;
+use rustc_hash::FxHashMap;
 use std::{
     cell::Cell,
     rc::{Rc, Weak},

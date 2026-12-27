@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
-use fxhash::{FxHashMap, FxHashSet};
-use smallvec::{SmallVec, smallvec};
+use rustc_hash::{FxHashMap, FxHashSet};
+use smallvec::SmallVec;
 
 use super::FractionalLayoutLayer;
 use crate::{
@@ -155,7 +155,7 @@ impl FractionalPaintChunk<'_> {
 }
 
 struct Group {
-    members: SmallVec<[usize; 1]>,
+    members: SmallVec<usize, 1>,
     layer: Option<RetainedNodeId>,
     owner: Option<RetainedNodeId>,
     origin: Option<Point>,
@@ -195,7 +195,7 @@ fn plan(chunks: &[FractionalPaintChunk<'_>], max_uncovered: f64, scale: f64) -> 
             group.coverage = union(group.coverage, Some(coverage));
         } else {
             groups.push(Group {
-                members: smallvec![index],
+                members: SmallVec::from([index]),
                 layer,
                 owner,
                 origin,

@@ -1,6 +1,6 @@
 //! Anonymous formatting boxes belong to the physical layout pass, never native ownership.
 use super::{Layout, MeasureContext, NodeId, Style, TaffyTree};
-use fxhash::FxHashMap;
+use rustc_hash::FxHashMap;
 use taffy::{
     AlignItems, CacheTree, Dimension, Display, FlexDirection, FlexWrap, LengthPercentageAuto,
     Position, TaffyError, TraversePartialTree,

@@ -4,7 +4,7 @@ use crate::{
     layout::{LayoutTree, LayoutTreeScope},
     var::{Derived, State, VarArg},
 };
-use fxhash::FxHashMap;
+use rustc_hash::FxHashMap;
 use std::{
     cell::Cell,
     rc::{Rc, Weak},

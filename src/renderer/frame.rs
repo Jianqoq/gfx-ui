@@ -1,6 +1,6 @@
 use std::{cell::Cell, rc::Rc, time::Instant};
 
-use fxhash::FxHashMap;
+use rustc_hash::FxHashMap;
 
 use super::Renderer;
 use crate::{

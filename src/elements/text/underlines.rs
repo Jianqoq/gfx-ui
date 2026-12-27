@@ -24,7 +24,7 @@ struct Binding {
     source: UnderlineSource,
     _subscription: Option<Subscription>,
 }
-type Bindings = SmallVec<[Binding; 2]>;
+type Bindings = SmallVec<Binding, 2>;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 struct Observed {
@@ -128,7 +128,7 @@ impl Underlines {
         Ok(())
     }
 
-    fn paints(&self) -> SmallVec<[TextUnderlinePaint; 2]> {
+    fn paints(&self) -> SmallVec<TextUnderlinePaint, 2> {
         self.bindings
             .as_ref()
             .map_or_else(SmallVec::new, |bindings| {

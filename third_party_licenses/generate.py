@@ -20,15 +20,14 @@ TARGETS = (
 SUPPLEMENTS = {
     "block2 0.6.2": "objc2.txt",
     "objc-sys 0.3.5": "objc2.txt",
-    "objc2 0.5.2": "objc2.txt",
-    "objc2 0.6.4": "objc2.txt",
+    "objc2 0.5.3": "objc2.txt",
+    "objc2 0.6.5": "objc2.txt",
     "objc2-app-kit 0.2.2": "objc2.txt",
     "objc2-encode 4.1.0": "objc2.txt",
     "objc2-foundation 0.2.2": "objc2.txt",
     "objc2-foundation 0.3.2": "objc2.txt",
-    "clipboard-win 5.4.1": "boost.txt",
-    "harfrust 0.5.2": "harfrust.txt",
-    "taffy 0.15.1": "taffy.txt",
+    "clipboard-win 5.5.1": "boost.txt",
+    "taffy 0.17.0": "taffy.txt",
 }
 
 
@@ -105,7 +104,7 @@ def selected_license(key, expression):
     if "Apache-2.0" in choices and key.split()[0] not in {"tileink", "cosmic-text"}:
         return "Apache-2.0"
     license_id = "MIT" if "MIT" in choices else expression
-    if license_id not in {"MIT", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Zlib", "BSL-1.0"}:
+    if license_id not in {"MIT", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Zlib", "BSL-1.0", "Unicode-3.0"}:
         raise ValueError(f"Review {key}: {expression}")
     return license_id
 
@@ -167,7 +166,7 @@ def source_copyrights(directory):
 SOURCE_NOTICES = {
     "color_quant": ("1.1.0", "src/lib.rs", leading_notice),
     "cursor-icon": ("1.2.0", "src/lib.rs", cursor_notice),
-    "glam": ("0.33.6", "ATTRIBUTION.md", read),
+    "glam": ("0.34.4", "ATTRIBUTION.md", read),
     "image": ("0.25.10", "src/codecs/jpeg/transform.rs", jpeg_notice),
     "tiny-skia-path": ("0.12.0", "src", source_copyrights),
 }

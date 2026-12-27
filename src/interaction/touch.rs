@@ -25,7 +25,7 @@ pub(crate) struct TouchInput {
 pub(crate) struct TouchFrame {
     pub id: u32,
     pub reported_id: u32,
-    pub contacts: SmallVec<[TouchFrameContact; 2]>,
+    pub contacts: SmallVec<TouchFrameContact, 2>,
     pub sample_time: Option<Duration>,
 }
 

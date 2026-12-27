@@ -84,9 +84,8 @@ impl Scene {
         }
 
         // Both hit paths reach the opted-in receiver. Walk the shared suffix towards the leaves.
-        let pressed_path: SmallVec<[ElementId; 8]> =
-            branch_below(tree, pressed, receiver).collect();
-        let released_path: SmallVec<[ElementId; 8]> =
+        let pressed_path: SmallVec<ElementId, 8> = branch_below(tree, pressed, receiver).collect();
+        let released_path: SmallVec<ElementId, 8> =
             branch_below(tree, released, receiver).collect();
         let common = pressed_path
             .iter()
@@ -139,7 +138,7 @@ pub(super) fn dispatch<W: Widget>(
         return Ok(());
     }
 
-    let route: SmallVec<[ElementId; 8]> = branch_below(ui.tree(), clicked.id, activation.id)
+    let route: SmallVec<ElementId, 8> = branch_below(ui.tree(), clicked.id, activation.id)
         .chain(std::iter::once(activation.id))
         .collect();
     let receiver_is_current = |ui: &UI<W>| {

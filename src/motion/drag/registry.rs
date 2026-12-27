@@ -1,7 +1,7 @@
 //! Per-window drag locks and innermost native hit ancestry, independent of prepare order.
 use super::{Drag, Raw};
 use crate::{ids::ElementId, interaction::WindowPointer};
-use fxhash::FxHashMap;
+use rustc_hash::FxHashMap;
 use std::{
     cell::{Cell, RefCell},
     rc::{Rc, Weak},

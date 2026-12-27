@@ -5,7 +5,7 @@ use super::{
 };
 use crate::ids::ElementId;
 use cosmic_text::Cursor;
-use fxhash::FxHashMap;
+use rustc_hash::FxHashMap;
 use std::{
     cell::{Cell, OnceCell, RefCell},
     collections::HashSet,

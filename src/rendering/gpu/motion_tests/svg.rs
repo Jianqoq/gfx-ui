@@ -5,7 +5,7 @@ use crate::{
     motion::{MotionValue, SvgPathData},
     rendering::backend::{
         FillRule, PaintColor, RENDER_TOLERANCE,
-        kurbo::{Affine, BezPath, Stroke},
+        kurbo::{Affine, BezPath, Cap, Stroke},
     },
     var::State,
 };
@@ -50,7 +50,9 @@ pub(super) fn verify(gpu: &mut Gpu, window: &PlatformWindow) {
             let dash = gfx_motion::svg::PathStroke::normalized(length, spacing, offset)
                 .and_then(|stroke| stroke.resolve(input.length))
                 .map_err(anyhow::Error::from)?;
-            let mut stroke = Stroke::new(4.0);
+            // SVG defaults to butt caps. Kurbo now correctly paints a dot for a
+            // zero-length dash with its default round caps, including at time zero.
+            let mut stroke = Stroke::new(4.0).with_caps(Cap::Butt);
             if !dash.is_solid() {
                 stroke = stroke.with_dashes(dash.offset, dash.pattern);
             }

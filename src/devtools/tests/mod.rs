@@ -18,7 +18,7 @@ use crate::{
     var::{State, StateCell},
     window::platform_window::PlatformWindowId,
 };
-use fxhash::FxHashMap;
+use rustc_hash::FxHashMap;
 use std::{cell::Cell, rc::Rc, sync::Weak as ArcWeak};
 use taffy::{Dimension, LengthPercentage};
 

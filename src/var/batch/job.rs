@@ -1,18 +1,18 @@
 //! A coalesced computation remains eligible if any triggering input registration is still live.
 use super::super::watch::{BindingTarget, Callback};
-use smallvec::{SmallVec, smallvec};
+use smallvec::SmallVec;
 use std::rc::Rc;
 
 pub(super) struct BindingJob {
     callback: Callback,
-    inputs: SmallVec<[Rc<BindingTarget>; 1]>,
+    inputs: SmallVec<Rc<BindingTarget>, 1>,
 }
 
 impl BindingJob {
     pub(super) fn new(callback: Callback, input: Rc<BindingTarget>) -> Self {
         Self {
             callback,
-            inputs: smallvec![input],
+            inputs: SmallVec::from([input]),
         }
     }
 

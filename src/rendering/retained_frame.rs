@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
-use fxhash::{FxHashMap, FxHashSet};
 use peniko::kurbo::{Affine, Rect};
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
     errors::{AppError, Result},

@@ -486,7 +486,11 @@ fn parse_svg(data: &str, current_color: Color) -> crate::errors::Result<usvg::Tr
         )),
         ..Default::default()
     };
-    Ok(usvg::Tree::from_str(data, &options)?)
+    Ok(usvg::Tree::from_str(
+        data,
+        &options,
+        &usvg::Resolvers::default(),
+    )?)
 }
 
 fn local_svg_options(id: ElementId, props: &SvgProps) -> crate::errors::Result<Option<SvgOptions>> {

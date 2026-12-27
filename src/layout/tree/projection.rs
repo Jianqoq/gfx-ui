@@ -1,7 +1,7 @@
 //! Physical traversal and inline-size containment over official Taffy algorithms.
 use super::{ElementId, IntrinsicInlineSizes};
 use crate::layout::measure::MeasureContext;
-use fxhash::{FxHashMap, FxHashSet};
+use rustc_hash::{FxHashMap, FxHashSet};
 use taffy::{
     AvailableSpace, BlockContext, Cache, CacheTree, DetailedGridInfo, DetailedLayoutInfo, Display,
     Layout, LayoutBlockContainer, LayoutContainingBlock, LayoutFlexboxContainer,
@@ -524,9 +524,9 @@ impl Iterator for Children<'_> {
 impl<F> TraverseTree for Pass<'_, F> {}
 
 impl<F> CacheTree for Pass<'_, F> {
-    fn cache_get(&mut self, id: NodeId, inputs: &LayoutInput) -> Option<LayoutOutput> {
-        if let Some(scratch) = &mut self.scratch {
-            return scratch.caches.get_mut(&id)?.get(inputs);
+    fn cache_get(&self, id: NodeId, inputs: &LayoutInput) -> Option<LayoutOutput> {
+        if let Some(scratch) = &self.scratch {
+            return scratch.caches.get(&id)?.get(inputs);
         }
         self.tree.cache_get(id, inputs)
     }

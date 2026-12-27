@@ -21,7 +21,7 @@ pub struct BrushKeyframe {
 }
 
 pub struct NumberTrack {
-    pub(crate) keyframes: SmallVec<[Keyframe; 32]>,
+    pub(crate) keyframes: SmallVec<Keyframe, 32>,
     range: InterpolationRange,
     pub(crate) current: VariableCell<f32>,
     pub(crate) call_back: Box<dyn Fn(f32)>,
@@ -131,7 +131,7 @@ pub type BrushInterpolator =
 
 /// Binding track for compatible [`Brush`] values.
 pub struct BrushTrack {
-    pub(crate) keyframes: SmallVec<[BrushKeyframe; 32]>,
+    pub(crate) keyframes: SmallVec<BrushKeyframe, 32>,
     range: InterpolationRange,
     interpolate: BrushInterpolator,
     pub(crate) current: Variable<Brush>,
@@ -212,8 +212,8 @@ impl BrushTrack {
 
 fn normalized_brush_keyframes(
     keyframes: impl IntoIterator<Item = BrushKeyframe>,
-) -> Option<SmallVec<[BrushKeyframe; 32]>> {
-    let keyframes: SmallVec<[BrushKeyframe; 32]> = SmallVec::from_iter(keyframes);
+) -> Option<SmallVec<BrushKeyframe, 32>> {
+    let keyframes: SmallVec<BrushKeyframe, 32> = SmallVec::from_iter(keyframes);
     valid_brush_keyframes(&keyframes).then_some(keyframes)
 }
 
@@ -239,8 +239,8 @@ pub(crate) fn valid_brush_keyframes(keyframes: &[BrushKeyframe]) -> bool {
 
 fn normalized_property_keyframes(
     keyframes: impl IntoIterator<Item = Keyframe>,
-) -> Option<SmallVec<[Keyframe; 32]>> {
-    let keyframes: SmallVec<[Keyframe; 32]> = SmallVec::from_iter(keyframes);
+) -> Option<SmallVec<Keyframe, 32>> {
+    let keyframes: SmallVec<Keyframe, 32> = SmallVec::from_iter(keyframes);
     valid_property_keyframes(&keyframes).then_some(keyframes)
 }
 

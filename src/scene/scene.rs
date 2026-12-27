@@ -1,7 +1,7 @@
 use std::rc::Rc;
 use std::{cell::Cell, collections::VecDeque};
 
-use fxhash::{FxHashMap, FxHashSet};
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::core::id::ElementId;
 use crate::input::CursorIcon;

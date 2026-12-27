@@ -2,7 +2,7 @@
 //! The committed native child list is authoritative; neither layers nor aliases mutate it.
 use std::{cell::RefCell, rc::Rc};
 
-use fxhash::FxHashMap;
+use rustc_hash::FxHashMap;
 
 use super::Widget;
 use crate::build::{RecordingResultExt, RecordingScopeExt};

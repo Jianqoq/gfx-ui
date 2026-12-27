@@ -16,7 +16,7 @@ pub(in crate::scene) struct TouchSequence {
 
 struct Sequence {
     gesture: Gesture,
-    points: SmallVec<[TouchPoint; 2]>,
+    points: SmallVec<TouchPoint, 2>,
 }
 
 impl Sequence {
@@ -89,8 +89,8 @@ impl Scene {
         {
             return Ok(());
         }
-        let mut points = SmallVec::<[TouchPoint; 2]>::new();
-        let mut released = SmallVec::<[u32; 2]>::new();
+        let mut points = SmallVec::<TouchPoint, 2>::new();
+        let mut released = SmallVec::<u32, 2>::new();
         let mut sum = (0., 0.);
         for contact in &frame.contacts {
             if matches!(contact.phase, TouchPhase::Started | TouchPhase::Moved) {

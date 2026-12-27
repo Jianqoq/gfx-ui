@@ -1,6 +1,6 @@
 //! Window-owned frame inputs. Dirty sources run before the shared value graph, without a timer.
 use crate::ids::ElementId;
-use fxhash::FxHashMap;
+use rustc_hash::FxHashMap;
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet},

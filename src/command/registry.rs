@@ -1,4 +1,4 @@
-use fxhash::{FxHashMap, FxHashSet};
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{
     KeymapError, KeymapOverride, KeymapProfile, deduplicated_shortcuts, profile::validate_binding,

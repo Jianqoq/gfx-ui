@@ -135,7 +135,7 @@ impl<'tree> LayoutNode<'tree> {
     }
     pub fn content_size(self) -> (f32, f32) {
         let overflow = self.layout().scrollable_overflow_rect;
-        (overflow.right, overflow.bottom)
+        (overflow.right(), overflow.bottom())
     }
     pub fn parent(self) -> Option<Self> {
         self.tree

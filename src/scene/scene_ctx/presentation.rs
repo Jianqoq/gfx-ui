@@ -5,8 +5,8 @@ use crate::{
     ids::ElementId,
     utils::transform::try_inverse,
 };
-use fxhash::FxHashMap;
 use peniko::kurbo::{Affine, Rect, Vec2};
+use rustc_hash::FxHashMap;
 use std::cell::RefCell;
 
 type Entries = FxHashMap<ElementId, ElementGeometry>;

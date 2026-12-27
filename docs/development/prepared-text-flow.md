@@ -409,3 +409,11 @@ This follows the Chrome control's observed placement. Blink rounds the
 line's vertical paint offset and retains its unrounded selection offset, and
 the prepared line baseline has an integral offset within that logical line.
 [Blink's inline text paint placement](https://github.com/chromium/chromium/blob/main/third_party/blink/renderer/core/paint/text_fragment_painter.cc#L85-L94)
+
+## Shaped span projections
+
+Cosmic Text resolves decorations from the current attributes using each span's
+logical byte range. Scored wraps and ellipses retain the original glyph offsets.
+Use the lowest retained start and highest retained end even for visual RTL order.
+Layout-only markers have an empty range at their insertion point. A reflow
+after an exclusion moves the logical start past the consumed prefix.

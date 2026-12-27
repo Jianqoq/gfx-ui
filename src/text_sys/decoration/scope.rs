@@ -5,7 +5,7 @@ use crate::{
     layout::LayoutTree,
     var::{StateCell, VarCellArg},
 };
-use fxhash::FxHashMap;
+use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 use std::{cell::Cell, rc::Rc};
 
@@ -64,7 +64,7 @@ impl UnderlineRegistry {
         &self,
         tree: &LayoutTree,
         id: ElementId,
-    ) -> anyhow::Result<SmallVec<[UnderlineSource; 2]>> {
+    ) -> anyhow::Result<SmallVec<UnderlineSource, 2>> {
         let mut sources = SmallVec::new();
         for node in tree.node(id)?.ancestors() {
             let entry = self.entries.get(&node.id());

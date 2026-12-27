@@ -1,5 +1,5 @@
-use fxhash::FxHashMap;
 use gfx_ui::{ids::ElementId, layout::LayoutTree};
+use rustc_hash::FxHashMap;
 
 #[derive(Clone, Copy, Debug)]
 struct LayoutNode {

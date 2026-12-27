@@ -392,17 +392,17 @@ impl AutomationNode {
 /// Sparse name provenance used when publishing the semantic tree to the platform.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct SemanticNameSources {
-    pub(crate) from_contents: fxhash::FxHashSet<AutomationNodeId>,
-    pub(crate) label_content_exclusions: fxhash::FxHashSet<AutomationNodeId>,
+    pub(crate) from_contents: rustc_hash::FxHashSet<AutomationNodeId>,
+    pub(crate) label_content_exclusions: rustc_hash::FxHashSet<AutomationNodeId>,
     pub(crate) related_text: SemanticRelatedText,
 }
 
 /// Text-only reference data. Hidden targets never become public node or relation identities.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct SemanticRelatedText {
-    pub(crate) hidden: fxhash::FxHashMap<AutomationNodeId, String>,
-    pub(crate) labels: fxhash::FxHashMap<AutomationNodeId, Vec<AutomationNodeId>>,
-    pub(crate) descriptions: fxhash::FxHashMap<AutomationNodeId, Vec<AutomationNodeId>>,
+    pub(crate) hidden: rustc_hash::FxHashMap<AutomationNodeId, String>,
+    pub(crate) labels: rustc_hash::FxHashMap<AutomationNodeId, Vec<AutomationNodeId>>,
+    pub(crate) descriptions: rustc_hash::FxHashMap<AutomationNodeId, Vec<AutomationNodeId>>,
 }
 
 /// A coherent semantic view of one rendered window.

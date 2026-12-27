@@ -3,7 +3,7 @@ use std::{
     rc::{Rc, Weak},
 };
 
-use fxhash::{FxHashMap, FxHashSet};
+use rustc_hash::{FxHashMap, FxHashSet};
 use slotmap::SlotMap;
 
 use super::{Subscription, batch, subscription::Subscriber};

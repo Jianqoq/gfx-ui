@@ -81,7 +81,7 @@ impl<'a> RenderCtx<'a> {
             return draw(self);
         };
         self.flush_deferred_layout().recording()?;
-        let mut masks = smallvec::SmallVec::<[_; 4]>::new();
+        let mut masks = smallvec::SmallVec::<_, 4>::new();
         for clip in std::iter::successors(Some(clips), |node| node.outer.as_deref()) {
             let paint = clip.mask.paint();
             if paint.descriptor.is_none() {
@@ -92,7 +92,7 @@ impl<'a> RenderCtx<'a> {
 
         // Ordinary hard and opacity layers stay where authored. Select the positioning clips
         // around this surface's draws, including its own immediate draws and local effects.
-        let mut opened = smallvec::SmallVec::<[_; 4]>::new();
+        let mut opened = smallvec::SmallVec::<_, 4>::new();
         let mut result = (|| {
             for (owner, paint) in masks.into_iter().rev() {
                 let descriptor = paint

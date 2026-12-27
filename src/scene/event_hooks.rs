@@ -17,7 +17,7 @@ use crate::{
     },
     scene::event_ctx::EventCtx,
 };
-use fxhash::FxHashMap;
+use rustc_hash::FxHashMap;
 
 use crate::build::BuildContext;
 use crate::input::{Ime, ModifiersState};

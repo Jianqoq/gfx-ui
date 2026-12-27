@@ -23,8 +23,8 @@ use crate::{
     scene::scene_ctx::SceneCtx,
     var::StateCell,
 };
-use fxhash::{FxHashMap, FxHashSet};
 use peniko::kurbo::Affine;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::elements::build::{
     ErasedWidgetTraceMutVisitor, WidgetSource, WidgetTrace, WidgetTraceCollect,

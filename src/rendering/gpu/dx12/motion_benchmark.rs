@@ -95,8 +95,8 @@ fn motion_frame_distributions() {
             let mut text = tileink::TextContext::new();
             let mut swash = cosmic_text::SwashCache::new();
             let redraw = Cell::new(false);
-            let mut global = fxhash::FxHashMap::default();
-            let mut layout_global = fxhash::FxHashMap::default();
+            let mut global = rustc_hash::FxHashMap::default();
+            let mut layout_global = rustc_hash::FxHashMap::default();
             let mut samples = Vec::<[f64; 7]>::new();
             let mut previous = Instant::now();
             for frame in 0..330 {

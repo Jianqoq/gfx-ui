@@ -3,7 +3,7 @@ use super::{AutomationNodeId, AutomationSnapshot, ElementId, LayoutTree, Scene};
 use crate::semantics::{
     AssociatedLabelPolicy, AutomationValue, SemanticProperties, SemanticRole, protected_value,
 };
-use fxhash::{FxHashMap, FxHashSet};
+use rustc_hash::{FxHashMap, FxHashSet};
 
 type AssociatedLabels = Vec<(usize, Vec<ElementId>, AssociatedLabelPolicy)>;
 

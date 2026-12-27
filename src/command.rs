@@ -6,7 +6,7 @@
 
 use std::{fmt, rc::Rc, sync::Arc};
 
-use fxhash::FxHashMap;
+use rustc_hash::FxHashMap;
 
 use crate::{
     scene::event_ctx::EventCtx,

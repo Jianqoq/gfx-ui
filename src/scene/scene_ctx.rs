@@ -2,8 +2,8 @@ use std::{cell::Cell, rc::Rc};
 
 use std::time::Instant;
 
-use fxhash::FxHashMap;
 use peniko::kurbo::{Affine, Rect};
+use rustc_hash::FxHashMap;
 
 mod presentation;
 pub use presentation::PresentationFrame;

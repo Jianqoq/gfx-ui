@@ -15,7 +15,7 @@ use crate::{
     var::State,
     window::platform_window::{PlatformWindow, PlatformWindowId},
 };
-use fxhash::FxHashMap;
+use rustc_hash::FxHashMap;
 use std::{cell::Cell, rc::Rc, sync::Arc};
 
 #[derive(Clone, Copy)]

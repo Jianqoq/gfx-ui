@@ -48,8 +48,8 @@ impl MotionContext<'_> {
             values.iter().all(MotionValue::is_alive),
             "native binding input was retired"
         );
-        let inputs: SmallVec<[_; 4]> = values.iter().map(MotionValue::downgrade).collect();
-        let mut candidate = SmallVec::<[f64; 4]>::from_elem(0.0, values.len());
+        let inputs: SmallVec<_, 4> = values.iter().map(MotionValue::downgrade).collect();
+        let mut candidate = smallvec::from_elem::<f64, 4>(0.0, values.len());
         let mut accepted = candidate.clone();
         let mut initialized = false;
         let source = self.sources.register_output(self.owner, move |_| {

@@ -6,7 +6,7 @@ use crate::{
     var::State,
     window::platform_window::PlatformWindowId,
 };
-use fxhash::FxHashMap;
+use rustc_hash::FxHashMap;
 
 /// One element in the preorder component hierarchy exposed to the Devtools TreeView.
 #[derive(Clone, Debug, PartialEq)]

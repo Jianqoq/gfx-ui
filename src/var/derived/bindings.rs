@@ -3,7 +3,7 @@ use super::super::{
     Dependency, WatchHandle,
     watch::{Callback, NotificationNode},
 };
-use fxhash::FxHashMap;
+use rustc_hash::FxHashMap;
 use std::{cell::RefCell, rc::Rc};
 
 #[derive(Clone, Default)]
