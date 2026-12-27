@@ -121,6 +121,58 @@ def license_file(key, license_id, folder):
     raise ValueError(f"No license text for {key}")
 
 
+def leading_notice(path):
+    """Read a complete leading license comment without copying implementation code."""
+    text = read(path)
+    header, end, _ = text.partition("*/")
+    if not end or not header.startswith("/*") or not header[2:].strip():
+        raise ValueError(f"Missing leading notice in {path}")
+    return header[2:].strip()
+
+
+def jpeg_notice(path):
+    # IJG requires a direct acknowledgement in the documentation for executable releases.
+    return (
+        "This software is based in part on the work of the Independent JPEG Group.\n\n"
+        + leading_notice(path)
+    )
+
+
+def cursor_notice(path):
+    # Preserve the source attribution as well as the full license and short notice.
+    match = re.search(
+        r"^// This file contains a portion of the CSS Basic User Interface.*?"
+        r"^// -+ END OF W3C SHORT NOTICE$",
+        read(path), re.MULTILINE | re.DOTALL,
+    )
+    if not match:
+        raise ValueError(f"Missing W3C notice in {path}")
+    return re.sub(r"^// ?", "", match.group(), flags=re.MULTILINE)
+
+
+def source_copyrights(directory):
+    lines = {
+        line.removeprefix("// ")
+        for path in directory.rglob("*.rs")
+        for line in read(path).splitlines()
+        if line.startswith("// Copyright ")
+    }
+    if not lines:
+        raise ValueError(f"Missing source copyrights in {directory}")
+    return "\n".join(sorted(lines))
+
+
+# A crate's chosen SPDX branch does not cover every port or data source inside it.
+# Pin each extraction to the reviewed layout so an upgrade cannot drop it silently.
+SOURCE_NOTICES = {
+    "color_quant": ("1.1.0", "src/lib.rs", leading_notice),
+    "cursor-icon": ("1.2.0", "src/lib.rs", cursor_notice),
+    "glam": ("0.33.6", "ATTRIBUTION.md", read),
+    "image": ("0.25.10", "src/codecs/jpeg/transform.rs", jpeg_notice),
+    "tiny-skia-path": ("0.12.0", "src", source_copyrights),
+}
+
+
 def notices(packages):
     groups = defaultdict(list)
     for key, package in packages.items():
@@ -130,6 +182,11 @@ def notices(packages):
         if (package["source"] or "").startswith("git+"):
             key += " @ " + package["source"].split("#")[-1]
         groups[license_id, read(path)].append(key)
+        if rule := SOURCE_NOTICES.get(package["name"]):
+            version, source, extract = rule
+            if package["version"] != version:
+                raise ValueError(f"Review source notices for {key} (previously {version})")
+            groups[f"Additional notices from {source}", extract(folder / source)].append(key)
         for file in sorted(folder.iterdir()):
             if file.stem.upper() in {"NOTICE", "PATENTS", "COPYRIGHT"}:
                 groups[file.name, read(file)].append(key)

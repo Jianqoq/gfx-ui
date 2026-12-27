@@ -17,8 +17,10 @@ locked sources in its cache. Use `cargo fetch --locked` to populate an empty cac
 
 ~~~sh
 python -m doctest third_party_licenses/generate.py
+python -m unittest third_party_licenses.test_generate
 python third_party_licenses/generate.py --check
 cargo package --list --allow-dirty --locked -p gfx_ui
+cargo package --list --allow-dirty --locked -p macros
 ~~~
 
 After a dependency or notice change, run `python third_party_licenses/generate.py`,
@@ -33,12 +35,33 @@ build tools separately. It selects Apache-2.0 for packages offering that option,
 for tileink and cosmic-text where it includes the MIT notices. The enabled `std`
 feature determines [dpi's license](https://docs.rs/dpi/0.1.2/dpi/).
 
+## Notices embedded in dependencies
+
+The package license alone missed credits in upstream source files. The generator now
+extracts these additional notices from the locked Cargo sources for all standard backends.
+When upgrading a crate listed in `SOURCE_NOTICES`, review the upstream files, update the
+version and extraction rule, then check the regenerated text and tests. A matching
+`--check` confirms reproducibility. New dependencies still need a source review.
+
+- [image](https://github.com/image-rs/image/blob/76e57184f22772dad1138e96954e57945406b15e/src/codecs/jpeg/transform.rs)
+  ports the Independent JPEG Group's forward DCT. Keep the IJG acknowledgement with
+  executables that include the encoder. If redistributing that source, also provide the
+  original IJG README and identify changes as required by its terms.
+- [color_quant](https://github.com/image-rs/color_quant/blob/6c302d2d1540496584476d513dd75b815f14e7a1/src/lib.rs)
+  retains the Piston and Anthony Dekker notices for NeuQuant.
+- [tiny-skia-path](https://github.com/linebender/tiny-skia/tree/e48b9027762d33731e60e40eb17eaa4f583b0185/path/src)
+  has additional source copyrights under its BSD terms, including the Android Open Source Project.
+- [cursor-icon](https://github.com/rust-windowing/cursor-icon/blob/766287581de8b4895d018c2d15ada77627a954f0/src/lib.rs)
+  includes cursor names and descriptions from CSS UI Level 3. Keep the W3C license,
+  short notice and attribution accessible when redistributing that material.
+- [glam](https://github.com/bitshifter/glam-rs/blob/8b4cf297ae39396e9ff96b7205bc01878ad3e6f1/ATTRIBUTION.md)
+  includes MIT notices for DirectXMath, Realtime Math and GLM.
+
 ## Reviewed sources
 
 - [Flutter](flutter-hit-test.txt) informed the hit entry and path design in
-  [result.rs](../src/hit_test/result.rs). The original Rust implementation in commit
-  `4ebb39fd` used a vector of entries and local coordinates. The notice records a
-  design reference without asserting a particular SDK was linked or distributed.
+  [result.rs](../src/hit_test/result.rs). The Rust implementation stores a leaf-to-root
+  path of hit entries. The notice credits the design reference.
 - [Chromium](chromium-styled-stroke.txt) supplied the stroke fitting and border
   references for [dashed borders](../src/elements/rect/border.rs).
 - The locked gfx_motion checkout records the Motion port in `upstream.json`.
