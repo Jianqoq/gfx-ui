@@ -44,7 +44,7 @@ hex_color = "3.0.0"
 rustc-hash = "2.1.5"
 macros = { path = "./macros" }
 usvg = "0.51.0"
-tileink = { git = "https://github.com/Jianqoq/tileink.git", rev = "64cfdc7dc8c89e0c0c6a14f3e6aa72853d420e33", default-features = false }
+tileink = { git = "https://github.com/Jianqoq/tileink.git", rev = "31a345ec42481f37fbb063ed4ce79e38515a0852", default-features = false }
 log = "0.4.35"
 serde = { version = "1.0.230", features = ["derive", "rc"] }
 crossbeam = "0.8.5"
