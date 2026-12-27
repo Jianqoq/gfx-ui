@@ -6,16 +6,12 @@ use std::{
 
 use gfx_ui::var::WatchHandle;
 
-use super::{BoundRow, heights::HeightSource};
+use super::BoundRow;
 
 pub(super) struct ListBinding {
     live: Cell<bool>,
     pub(super) items: RefCell<Option<ItemsWatch>>,
-    pub(super) width: RefCell<WatchHandle>,
     pub(super) invalidation: RefCell<Vec<WatchHandle>>,
-    pub(super) measurement: RefCell<Vec<WatchHandle>>,
-    pub(super) heights: RefCell<Option<Box<HeightSource>>>,
-    pub(super) index_reveal: RefCell<Option<Rc<dyn super::navigation::IndexReveal>>>,
     pub(super) rows: Rc<RefCell<Vec<BoundRow>>>,
 }
 
@@ -24,11 +20,7 @@ impl ListBinding {
         Self {
             live: Cell::new(true),
             items: RefCell::new(None),
-            width: RefCell::new(WatchHandle::default()),
             invalidation: RefCell::new(Vec::new()),
-            measurement: RefCell::new(Vec::new()),
-            heights: RefCell::new(None),
-            index_reveal: RefCell::new(None),
             rows: Rc::new(RefCell::new(Vec::new())),
         }
     }
@@ -49,11 +41,7 @@ impl ListBinding {
         // Ordinary notification snapshots may outlive their handles. Every callback also checks
         // this owner, so removal cancels already queued work without changing watcher semantics.
         drop(self.items.take());
-        drop(self.width.take());
         drop(self.invalidation.take());
-        drop(self.measurement.take());
-        drop(self.heights.take());
-        drop(self.index_reveal.take());
         let rows = self.rows.take();
         for row in rows {
             row.binding.retire();

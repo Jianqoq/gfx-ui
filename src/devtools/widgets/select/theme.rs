@@ -3,8 +3,6 @@ use gfx_ui::{
     var::{CheckedDerivedCell, Derived, DerivedCell, StateCell},
 };
 
-use crate::devtools::widgets::option_palette::OptionPalette;
-
 const DARK_SHADOW_ALPHA: f32 = 92.0 / 255.0;
 const LIGHT_SHADOW_ALPHA: f32 = 56.0 / 255.0;
 
@@ -30,9 +28,7 @@ pub struct SelectPalette {
     pub option_highlighted: Color,
     pub option_pressed: Color,
     pub option_foreground: Color,
-    pub option_secondary: Color,
     pub option_selected: Color,
-    pub option_foreground_disabled: Color,
 }
 
 impl SelectPalette {
@@ -57,9 +53,7 @@ impl SelectPalette {
             option_highlighted: Color::rgb(48, 56, 72),
             option_pressed: Color::rgb(39, 46, 60),
             option_foreground: Color::rgb(238, 241, 247),
-            option_secondary: Color::rgb(158, 167, 185),
             option_selected: Color::rgb(91, 160, 255),
-            option_foreground_disabled: Color::rgb(112, 120, 137),
         }
     }
 
@@ -84,35 +78,7 @@ impl SelectPalette {
             option_highlighted: Color::rgb(240, 244, 250),
             option_pressed: Color::rgb(228, 235, 245),
             option_foreground: Color::rgb(30, 35, 45),
-            option_secondary: Color::rgb(112, 121, 137),
             option_selected: Color::rgb(0, 120, 255),
-            option_foreground_disabled: Color::rgb(151, 158, 170),
-        }
-    }
-
-    pub(crate) const fn row_palette(self) -> OptionPalette {
-        OptionPalette {
-            input_background: self.trigger_background,
-            input_background_disabled: self.trigger_background_disabled,
-            input_border: self.trigger_border,
-            input_border_focused: self.trigger_border_focused,
-            input_border_disabled: self.trigger_border_disabled,
-            input_foreground: self.trigger_foreground,
-            input_placeholder: self.trigger_placeholder,
-            input_foreground_disabled: self.trigger_foreground_disabled,
-            caret: self.trigger_border_focused,
-            selection: Color::TRANSPARENT,
-            surface: self.surface,
-            surface_border: self.surface_border,
-            shadow: self.shadow,
-            scrollbar_thumb: self.scrollbar_thumb,
-            option: self.option,
-            option_highlighted: self.option_highlighted,
-            option_pressed: self.option_pressed,
-            option_foreground: self.option_foreground,
-            option_secondary: self.option_secondary,
-            option_selected: self.option_selected,
-            option_foreground_disabled: self.option_foreground_disabled,
         }
     }
 }
@@ -229,14 +195,6 @@ pub(super) fn bind_trigger_brushes(
     bind(foreground, |visual| visual.foreground);
 }
 
-pub(crate) fn bind_row_palette(
-    output: &DerivedCell<OptionPalette>,
-    palette: &DerivedCell<SelectPalette>,
-) {
-    output.clear_bindings();
-    output.bind_cell(palette.as_state(), SelectPalette::row_palette);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -256,22 +214,7 @@ mod tests {
     }
 
     #[test]
-    fn row_palette_preserves_every_option_token() {
-        let palette = SelectPalette::light();
-        assert_ne!(palette.scrollbar_thumb, Color::TRANSPARENT);
-        let row = palette.row_palette();
-        assert_eq!(row.option, palette.option);
-        assert_eq!(row.option_highlighted, palette.option_highlighted);
-        assert_eq!(row.option_pressed, palette.option_pressed);
-        assert_eq!(row.option_selected, palette.option_selected);
-        assert_eq!(
-            row.option_foreground_disabled,
-            palette.option_foreground_disabled
-        );
-    }
-
-    #[test]
-    fn palette_binding_updates_trigger_and_row_outputs() {
+    fn palette_binding_updates_trigger_and_scrollbar_outputs() {
         gfx_ui::testing::with_build_context(|ctx| {
             let palette = DerivedCell::new(SelectPalette::dark());
             let enabled = StateCell::new(true);
@@ -281,12 +224,10 @@ mod tests {
             let press = StateCell::new(0.0);
             let visual =
                 CheckedDerivedCell::new(SelectTriggerVisual::default(), ctx.error_reporter());
-            let row = DerivedCell::new(SelectPalette::dark().row_palette());
             let scrollbar = DerivedCell::new(SelectPalette::dark().scrollbar_thumb);
             bind_trigger_visual(
                 &visual, &palette, &enabled, &focused, &selected, &hover, &press,
             );
-            bind_row_palette(&row, &palette);
             bind_palette_color(&scrollbar, &palette, |palette| palette.scrollbar_thumb);
 
             palette.set(SelectPalette::light());
@@ -294,10 +235,6 @@ mod tests {
             assert_eq!(
                 visual.get_val().border,
                 SelectPalette::light().trigger_border_focused
-            );
-            assert_eq!(
-                row.get_val().option_selected,
-                SelectPalette::light().option_selected
             );
             assert_eq!(scrollbar.get_val(), SelectPalette::light().scrollbar_thumb);
             hover.set(f32::INFINITY);

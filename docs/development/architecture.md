@@ -119,118 +119,23 @@ macOS uses a direct AppKit platform adapter with native Metal rendering. See [ma
 |-------|----------------|
 | `gfx_ui` | Core framework: element tree, `Widget` trait, layout (taffy), rendering, events, reactive `State` |
 | `gfx_motion` | Independent, dependency-free animation algorithms, clock-injected playback, values and orchestration; no UI/OS dependency |
-| `gfx_components` | Public component library, including the retained Terminal model/renderer; new `pub` APIs must be usable naturally by external consumers |
-| `financial_chart_fixture` | Private, unpublished deterministic market-data fixture shared only by the Gallery and the public FinancialChart example |
-| `indexed_market_simulation` | Private, UI-independent indexed random-walk kernel shared by chart demos and product-side simulated feeds |
-| `gallery` | Native component-discovery application whose UI is composed only from public `gfx_ui` and `gfx_components` APIs; private fixtures may supply plain demo data |
+| `macros` | Procedural macros used by `gfx_ui` and exposed through its public API |
+| `gfx_ui_shadcn` | Independent component library built on `gfx_ui` |
 
-**Dependency direction**: applications depend on `gfx_components`, which depends on `gfx_ui`;
-`gfx_ui` depends on `gfx_motion`. The native `gfx_ui::motion` binding lives in the host so the
+This workspace contains `gfx_ui` and `macros`. Applications can add `gfx_ui_shadcn`.
+The framework depends on `gfx_motion`. The native `gfx_ui::motion` binding lives in the host so the
 animation core cannot depend back on the UI. See [Motion](motion.md) for the migration contract.
 Motion modifiers on one physical root retain independent logical/presentation IDs while forwarding
 one Taffy identity. Layout projection uses the same transform-free native measurement as scroll;
 authored placement and projection are distinct coordinate channels. Shared-layout groups are weak,
 window-scoped resources. Lead changes and late measurements stabilize before paint through the
 existing frame retry barrier, without advancing animation clocks or replaying command snapshots.
-Runnable component demonstrations live in `gfx_components/examples`.
-`financial_chart_fixture` and `indexed_market_simulation` have no UI dependency and are support
-crates rather than public component APIs. Only Gallery and examples may depend on the fixture;
-other simulated feeds may reuse the neutral indexed kernel without depending on demo-specific
-OHLC or moving-average policy.
 
-Built-in Devtools follows the same direction. `gfx_ui` owns only inspection state, target-window
-input/overlay integration, typed overrides, and a type-erased detached-window host.
-`gfx_components` link-registers the one concrete inspector window without a Cargo feature; its
-title bar, independent ScrollAreas, property editor, and element VirtualTreeView remain ordinary
-component-library composition. `AppRunner` discovers that registration on first activation and
-attaches/routes the window only while it is open, while the application owns its lifecycle policy.
-It may opt into startup visibility with `AppRunner::open_devtools_on_start` or send
-`DevtoolsCommand::{Open, Close, Toggle}` from any application-defined menu, button, command palette,
-or shortcut. The framework does not reserve a global hotkey. The core crate never depends back on
-`gfx_components`.
-Registering zero or more than one Devtools window is an activation-time configuration error rather
-than an implicit fallback. Without activation, the runner creates no host/session and attaches no
-target.
-
-`gfx_components::terminal` depends only on the framework-facing component infrastructure and the
-terminal emulation parser. It parses output on the UI thread, exposes a cloneable
-byte-input/resize boundary, and paints contiguous style runs into one cached retained scene. It
-must not own a platform shell or process. Application hosts own those resources and forward
-process output through their application message loop; this keeps the
-public component usable with a PTY, remote session, or deterministic test transport without
-creating one widget per terminal cell. Parsing also owns terminal protocol responses:
-device-status and cursor-position queries are recognized across arbitrary output chunk boundaries
-and answered through the same byte-input boundary at the cursor position where the query occurred.
-A host must not duplicate this handshake logic. Query detection uses the existing `vt100` parser's
-CSI callbacks, so UTF-8 framing, control-string payloads, cancellation and numeric parameters share
-one grammar with screen updates. A raw-byte shadow scanner previously sent unsolicited replies for
-ordinary Unicode text and OSC/DCS data and failed to recognize valid zero-padded parameters.
-Callback replies are buffered until the parser-state borrow ends, then sent through the host sink;
-this fixes the underlying protocol framing rather than adding another scanning state machine. The retained terminal surface owns its text
-interaction as well as its paint: it uses the Text cursor, captures keyboard input only while
-focused, releases capture on blur, maps pointer drags to clamped grid-cell selections, and paints
-that selection inside the same cached scene. `Ctrl+Shift+C`/`Ctrl+Insert` copy selected visible
-cells, while `Ctrl+Shift+V`/`Shift+Insert` paste through the terminal input boundary; ordinary
-`Ctrl+C` remains the terminal interrupt byte. Its retained cursor participates in the window's
-shared caret timer and is painted only while the terminal owns focus and the current blink phase is
-visible. Standard C0 aliases such as `Ctrl+Space`, `Ctrl+2` through `Ctrl+8`, and Meta-Control
-combinations preserve their terminal byte sequences. Clipboard paste reads the parser's bracketed
-paste mode and emits `CSI 200~`/`CSI 201~` only when the terminal requested it; IME commit remains
-ordinary text input. Runtime `TerminalViewStyle` changes are shared with already-mounted pointer and wheel
-handlers; paint, grid resize, selection coordinates, and scroll increments must never observe
-different metric revisions. `setup_styles` and the fallible `view_style` setter reject invalid or
-non-finite metrics before storing them; a rejected update preserves the current configuration.
-Layout, pointer math and retained drawing share that validated configuration.
-
-`TerminalModel::try_new` and `resize` reject zero rows/columns before creating/mutating a parser
-or calling a backend. Viewport grid arithmetic uses f64 and rejects unrepresentable protocol
-dimensions instead of saturating to `u16::MAX`. A positive usable viewport has at least one
-possibly clipped cell; hidden or padding-only viewports preserve the previous transcript/grid.
-These are explicit terminal semantics, rather than substitutes for malformed numeric input.
-Grid counting widens content arithmetic but rounds the quotient to the native f32 layout domain
-before flooring it. A full-cell viewport such as 100 columns at 7.8px therefore keeps all 100 cells,
-while the immediately smaller representable viewport remains smaller. No arbitrary epsilon or
-unit-sized tolerance changes that boundary; unrepresentable protocol dimensions still fail.
-
-Changing `TerminalPalette` updates both the cached terminal content and the Rect surface that
-supplies the default cell background. A
-block cursor covers the complete occupied cell width and repaints its glyph with
-`cursor_foreground`; painting only the cursor background beneath the normal foreground can make
-the character unreadable. Session switches
-invalidate paint without requiring another Taffy pass, so paint also synchronizes the selected
-screen to the mounted viewport grid. Only an accepted resize commits the View's synchronized-grid
-cache. A failed resize propagates through the normal frame error path, preserves the previous grid,
-and remains retryable by the next layout/paint request even when the backend and desired size are
-unchanged. Caching failed attempts previously hid transient failures permanently; this fixes the
-success contract instead of suppressing repeated diagnostics. Replacing `TerminalInput` advances
-the input generation and invalidates the mounted view, so the new backend receives the current grid
-even when its dimensions did not change. Parser size and backend-size synchronization are separate
-state: equality with the parser is an early exit only after the current input generation has
-accepted that size.
-
-`TerminalModel::set_input` takes an `Option<TerminalInput>`: `None` is a display-only session,
-while `Some` owns both required byte and resize callbacks. There is no disconnected sink that
-pretends writes succeeded. Display-only output and local grid resize remain valid; submitting
-nonempty input or answering a VT query without a backend returns `NotConnected`. Empty submissions
-perform no I/O and preserve selection/scrollback; they do not emit bracketed-paste markers or a
-Meta Escape byte. Replacing or disconnecting the backend advances the input generation so mounted
-views revisit grid synchronization.
-
-`feed` and `set_wrap_mode` return query-reply errors instead of only logging them. Parsing, a flushed
-word, the chosen wrap policy, and the revision are already committed when that error is returned;
-hosts must handle the transport error without replaying those output bytes. The model does not retry
-or duplicate failed replies. Keyboard, paste, IME and clipboard failures propagate through the
-ordinary event error path. A rejected input preserves selection and scrollback; only a successful
-submission clears selection and follows live output. Input transport and keyboard/IME policy are
-separate from the View's caret/redraw hooks so this contract can be exercised without a native window.
-
-`TerminalWrapMode::Cell` remains the default because an interactive VT stream owns exact cursor and
-auto-wrap semantics. `TerminalWrapMode::Word` is an explicit flowed-output policy for line-oriented
-logs: it buffers only the incomplete trailing word across `feed` calls, measures Unicode terminal
-cell width while treating SGR/OSC sequences as zero-width, moves a fitting word before the parser
-can split it, and falls back to ordinary cell wrapping for a word wider than the grid. The model
-does not retain an unbounded raw transcript. A host that promises resize reflow owns a bounded
-transcript and replays it after resizing, keeping process/session storage outside the component.
+Built-in Devtools uses private controls in `gfx_ui`. The host is created on first activation,
+attaches to application windows, and releases its targets when closed. Applications choose
+startup visibility through `AppRunner::open_devtools_on_start` or send
+`DevtoolsCommand::{Open, Close, Toggle}`. See [inspector ownership](debugging-performance.md#built-in-inspector-ownership)
+for provider selection and the scope of the controls.
 
 Application-message dispatch drains the finite queue snapshot present when each typed handler
 begins. Messages produced concurrently or reentrantly remain for the next event-loop turn; the
@@ -259,29 +164,13 @@ Application message handlers keep the application executor, and Devtools uses th
 window invariant without constructing a separate root executor. See
 [window task scopes](window-task-scopes.md).
 
-The workspace `gallery` crate is the integrated visual catalog. It must remain an application
-consumer: gallery-specific navigation, preview state, tokens, and automation belong in that crate,
-not in either public library. Every gallery route must render a real, interactive specimen through
-the public component API; focused standalone examples under `gfx_components/examples` may retain
-deeper automation and stress scenarios, but must not replace the integrated gallery page with a
-command placeholder. This boundary exists so visual discovery can grow without tailoring public
-APIs to gallery internals. It is the intended architecture, not a temporary compatibility
-workaround.
-
-Gallery pages reserve their headings for the component name and description; they do not insert a
-redundant `LIVE PREVIEW` label above the mounted specimen. The inspector presents behavior and
-keyboard guidance without a separate integration card. Its shared source link resolves the active
-component to the public repository and delegates activation to the operating system's default web
-browser instead of copying a snippet to the clipboard.
-
 ### Rendering dependency ownership
 
-The `dx12`, `vulkan`, and `metal` Cargo features are mutually exclusive. Exactly one must be enabled; the compiler rejects missing or conflicting selections, including conflicts introduced by Cargo feature unification. The `gfx_ui` and `gfx_components` libraries have no defaults, and applications forward one matching backend feature. Gallery defaults to Metal on macOS; Windows builds select `--no-default-features --features dx12` or `vulkan`. `RenderConfig` controls presentation rather than backend selection.
-
-The build validator rejects unsupported native platforms before library compilation. Common native
-render interfaces are unconditional; only backend-specific implementations need feature gates.
-Examples and Gallery choose the supported platform's font explicitly, with no unreachable generic
-font branch for an unsupported OS. These rules remove obsolete paths rather than emulate support.
+The framework has no default backend. Select exactly one of `dx12` or `vulkan` on Windows,
+or `metal` on macOS. The build validator checks platform support and rejects conflicting
+feature selections before library compilation. `RenderConfig` controls presentation.
+Vulkan alone brings in the direct `ash` dependency. Keep native interfaces shared and
+gate backend-specific implementations with their matching features.
 
 Native Vulkan renders and copies on the first graphics/compute queue, and presents on the
 second queue of that same family when available. A one-queue family uses its first queue for

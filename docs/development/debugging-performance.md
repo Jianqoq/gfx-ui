@@ -26,10 +26,10 @@ Call `env_logger` at application startup:
 let _ = env_logger::try_init();
 ```
 
-Run with a filter, for example:
+From the application crate, run the executable with a log filter.
 
 ```bash
-RUST_LOG=error cargo run --release -p gfx_components --example modal
+RUST_LOG=error cargo run --release
 ```
 
 ### Widget trace (required for full tree path)
@@ -50,16 +50,13 @@ reporting or while a Devtools target is attached.
 
 ### Built-in Devtools
 
-Linking `gfx_components` registers the built-in component window; no Cargo feature is required.
+The inspector ships inside `gfx_ui` without a separate Cargo feature.
 `AppRunner` starts with no inspector host, session, or attached target. Call
 `AppRunner::open_devtools_on_start` for startup visibility, or send
 `DevtoolsCommand::{Open, Close, Toggle}` through the ordinary application message sender from the
 menu item, button, command palette, or shortcut the application chooses. There is intentionally no
 framework-wide F12 binding. Applications that want one lifecycle shortcut to work in both their
 own windows and the focused Devtools window can configure it with `AppRunner::devtools_shortcut`.
-`gfx_ui` alone contains only the core runtime; requesting `Open` without a linked registered
-component window reports an activation-time configuration error. Applications that never open
-Devtools do not require that registration.
 
 Applications can set the initial detached inspector client size with
 `AppRunner::devtools_logical_size(width, height)`. Dimensions are positive logical pixels; display
@@ -213,67 +210,31 @@ counts. It has no stage timing producer, native sampling/readback or cache-save 
 empty implementations. Animation/caret clocks and native refresh deadlines drive behavior and
 remain independent of diagnostic reporting.
 
-## Generated-crate release checks
+## Inspector and window checks
 
-Codegen tests that compile generated crates must share the outer Cargo target directory and
-serialize their nested Cargo checks. A fixture-local `target` directory forces Cargo to rebuild
-tileink, gfx_ui, and gfx_components for every generated crate even though their inputs are
-identical. Cargo fingerprints already invalidate the shared artifacts when Tileink shader sources,
-Rust source, features, toolchain, or profile changes, so a second shader-output cache would be both
-redundant and easier to invalidate incorrectly. Respect an explicit `CARGO_TARGET_DIR`; otherwise
-derive the active release target from the running test executable so Cargo `--target-dir` and
-configuration-file overrides still reuse the artifacts that built the outer test.
+Run the inspector tests with the platform's renderer feature. On Windows the DX12 suite
+also has two desktop tests for child clipping and border styles. Run those with an interactive
+desktop.
 
-## Component automation
+Vulkan unit tests request `VK_LAYER_KHRONOS_validation` explicitly. Install the x64 layer
+from the Vulkan SDK where the Windows loader can discover its manifest. A local installation
+can use the [per-user explicit layer registry](https://github.com/KhronosGroup/Vulkan-Loader/blob/main/docs/LoaderLayerInterface.md#windows-layer-discovery)
+for non-elevated tests. Keep the manifest and its DLL together outside Cargo target directories.
+A shell-only `VK_LAYER_PATH` override expires with that shell and replaces normal layer discovery.
+The tests must continue to fail if validation is unavailable.
 
-Gallery's `GFX_UI_GALLERY_CASE=column-reorder` selects its focused native column regression. Only
-absence leaves normal mode selection in effect; unknown, empty and non-Unicode explicit values
-fail startup instead of silently opening another mode. The case parser is shared with its unit
-coverage, so tests do not mutate the process environment.
+To check the installation, open a fresh non-elevated shell without a layer path override and
+run `cargo test --release --features vulkan --lib rendering::gpu -- --test-threads=1`.
+Run desktop suites one backend at a time to isolate window and GPU contention from loader
+errors.
 
-Component examples retain their semantic regression scenarios. Resize actions complete only after
-the requested native size has been configured and a frame has successfully presented. For example:
+For the native frame regression, honor temporary frame deferrals while previous presents retire.
+After injecting a configuration error, acquisition must report the latched failure immediately.
 
 ```powershell
-$env:GFX_UI_AUTOMATION_TEST='1'
-cargo run --release -p gfx_components --example virtual_list_box
-$env:GFX_UI_VIRTUAL_LIST_HEIGHT_MODE='measured' # fixed | precomputed | measured
-cargo run --release -p gfx_components --example virtual_list
-$env:GFX_UI_DATA_GRID_HEIGHT_MODE='measured' # fixed | precomputed | measured
-cargo run --release -p gfx_components --example data_grid
+cargo test --release --features dx12 --lib devtools::
+cargo test --release --features dx12,native-window-tests --test native_declared_child_clip --test native_border_styles
 ```
-
-VirtualList random-accesses a far item and asserts bounded viewport semantics. Measured mode also
-narrows the window to verify width-epoch invalidation and scroll anchoring. VirtualListBox checks
-logical selection, recycled hover bindings, keyboard navigation, and typeahead outside the pool.
-DataGrid checks source-identity selection across sorting, two-axis recycling, column reorder,
-shared column widths, and frozen-pane alignment. These scenarios do not collect latency samples.
-
-Keep retained clipping at the DataGrid body boundary and header scrolling pane. Standard body rows
-must avoid one scrolling clip layer per row: paint scrolling cells, cover the frozen extent with
-the opaque row-over-surface composite, then paint frozen cells. If that composite is not fully
-opaque, fall back to a real row pane clip for correctness. A clip node on every header and body cell
-multiplies retained topology by the visible row/column product during random access.
-Standard body cells keep an `Empty` layout/hit-test/semantic root plus their `Text`. Their fill and
-right border are pushed directly by `DataGridStrip::render`, using each cell's own current colors,
-instead of creating a retained `Rect` widget per visible row/column pair. Scrolling rectangles are
-clamped to their pane; scrolling text relies on its exact per-draw cell bound plus the frozen-pane
-occlusion (or transparent-surface clip fallback). Frozen cell rectangles are emitted afterward.
-Cell fills stop before the row-owned bottom separator, and transparent fills and borders must not
-emit no-op draws.
-Fixed and precomputed cell labels use bounded `TextWrap::None` layout with `TextOverflow::Clip`:
-Tileink intersects the individual text draw's pixel bounds with the text box, then enforces that
-exact bound again in fine glyph composition. Coarse 16px tile rejection is only an optimization and
-must never define clip semantics; otherwise the visible suffix changes when resize translates a
-cell across a tile boundary. This hard-clips partial glyphs without clip geometry or layer commands.
-Intrinsic measured mode opts into word wrapping because content height is its explicit contract.
-The DataGrid resize automation guards the bounded modes' composition rule.
-
-Reorder pointer projection is O(1): the active source index is pinned and the target index comes
-from the live pooled-row binding. The controller performs O(N) uniqueness validation once on drop.
-Stable target frames must not rewrite pooled-row or placeholder Taffy styles. Controller moves
-mutate the bound vector in place after validation instead of cloning every application item.
-`ReorderId` stores shared immutable strings so validation clones do not allocate another string.
 
 Animation-manager delays do not justify rendering unchanged frames. The idle visitor schedules one
 native wake at the earliest delay boundary and enters continuous refresh pacing only when an
@@ -314,49 +275,22 @@ event-driven: queued events, animation/caret deadlines, or redraw work may arm a
 wake, while an idle held border must not poll or render. Native-held and programmatic resize
 exercise different event-loop paths and need separate semantic coverage.
 
-Financial Chart places Background/Grid, stable 256-Bar Series leaves, Plot content, and Crosshair
-inside one retained Plot clip; the main Canvas keeps Title outside it. Private X/Y/Corner Axis
-components own separate local clips and static surface/label leaves, with interaction-badge leaves
-only on X/Y. A horizontal pan with unchanged spacing and price domain must preserve each Series
-painter identity and update only leaf transforms; a Crosshair sample replaces its Plot Crosshair and
-the X/Y badge leaves, while unchanged Shape/Trade hover must not republish Axis scenes. A new data snapshot compares immutable series slices and replaces only changed 256-bar chunks.
-Chunk boundaries use absolute logical indices so append, eviction and backfill preserve unchanged
-interior painters. Line/area chunks include their preceding join point; secondary series use the
-same UTC bounds and verify their primary time-to-index mapping.
-Unchanged painters retain their common pan basis even when another chunk changes mid-drag.
-
-The ordered old/new chunk vectors are merged once when reconciling a data snapshot. Reusable
-scenes move into the new vector; immutable Arc identity can skip value comparisons only after
-verifying the primary UTC-to-index mapping for the chunk (including a preceding line/area join).
-Equal UTC values at different logical indices are not evidence of reusable geometry. New arrays
-still need exact range comparisons; a generation number alone never authorizes reuse.
-Visible extrema and secondary painters use contiguous UTC slices and a forward time-grid cursor,
-with seeks only at gaps. This improves sequential access without duplicating OHLC storage or
-introducing an independently invalidated index cache. See the
-[FinancialChart cache-locality measurement](financial-chart-cache.md) for measured application
-results and the distinction between component update time and whole-frame host time.
-Time-grid changes invalidate affected index mappings; scale, theme, domain and size changes
-invalidate series geometry. DPI changes still
-re-record Canvas leaves through their renderer-metrics authority. Raw generation changes alone are
-not evidence that historical paint changed. Do not remove the local Plot or
-Axis clips merely to reduce layer count: buffered transforms or shaped text would otherwise paint
-outside their component. Axis canvases use their component-local extents; a full-window Axis canvas
-or shape/crosshair leaf merger changes allocation, clipping, text upload, and invalidation behavior.
-
 Use external platform tools for phase attribution. Keep timing probes out of production source.
-
-FinancialChart drawing/mark collision uses a model-owned BVH rather than rebuilding every shape
-on pointer moves. See [collision indexing](financial-chart-collision.md) for camera and lazy-grid
-invalidation and work-count regressions. Collision query work excludes
-source IO, retained paint, native presentation and scheduling; do not translate it into FPS.
-
 
 ## Built-in inspector ownership
 
-The default detached Devtools window, virtualized hierarchy and property editors live in
-`gfx_ui::devtools`. Removing the former component library must not remove inspection or F12 in
-consumer applications. `DevtoolsHost` uses the internal provider when no application override is
-registered; multiple overrides remain an error. This fixes the provider dependency at its source.
-Only inspector-used entry points remain in the private widget modules. Complete geometry/extent
-mappings and their semantic regressions are retained; test-only builders and probes do not enter
-production. Applications consume ordinary components from `gfx_ui_shadcn`.
+The detached inspector, virtualized hierarchy and property editors live in `gfx_ui::devtools`.
+The host uses the built-in window unless the application registers one override. Multiple
+overrides remain an error. Tests that need a mock window inject it locally so other tests
+exercise the built-in provider.
+
+The inspector is the sole consumer of these private controls. The tree has fixed-height rows
+and takes its width from the scroll viewport. Layout, anchoring and accessible index scrolling
+share the same row geometry. Preserve the leading row and its intra-row offset on height
+changes, giving explicit navigation priority. Only visible rows and a one-row buffer on each
+side require widgets. A recycled row must lose its logical identity on removal.
+
+The property editor uses plain text fields and single-label enum and unit options. Bind each
+option directly to the Select palette. Keep tests on those production paths. The former gallery
+used variable-height rows, reorder previews and other control modes with no inspector callers.
+Applications consume ordinary components from `gfx_ui_shadcn`.

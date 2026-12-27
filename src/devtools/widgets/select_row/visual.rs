@@ -4,44 +4,33 @@ use gfx_ui::{
     var::{CheckedDerivedCell, Derived, DerivedCell, StateCell},
 };
 
-use crate::devtools::widgets::{icons::check::check_draws, option_palette::OptionPalette};
+use crate::devtools::widgets::{icons::check::check_draws, select::SelectPalette};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct ComboBoxRowVisual {
+pub(super) struct SelectRowVisual {
     pub(super) background: Color,
     pub(super) foreground: Color,
-    pub(super) secondary: Color,
     pub(super) selected: Color,
 }
 
-impl Default for ComboBoxRowVisual {
+impl Default for SelectRowVisual {
     fn default() -> Self {
-        let palette = OptionPalette::default();
+        let palette = SelectPalette::default();
         Self {
             background: palette.option,
             foreground: palette.option_foreground,
-            secondary: palette.option_secondary,
             selected: palette.option_selected,
         }
     }
 }
 
 pub(super) fn resolve_option_visual(
-    palette: OptionPalette,
-    enabled: bool,
+    palette: SelectPalette,
     highlighted: bool,
     hover_owns_visual: bool,
     hover: f32,
     press: f32,
-) -> Result<ComboBoxRowVisual, ColorInterpolationError> {
-    if !enabled {
-        return Ok(ComboBoxRowVisual {
-            background: palette.option,
-            foreground: palette.option_foreground_disabled,
-            secondary: palette.option_foreground_disabled,
-            selected: palette.option_foreground_disabled,
-        });
-    }
+) -> Result<SelectRowVisual, ColorInterpolationError> {
     // A new pointer target owns its gradual hover transition. An already-highlighted target keeps
     // its endpoint on pointer re-entry while the reset hover animation catches up invisibly.
     let highlight = if highlighted && !hover_owns_visual {
@@ -49,30 +38,26 @@ pub(super) fn resolve_option_visual(
     } else {
         hover
     };
-    Ok(ComboBoxRowVisual {
+    Ok(SelectRowVisual {
         background: palette
             .option
             .interpolate(palette.option_highlighted, highlight)?
             .interpolate(palette.option_pressed, press)?,
         foreground: palette.option_foreground,
-        secondary: palette.option_secondary,
         selected: palette.option_selected,
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn bind_option_visual(
-    output: &CheckedDerivedCell<ComboBoxRowVisual>,
-    palette: &DerivedCell<OptionPalette>,
-    enabled: &StateCell<bool>,
+    output: &CheckedDerivedCell<SelectRowVisual>,
+    palette: &DerivedCell<SelectPalette>,
     highlighted: &DerivedCell<bool>,
     hover_owns_visual: &StateCell<bool>,
     hover: &StateCell<f32>,
     press: &StateCell<f32>,
 ) {
-    let (palette, enabled, highlighted, hover_owns_visual, hover, press) = (
+    let (palette, highlighted, hover_owns_visual, hover, press) = (
         palette.clone(),
-        enabled.clone(),
         highlighted.clone(),
         hover_owns_visual.clone(),
         hover.clone(),
@@ -81,7 +66,6 @@ pub(super) fn bind_option_visual(
     output.bind_eq(
         [
             palette.dependency(),
-            enabled.dependency(),
             highlighted.dependency(),
             hover_owns_visual.dependency(),
             hover.dependency(),
@@ -90,7 +74,6 @@ pub(super) fn bind_option_visual(
         move || {
             resolve_option_visual(
                 palette.get_val(),
-                enabled.get_val(),
                 highlighted.get_val(),
                 hover_owns_visual.get_val(),
                 hover.get_val(),
@@ -101,23 +84,21 @@ pub(super) fn bind_option_visual(
 }
 
 pub(super) fn bind_visual_brushes(
-    visual: &CheckedDerivedCell<ComboBoxRowVisual>,
+    visual: &CheckedDerivedCell<SelectRowVisual>,
     background: &Derived<Brush>,
     foreground: &Derived<Brush>,
-    secondary: &Derived<Brush>,
 ) {
-    let bind = |output: &Derived<Brush>, pick: fn(ComboBoxRowVisual) -> Color| {
+    let bind = |output: &Derived<Brush>, pick: fn(SelectRowVisual) -> Color| {
         output.clear_bindings();
         output.bind_cell(visual.as_state(), move |visual| Brush::Solid(pick(visual)));
     };
     bind(background, |visual| visual.background);
     bind(foreground, |visual| visual.foreground);
-    bind(secondary, |visual| visual.secondary);
 }
 
 pub(super) fn bind_selected_draws(
     output: &Derived<IconDrawList>,
-    visual: &CheckedDerivedCell<ComboBoxRowVisual>,
+    visual: &CheckedDerivedCell<SelectRowVisual>,
     selected: &DerivedCell<bool>,
 ) {
     let resolve = |selected, color| {
@@ -143,29 +124,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn option_visual_has_highlight_press_and_disabled_priority() {
-        let palette = OptionPalette::light();
+    fn press_takes_priority_over_the_highlight() {
+        let palette = SelectPalette::light();
         assert_eq!(
-            resolve_option_visual(palette, true, true, false, 0.0, 0.0)
+            resolve_option_visual(palette, true, false, 0.0, 0.0)
                 .unwrap()
                 .background,
             palette.option_highlighted
         );
         assert_eq!(
-            resolve_option_visual(palette, true, true, false, 0.0, 1.0)
+            resolve_option_visual(palette, true, false, 0.0, 1.0)
                 .unwrap()
                 .background,
             palette.option_pressed
         );
-        let disabled = resolve_option_visual(palette, false, true, true, 1.0, 1.0).unwrap();
-        assert_eq!(disabled.background, palette.option);
-        assert_eq!(disabled.foreground, palette.option_foreground_disabled);
     }
 
     #[test]
     fn hover_midpoint_keeps_the_highlight_hue() {
-        let palette = OptionPalette::light();
-        let midpoint = resolve_option_visual(palette, true, false, true, 0.5, 0.0)
+        let palette = SelectPalette::light();
+        let midpoint = resolve_option_visual(palette, false, true, 0.5, 0.0)
             .unwrap()
             .background;
         assert_eq!(
@@ -180,31 +158,26 @@ mod tests {
 
     #[test]
     fn already_highlighted_row_keeps_its_endpoint_when_hover_does_not_own_the_visual() {
-        let palette = OptionPalette::light();
-        let first_pointer_entry =
-            resolve_option_visual(palette, true, true, true, 0.0, 0.0).unwrap();
-        let preserved_reentry =
-            resolve_option_visual(palette, true, true, false, 0.0, 0.0).unwrap();
+        let palette = SelectPalette::light();
+        let first_pointer_entry = resolve_option_visual(palette, true, true, 0.0, 0.0).unwrap();
+        let preserved_reentry = resolve_option_visual(palette, true, false, 0.0, 0.0).unwrap();
 
         assert_eq!(first_pointer_entry.background, palette.option);
         assert_eq!(preserved_reentry.background, palette.option_highlighted);
     }
 
     #[test]
-    fn option_visual_binding_tracks_palette_selection_and_availability() {
+    fn option_visual_tracks_palette_changes_and_recovers_from_invalid_progress() {
         gfx_ui::testing::with_build_context(|ctx| {
-            let palette = DerivedCell::new(OptionPalette::dark());
-            let enabled = StateCell::new(true);
+            let palette = DerivedCell::new(SelectPalette::dark());
             let highlighted = DerivedCell::new(false);
             let hover_owns_visual = StateCell::new(false);
             let hover = StateCell::new(0.0);
             let press = StateCell::new(0.0);
-            let visual =
-                CheckedDerivedCell::new(ComboBoxRowVisual::default(), ctx.error_reporter());
+            let visual = CheckedDerivedCell::new(SelectRowVisual::default(), ctx.error_reporter());
             bind_option_visual(
                 &visual,
                 &palette,
-                &enabled,
                 &highlighted,
                 &hover_owns_visual,
                 &hover,
@@ -212,18 +185,12 @@ mod tests {
             );
 
             highlighted.set(true);
-            palette.set(OptionPalette::light());
+            palette.set(SelectPalette::light());
             assert_eq!(
                 visual.get_val().background,
-                OptionPalette::light().option_highlighted
+                SelectPalette::light().option_highlighted
             );
 
-            enabled.set(false);
-            assert_eq!(
-                visual.get_val().foreground,
-                OptionPalette::light().option_foreground_disabled
-            );
-            enabled.set(true);
             press.set(f32::NAN);
             assert!(visual.check().is_err());
             press.set(0.0);
@@ -235,8 +202,7 @@ mod tests {
     fn selected_draws_adds_and_removes_the_check_reactively() {
         gfx_ui::testing::with_build_context(|ctx| {
             let visual = CheckedDerivedCell::new(
-                resolve_option_visual(OptionPalette::light(), true, false, false, 0.0, 0.0)
-                    .unwrap(),
+                resolve_option_visual(SelectPalette::light(), false, false, 0.0, 0.0).unwrap(),
                 ctx.error_reporter(),
             );
             let selected = DerivedCell::new(false);

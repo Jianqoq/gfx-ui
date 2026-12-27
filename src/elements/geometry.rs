@@ -1,5 +1,35 @@
 //! Shared authored-value boundaries and common primitive predicates.
-use crate::rendering::backend::{SdfTriangle, kurbo::Point};
+use crate::{
+    hit_test::result::{BoxHitTestResult, HitTestEntry},
+    interaction::spatial_index::ClipRegion,
+    layout::StyleExt,
+    rendering::backend::{SdfTriangle, kurbo::Point},
+};
+
+/// Shared pointer routing for leaves. Each primitive owns its shape and edge convention.
+pub(super) fn hit_test_leaf(
+    widget: &impl StyleExt,
+    result: &mut BoxHitTestResult,
+    pos: (f32, f32),
+    clip_region: Option<&ClipRegion>,
+) -> crate::errors::Result<bool> {
+    if !widget.can_target_pointer(result)
+        || !widget.contains_point(pos)?
+        || clip_region.is_some_and(|clip| !clip.region.contains_point(pos.0, pos.1))
+    {
+        return Ok(false);
+    }
+    let base = widget.get_base();
+    result.add_for_input(
+        HitTestEntry {
+            target: widget.id(),
+            position: pos,
+            cursor: base.get_cursor(),
+        },
+        base.is_enabled(),
+    );
+    Ok(true)
+}
 
 #[derive(Debug, thiserror::Error)]
 #[error("{property} must be {requirement}, got {value}")]

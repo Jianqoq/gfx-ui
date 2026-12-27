@@ -1,5 +1,4 @@
 //! Private controls used only by the built-in inspector. No component-library API.
-pub(super) mod combo_box_row;
 pub(super) mod control;
 pub(super) mod devtools;
 pub(super) mod dropdown;
@@ -13,7 +12,6 @@ pub(super) mod icons;
 pub(super) mod input;
 pub(super) mod item_feedback;
 pub(super) mod linear_navigation;
-pub(super) mod option_palette;
 pub(super) mod popover;
 pub(super) mod popup_motion;
 pub(super) mod portal_position;

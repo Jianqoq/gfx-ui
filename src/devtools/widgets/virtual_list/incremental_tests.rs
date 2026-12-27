@@ -1,11 +1,12 @@
 use super::*;
 use crate::devtools::widgets::scroll_area::ScrollArea;
-use gfx_ui::var::State;
+use gfx_ui::prelude::px;
 use gfx_ui::{
     build::Widget,
     testing::{settled_semantic_snapshot, with_build_context},
-    var::{KeyedList, ListPatch},
+    var::{KeyedList, ListPatch, State},
 };
+use std::cell::RefCell;
 
 #[test]
 fn keyed_updates_only_bind_changed_visible_rows_and_explicit_invalidation_binds_all() {
@@ -22,9 +23,9 @@ fn keyed_updates_only_bind_changed_visible_rows_and_explicit_invalidation_binds_
         let bound = Rc::new(RefCell::new(Vec::new()));
         let seen = bound.clone();
         area.content
-            .items(&rows)
+            .bind_items(&rows)
             .unwrap()
-            .bind_row(move |_, index, _, _| {
+            .bind_row_indexed(move |_, index, _| {
                 seen.borrow_mut().push(index);
                 Ok(())
             });
@@ -58,6 +59,43 @@ fn keyed_updates_only_bind_changed_visible_rows_and_explicit_invalidation_binds_
 }
 
 #[test]
+fn a_rebind_requested_during_layout_survives_a_failed_retry() {
+    with_build_context(|ctx| {
+        let mut area = ScrollArea::<VirtualList<Rect>>::build(ctx).unwrap();
+        area.width(px(200.0)).height(px(80.0));
+        let owner = area.controller();
+        let refresh = DerivedCell::new(false);
+        area.content
+            .attach_scroll_area(owner)
+            .unwrap()
+            .bind_items(&State::new(vec![0]))
+            .unwrap()
+            .watch_invalidate(&refresh)
+            .unwrap();
+        settled_semantic_snapshot(area.as_mut(), ctx, (200.0, 80.0)).unwrap();
+
+        let calls = Rc::new(Cell::new(0));
+        let observed = calls.clone();
+        area.content.bind_row_indexed(move |_, _, _| {
+            observed.set(observed.get() + 1);
+            match observed.get() {
+                1 => refresh.set(true),
+                2 => return Err(anyhow::anyhow!("row temporarily unavailable").into()),
+                _ => {}
+            }
+            Ok(())
+        });
+        // The row stays resident, so the next two passes only rebind if the list
+        // keeps both the synchronous request and the work consumed by the failed pass.
+        area.content.before_compute_layout(ctx, true).unwrap();
+        assert!(area.content.before_compute_layout(ctx, true).is_err());
+        area.content.before_compute_layout(ctx, true).unwrap();
+        area.content.before_compute_layout(ctx, true).unwrap();
+        assert_eq!(calls.get(), 3);
+    });
+}
+
+#[test]
 fn requested_scroll_is_committed_before_the_child_scene_origin_in_the_same_frame() {
     use gfx_ui::semantics::SemanticRole;
     with_build_context(|ctx| {
@@ -71,9 +109,9 @@ fn requested_scroll_is_committed_before_the_child_scene_origin_in_the_same_frame
             .unwrap();
         let rows = State::new((0..1000).collect::<Vec<_>>());
         area.content
-            .items(&rows)
+            .bind_items(&rows)
             .unwrap()
-            .bind_row(|_, index, _, row| {
+            .bind_row_indexed(|_, index, row| {
                 row.semantic_role(SemanticRole::Row)
                     .accessible_name(index.to_string());
                 Ok(())

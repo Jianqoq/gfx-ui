@@ -18,13 +18,7 @@ fn area(ctx: &mut BuildContext<'_>, items: &State<Vec<f32>>) -> Box<ScrollArea<V
         .unwrap()
         .item_height(20.0)
         .unwrap();
-    area.content
-        .items(items)
-        .unwrap()
-        .bind_row(|_, _, height, row| {
-            row.min_height(px(*height));
-            Ok(())
-        });
+    area.content.bind_items(items).unwrap();
     area
 }
 
@@ -33,44 +27,32 @@ fn area(ctx: &mut BuildContext<'_>, items: &State<Vec<f32>>) -> Box<ScrollArea<V
 #[test]
 fn height_resize_with_unchanged_rows_settles_in_one_pass() {
     for count in [0, 4] {
-        for policy in 0..3 {
-            with_build_context(|ctx| {
-                let items = State::new(vec![20.0; count]);
-                let mut area = area(ctx, &items);
-                match policy {
-                    1 => {
-                        area.content.item_height_by(|_| 20.0).unwrap();
-                    }
-                    2 => {
-                        area.content.measured_item_height(20.0).unwrap();
-                    }
-                    _ => {}
-                }
-                settled_semantic_snapshot(area.as_mut(), ctx, (200.0, 800.0)).unwrap();
-                let row_ids: Vec<_> = area
-                    .content
-                    .slots
-                    .iter()
-                    .map(|slot| slot.row.id())
-                    .collect();
-                for height in [500.0, 180.0, 800.0, 800.5] {
-                    area.height(px(height));
-                    semantic_snapshot(area.as_mut(), ctx, (200.0, height)).unwrap_or_else(
-                        |error| panic!("count={count}, policy={policy}, height={height}: {error}"),
-                    );
-                    assert_eq!(area.content.active_row_count, count);
-                    assert_eq!(
-                        area.content
-                            .slots
-                            .iter()
-                            .map(|slot| slot.row.id())
-                            .collect::<Vec<_>>(),
-                        row_ids
-                    );
-                    assert_eq!(area.controller().max_offset().1, 0.0);
-                }
-            });
-        }
+        with_build_context(|ctx| {
+            let items = State::new(vec![20.0; count]);
+            let mut area = area(ctx, &items);
+            settled_semantic_snapshot(area.as_mut(), ctx, (200.0, 800.0)).unwrap();
+            let row_ids: Vec<_> = area
+                .content
+                .slots
+                .iter()
+                .map(|slot| slot.row.id())
+                .collect();
+            for height in [500.0, 180.0, 800.0, 800.5] {
+                area.height(px(height));
+                semantic_snapshot(area.as_mut(), ctx, (200.0, height))
+                    .unwrap_or_else(|error| panic!("count={count}, height={height}: {error}"));
+                assert_eq!(area.content.active_row_count, count);
+                assert_eq!(
+                    area.content
+                        .slots
+                        .iter()
+                        .map(|slot| slot.row.id())
+                        .collect::<Vec<_>>(),
+                    row_ids
+                );
+                assert_eq!(area.controller().max_offset().1, 0.0);
+            }
+        });
     }
 }
 
@@ -149,5 +131,47 @@ fn growing_viewport_repopulates_rows_at_clamped_scroll_offset() {
         let active = &area.content.slots[..area.content.active_row_count];
         assert!(active[0].binding.index().unwrap() <= 75);
         assert_eq!(active.last().unwrap().binding.index(), Some(99));
+    });
+}
+
+#[test]
+fn changing_row_height_preserves_the_leading_row_and_intra_row_offset() {
+    with_build_context(|ctx| {
+        let items = State::new(vec![20.0; 100]);
+        let mut area = area(ctx, &items);
+        area.height(px(80.0));
+        let size = (200.0, 80.0);
+        settled_semantic_snapshot(area.as_mut(), ctx, size).unwrap();
+        area.content.requested_scroll_offset.set(Some(45.0));
+        settled_semantic_snapshot(area.as_mut(), ctx, size).unwrap();
+
+        area.content.item_height(30.0).unwrap();
+        settled_semantic_snapshot(area.as_mut(), ctx, size).unwrap();
+        assert_eq!(area.controller().offset().1, 65.0);
+
+        area.content.item_height(25.0).unwrap();
+        area.content.requested_scroll_offset.set(Some(200.0));
+        settled_semantic_snapshot(area.as_mut(), ctx, size).unwrap();
+        assert_eq!(area.controller().offset().1, 200.0);
+    });
+}
+
+#[test]
+fn index_scrolling_is_exposed_on_the_list_and_tracks_the_live_count() {
+    use gfx_ui::build::ElementSetup;
+    with_build_context(|ctx| {
+        let items = State::new(vec![20.0; 3]);
+        let mut area = area(ctx, &items);
+        area.content.bg.automation_id("index-owner");
+        area.content.setup_events(ctx, ()).unwrap();
+        for count in [3, 1, 0, 8] {
+            items.set(vec![20.0; count]);
+            let snapshot = settled_semantic_snapshot(area.as_mut(), ctx, (200.0, 800.0)).unwrap();
+            let node = snapshot
+                .unique_node_by_automation_id("index-owner")
+                .unwrap();
+            assert!(node.index_scrollable);
+            assert_eq!(node.item_count, Some(count));
+        }
     });
 }

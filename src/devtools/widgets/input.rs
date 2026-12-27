@@ -27,9 +27,6 @@ mod edit_controller;
 mod editor;
 mod history;
 mod interaction;
-mod password;
-#[cfg(test)]
-mod password_tests;
 mod selection_drag;
 
 pub use commands::InputCommands;
@@ -42,11 +39,6 @@ pub type InputChangeHandler = Rc<dyn Fn(&str) -> Result<(), String>>;
 /// UI-thread submission callback shared by Input-based components.
 pub type InputSubmitHandler = Rc<dyn Fn(&str) -> Result<(), String>>;
 pub(crate) type InputCandidateFilter = Rc<dyn Fn(&str) -> bool>;
-
-/// Cross-axis alignment shared by product components that use Input as a single-line field.
-pub(crate) const fn single_line_input_alignment() -> taffy::AlignItems {
-    taffy::AlignItems::SAFE_CENTER
-}
 
 /// Editable single-line text input.
 #[derive(gfx_ui::macros::WidgetTrace)]
@@ -77,7 +69,6 @@ pub struct Input {
 
     caret_pos: StateCell<Option<(f32, f32, f32, f32)>>,
     _using_placeholder: DerivedCell<bool>,
-    display_value: Derived<String>,
     display_text: Derived<String>,
     display_color: Derived<Brush>,
     display_buffer_binding: Option<WatchHandle>,
@@ -141,9 +132,7 @@ impl Widget for Input {
             let buffer_dirty = StateCell::new(true);
             let validation_error = State::new(None);
             let using_placeholder = value.selector_cell(|value| value.is_empty());
-            let password = StateCell::new(false);
-            let display_value = password::derive_value(&value, &password);
-            let display_text = derive_display_text(display_value.as_state(), &placeholder);
+            let display_text = derive_display_text(&value, &placeholder);
             let display_color =
                 derive_display_brush(&using_placeholder, &text_color, &placeholder_color);
 
@@ -151,7 +140,7 @@ impl Widget for Input {
             caret_props.bind_brush_state(&caret_color);
 
             let preedit = State::new(None);
-            let mut edit_controller = EditController::new(
+            let edit_controller = EditController::new(
                 &buffer,
                 &buffer_dirty,
                 &value,
@@ -159,7 +148,6 @@ impl Widget for Input {
                 &preedit,
                 &validation_error,
             );
-            edit_controller.bind_password(&password);
             let commands = InputCommands::new(&edit_controller);
             let edit_bindings = edit_controller.bindings();
             let mut content_viewport = Rect::build(build_ctx)?;
@@ -172,7 +160,7 @@ impl Widget for Input {
                 .min_width(px(0.0))
                 .min_height(px(0.0))
                 .flex_shrink(1.0)
-                .align_items(single_line_input_alignment());
+                .align_items(taffy::AlignItems::SAFE_CENTER);
             let scroll_h = ScrollBarX::build(build_ctx)?;
             let horizontal_scroll = scroll_h.controller();
             let bg = Rect::build(build_ctx)?;
@@ -204,7 +192,6 @@ impl Widget for Input {
                 caret_props,
                 caret_pos: StateCell::new(None),
                 _using_placeholder: using_placeholder,
-                display_value,
                 display_text,
                 display_color,
                 display_buffer_binding: None,
@@ -323,9 +310,6 @@ impl Widget for Input {
         build_ctx: &mut BuildContext,
         parent_visible: bool,
     ) -> gfx_ui::errors::Result<bool> {
-        if self.edit_controller.is_password() && !password::valid_text(&self.value.get_ref()) {
-            return Err(anyhow::anyhow!("Password input requires single-line text").into());
-        }
         if self.buffer_dirty.get_val() {
             let text = {
                 let buffer = self.buffer.get_ref();
@@ -435,7 +419,7 @@ impl ElementSetup for Input {
         self.bg.cursor_icon(CursorIcon::Text);
         self.bg
             .semantic_role(SemanticRole::TextField)
-            .semantic_value(self.display_value.as_state());
+            .semantic_value(&self.value);
         Ok(())
     }
 
@@ -448,12 +432,6 @@ impl ElementSetup for Input {
     }
 }
 impl Input {
-    #[cfg(test)]
-    pub fn value(&mut self, value: impl Into<String>) -> &mut Self {
-        self.value.set_if_changed(value.into());
-        self
-    }
-
     pub(crate) fn set_candidate_filter(&self, filter: Option<InputCandidateFilter>) {
         self.edit_controller.set_candidate_filter(filter);
     }
@@ -471,14 +449,6 @@ impl Input {
             buffer_dirty.set(true);
         }));
     }
-    /// Obscure paint and semantics and disable copying, cutting, and text history.
-    /// Configure this before populating a sensitive value. Plaintext remains only in editing state.
-    #[cfg(test)]
-    pub fn password(&mut self, password: bool) -> &mut Self {
-        self.edit_controller.set_password(password);
-        self
-    }
-
     pub fn value_state(&self) -> State<String> {
         self.value.clone()
     }
@@ -499,25 +469,12 @@ impl Input {
         self.bg.get_base().request_redraw();
         self
     }
-    /// Caret width.
-    #[cfg(test)]
-    pub fn caret_width(&mut self, caret_width: f32) {
-        self.caret_props
-            .set_size(caret_width, self.caret_props.get_size().1);
-    }
     /// Selection highlight color.
     pub fn selection_color(&mut self, brush: impl Into<Brush>) -> &mut Self {
         self.selection_color.set(brush.into());
         self.bg.get_base().request_redraw();
         self
     }
-    /// Stable identifier exposed to UI automation.
-    #[cfg(test)]
-    pub fn automation_id(&mut self, automation_id: impl Into<String>) -> &mut Self {
-        self.bg.automation_id(automation_id);
-        self
-    }
-
     /// Keep editing commands and pointer/keyboard interaction aligned with reactive availability.
     pub fn bind_enabled(&mut self, enabled: &StateCell<bool>) -> &mut Self {
         self.set_enabled(enabled.get_val());
@@ -596,7 +553,7 @@ mod tests {
             .pad_right(px(14.0));
         input.border_width(1.0);
         input.bg.translate(Affine::translate((37.0_f64, 19.0_f64)));
-        input.value(LONG_INPUT_VALUE);
+        input.value.set(LONG_INPUT_VALUE.into());
     }
 
     fn excluding_clip(point: (f32, f32)) -> ClipRegion {
@@ -615,16 +572,13 @@ mod tests {
     }
 
     #[test]
-    fn caret_width_preserves_its_public_unit_return_type() {
-        let _: fn(&mut Input, f32) = Input::caret_width;
-    }
-
-    #[test]
     fn single_line_input_alignment_centers_text_on_the_cross_axis() {
-        assert_eq!(
-            single_line_input_alignment(),
-            taffy::AlignItems::SAFE_CENTER
-        );
+        gfx_ui::testing::with_build_context(|ctx| {
+            let mut input = Input::build(ctx).unwrap();
+            input.before_compute_layout(ctx, true).unwrap();
+            let style = ctx.tree.taffy_style(input.content_viewport.id()).unwrap();
+            assert_eq!(style.align_items, taffy::AlignItems::SAFE_CENTER);
+        });
     }
 
     #[test]
@@ -709,7 +663,7 @@ mod tests {
         with_build_context(|context| {
             let mut input = Input::build(context).unwrap();
             configure_bounded_long_input(&mut input);
-            input.value(BREAKABLE_LONG_INPUT_VALUE);
+            input.value.set(BREAKABLE_LONG_INPUT_VALUE.into());
 
             semantic_snapshot(input.as_mut(), context, (260.0, 28.0)).unwrap();
 

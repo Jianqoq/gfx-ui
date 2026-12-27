@@ -310,6 +310,56 @@ pub struct AutomationNode {
     pub index_scrollable: bool,
 }
 
+#[cfg(test)]
+impl AutomationNode {
+    /// Visible leaf with no actions or relationships. Tests specify the capabilities they use.
+    pub(crate) fn for_test(id: AutomationNodeId, role: SemanticRole) -> Self {
+        Self {
+            visible: true,
+            url: None,
+            id,
+            parent: None,
+            children: Vec::new(),
+            active_descendant: None,
+            controls: Vec::new(),
+            labelled_by: Vec::new(),
+            described_by: Vec::new(),
+            error_message: None,
+            read_only: None,
+            required: None,
+            multiline: None,
+            current_page: None,
+            has_popup: None,
+            multiselectable: None,
+            heading_level: None,
+            clips_children: false,
+            modal: false,
+            automation_id: None,
+            role,
+            orientation: None,
+            name: None,
+            value: None,
+            numeric_range: None,
+            value_settable: false,
+            bounds: AutomationBounds::new(0.0, 0.0, 10.0, 10.0),
+            focused: false,
+            disabled: false,
+            focusable: false,
+            invokable: false,
+            clickable: false,
+            checked: None,
+            pressed: None,
+            indeterminate: None,
+            invalid: None,
+            selected: None,
+            expanded: None,
+            expandable: false,
+            item_count: None,
+            index_scrollable: false,
+        }
+    }
+}
+
 /// A coherent semantic view of one rendered window.
 #[derive(Clone, Debug, Default, PartialEq)]
 #[non_exhaustive]

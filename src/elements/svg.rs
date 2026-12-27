@@ -322,23 +322,7 @@ impl Widget for Svg {
         pos: (f32, f32),
         clip_region: Option<&ClipRegion>,
     ) -> crate::errors::Result<bool> {
-        if !self.can_target_pointer(result) {
-            return Ok(false);
-        }
-        if !self.contains_point(pos)?
-            || clip_region.is_some_and(|clip| !clip.region.contains_point(pos.0, pos.1))
-        {
-            return Ok(false);
-        }
-        result.add_for_input(
-            crate::hit_test::result::HitTestEntry {
-                target: self.id(),
-                position: pos,
-                cursor: self.get_base().get_cursor(),
-            },
-            self.get_base().is_enabled(),
-        );
-        Ok(true)
+        super::geometry::hit_test_leaf(self, result, pos, clip_region)
     }
 }
 

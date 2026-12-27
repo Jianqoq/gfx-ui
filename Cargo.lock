@@ -597,13 +597,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "financial_chart_fixture"
-version = "0.0.0"
-dependencies = [
- "indexed_market_simulation",
-]
-
-[[package]]
 name = "find-msvc-tools"
 version = "0.1.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -956,10 +949,6 @@ name = "imgref"
 version = "1.12.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "89194689a993ab15268672e99e7b0e19da2da3268ac682e8f02d29d4d1434cd7"
-
-[[package]]
-name = "indexed_market_simulation"
-version = "0.0.0"
 
 [[package]]
 name = "indexmap"

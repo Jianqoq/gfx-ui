@@ -2565,26 +2565,6 @@ uses `try_with_current_price` to carry the authoritative latest close independen
 resident range. Historical paging must never relabel the resident boundary Bar as current market
 price, and an empty newest-edge window has no Current Price.
 
-The private, unpublished `financial_chart_fixture` crate supplies both the Gallery and standalone
-example. Its deterministic indexed random-walk math comes from the UI-independent
-`indexed_market_simulation` crate; demo-specific OHLC, wick, and moving-average policy remains in
-the fixture so product simulations can reuse the kernel without depending on Gallery data shapes.
-The fixture materializes only the requested range; the Gallery uses it to represent a one-million-
-Bar domain while retaining only the Visible Range plus the symmetric resident buffer. Its OHLC
-source is a seeded conditional random walk inspired
-by the pivot-data fixture: block-local volatility regimes create clustered motion, smoothed
-multi-scale anchors create irregular trends and reversals, and sparse stochastic tails shape High
-and Low. The generator is a pure function of logical Bar index, so overlapping lazy requests must
-reproduce byte-identical Bars instead of restarting a stateful RNG or shifting the visible path.
-The secondary fixture Line is a moving average of the generated Close values rather than an
-independent curve. A requested mock window evaluates each indexed Close once and reuses it across
-OHLC and moving-average construction, while preserving identical summation order for overlapping
-requests. Run the public component example with:
-
-```powershell
-cargo run --release -p gfx_components --example financial_chart
-```
-
 ---
 
 ## Style Guidelines

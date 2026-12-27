@@ -480,13 +480,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_window_config_enables_crisp_ui_paint_without_changing_layout_policy() {
-        assert!(WindowConfig::default().pixel_align);
-    }
-
-    #[test]
-    fn default_window_config_requires_an_explicit_font_family() {
-        assert_eq!(WindowConfig::default().default_font, None);
+    fn default_window_enables_pixel_alignment_and_requires_an_explicit_font_family() {
+        let config = WindowConfig::default();
+        assert!(config.pixel_align);
+        assert_eq!(config.default_font, None);
     }
 
     #[test]

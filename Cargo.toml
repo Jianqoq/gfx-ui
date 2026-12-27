@@ -1,10 +1,6 @@
 [workspace]
 resolver = "2"
-members = [
-    "financial_chart_fixture",
-    "indexed_market_simulation",
-    "macros",
-]
+members = ["macros"]
 
 [workspace.package]
 license = "MIT OR Apache-2.0"
@@ -26,30 +22,6 @@ metal = ["tileink/metal", "dep:objc2", "dep:objc2-metal", "dep:objc2-foundation"
 name = "gfx_ui"
 path = "src/lib.rs"
 
-[workspace.dependencies]
-syn = { version = "3.0.4", features = [
-    "full",
-    "parsing",
-    "extra-traits",
-    "visit",
-    "visit-mut",
-] }
-proc-macro2 = { version = "1.0.98", features = ["span-locations"] }
-quote = "1.0.47"
-indexmap = "2.14.1"
-anyhow = "1.0.104"
-fxhash = "0.2.1"
-hex_color = "3.0.0"
-log = "0.4.34"
-usvg = "0.48.1"
-serde = { version = "1.0.229", features = ["derive", "rc"] }
-serde_json = "1.0.151"
-thiserror = "2.0.20"
-inventory = "0.3.24"
-vt100 = "0.16.2"
-unicode-segmentation = "1.13.0"
-unicode-width = "0.2.2"
-
 [dependencies]
 gfx_motion = { git = "https://github.com/Jianqoq/gfx_motion.git", rev = "ed9807a0d35ecf6eb7270b73649fed67b7fce72f" }
 ash = { version = "0.38", optional = true }
@@ -60,29 +32,29 @@ cursor-icon = "1.2.0"
 dpi = "0.1.2"
 anyhow = "1.0.104"
 glam = "0.33.6"
-indexmap = { workspace = true }
+indexmap = "2.14.1"
 taffy = "0.15.0"
 slotmap = "1.0"
 image = "0.25.10"
 cosmic-text = { git = "https://github.com/pop-os/cosmic-text.git", rev = "5ea7aae78611652a6c88ba84d8ef3e3099fb32cf", features = ["peniko"] }
 peniko = "0.6.1"
-hex_color = { workspace = true }
-fxhash = { workspace = true }
+hex_color = "3.0.0"
+fxhash = "0.2.1"
 macros = { path = "./macros" }
-usvg = { workspace = true }
+usvg = "0.48.1"
 tileink = { git = "https://github.com/Jianqoq/tileink.git", rev = "d534fb31d7f6f6eabb5c4f69905ae8ff544db2fa", default-features = false }
-log = { workspace = true }
-serde = { workspace = true }
+log = "0.4.34"
+serde = { version = "1.0.229", features = ["derive", "rc"] }
 crossbeam = "0.8.4"
 smallvec = "1.16.0"
-thiserror = { workspace = true }
-inventory = { workspace = true }
+thiserror = "2.0.20"
+inventory = "0.3.24"
 pollster = "1.0.1"
 tokio = { version = "1.53.1", features = ["full"] }
 tokio-util = { version = "0.7.19", features = ["full"] }
 arboard = "3.6.1"
 accesskit = "0.25.0"
-unicode-segmentation = { workspace = true }
+unicode-segmentation = "1.13.0"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 accesskit_windows = "0.35.0"
@@ -103,8 +75,7 @@ windows = { version = "0.62.2", features = [
 ] }
 
 [dev-dependencies]
-ash = "0.38"
-serde_json = { workspace = true }
+serde_json = "1.0.151"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 accesskit_macos = "0.27.1"

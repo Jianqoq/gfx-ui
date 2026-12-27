@@ -239,24 +239,12 @@ impl AutomationScenario {
 mod tests {
     use std::sync::Mutex;
 
-    use crate::window::{
-        app_event::AppEvent, platform_event_loop::NativeEventLoop,
-        platform_window::PlatformWindowId,
-    };
+    use crate::window::automation::test_automation;
 
     use super::*;
 
     async fn noop_step(_: UiAutomation) -> anyhow::Result<()> {
         Ok(())
-    }
-
-    fn test_automation() -> (NativeEventLoop<AppEvent>, UiAutomation) {
-        let event_loop = NativeEventLoop::new().unwrap();
-        let target = PlatformWindowId::next().unwrap();
-        let changes = crate::window::automation::AutomationChangeHub::default();
-        let automation =
-            UiAutomation::new(target, event_loop.create_proxy(), changes.signal(target));
-        (event_loop, automation)
     }
 
     fn unavailable_artifact_root(test_name: &str) -> PathBuf {

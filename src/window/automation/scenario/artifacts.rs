@@ -271,7 +271,7 @@ fn format_semantic_node(
 
 #[cfg(test)]
 mod tests {
-    use crate::semantics::{AutomationBounds, AutomationNode, SemanticOrientation, SemanticRole};
+    use crate::semantics::{AutomationNode, SemanticOrientation, SemanticRole};
 
     use super::*;
 
@@ -295,47 +295,10 @@ mod tests {
         let root = AutomationNodeId(1);
         let child = AutomationNodeId(2);
         let node = |id, parent, children| AutomationNode {
-            visible: true,
-            url: None,
-            id,
             parent,
             children,
-            active_descendant: None,
-            controls: Vec::new(),
-            labelled_by: Vec::new(),
-            described_by: Vec::new(),
-            error_message: None,
-            read_only: None,
-            required: None,
-            multiline: None,
-            current_page: None,
-            has_popup: None,
-            multiselectable: None,
-            heading_level: None,
-            clips_children: false,
-            modal: false,
-            automation_id: None,
-            role: SemanticRole::List,
             orientation: Some(SemanticOrientation::Horizontal),
-            name: None,
-            value: None,
-            numeric_range: None,
-            value_settable: false,
-            bounds: AutomationBounds::new(0.0, 0.0, 10.0, 10.0),
-            focused: false,
-            disabled: false,
-            focusable: false,
-            invokable: false,
-            clickable: false,
-            checked: None,
-            pressed: None,
-            indeterminate: None,
-            invalid: None,
-            selected: None,
-            expanded: None,
-            expandable: false,
-            item_count: None,
-            index_scrollable: false,
+            ..AutomationNode::for_test(id, SemanticRole::List)
         };
         let mut snapshot = AutomationSnapshot {
             idle: true,

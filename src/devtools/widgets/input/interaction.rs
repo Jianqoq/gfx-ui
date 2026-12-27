@@ -245,16 +245,7 @@ pub(super) fn wire_input_events(
     let selection = input.selection.clone();
     let selection_auto_scroll = input.selection_auto_scroll.clone();
     let on_change = args.on_change;
-    let editor = input.edit_controller.clone();
     input.bg.on_set_value_requested(ctx, move |event_ctx| {
-        if editor.is_password()
-            && let gfx_ui::semantics::AutomationValue::Text(text) = &event_ctx.event.value
-        {
-            anyhow::ensure!(
-                super::password::valid_text(text),
-                "Password input requires single-line text"
-            );
-        }
         if apply_semantic_text_value(
             &value,
             &validation_error,

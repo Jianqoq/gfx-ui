@@ -14,9 +14,7 @@ use gfx_ui::{
     var::{CheckedDerivedCell, Derived, DerivedCell, State, StateCell, WatchHandle},
 };
 
-pub use crate::devtools::widgets::select_row::{
-    SelectRow, SelectRowEvents, SelectRowModel, SelectRowStyle,
-};
+pub use crate::devtools::widgets::select_row::{SelectRow, SelectRowEvents, SelectRowStyle};
 use crate::devtools::widgets::{
     dropdown::{
         Dropdown, DropdownButton, DropdownButtonModel, DropdownItemArgs, DropdownStyleArgs,
@@ -33,7 +31,6 @@ mod standard;
 mod theme;
 
 pub use theme::SelectPalette;
-pub(crate) use theme::bind_row_palette;
 use theme::{SelectTriggerVisual, bind_trigger_brushes, bind_trigger_visual};
 
 pub type SelectHandler = Rc<dyn Fn(usize, &str) -> anyhow::Result<()>>;
@@ -41,32 +38,8 @@ pub type SelectHandler = Rc<dyn Fn(usize, &str) -> anyhow::Result<()>>;
 /// One statically owned Select option and the text/value used by selection behavior.
 pub struct SelectItem<'a, Row: Widget + ElementSetup> {
     pub setup: DropdownItemArgs<'a, Row>,
-    pub value: String,
-    pub label: String,
-    pub typeahead_text: String,
-    presentation: Option<SelectItemPresentation>,
-}
-
-impl<'a, Row: Widget + ElementSetup> SelectItem<'a, Row> {
-    pub fn new(
-        value: impl Into<String>,
-        label: impl Into<String>,
-        setup: DropdownItemArgs<'a, Row>,
-    ) -> Self {
-        let label = label.into();
-        Self {
-            value: value.into(),
-            typeahead_text: label.clone(),
-            label,
-            setup,
-            presentation: None,
-        }
-    }
-
-    pub(crate) fn with_presentation(mut self, presentation: SelectItemPresentation) -> Self {
-        self.presentation = Some(presentation);
-        self
-    }
+    pub label: &'a str,
+    presentation: SelectItemPresentation,
 }
 
 #[derive(Clone)]

@@ -3,13 +3,14 @@ use gfx_ui::{
     elements::Rect,
     testing::{layout_node_count, pointer_handler_counts, with_build_context},
 };
+use std::cell::RefCell;
 
 #[test]
 fn replacing_the_mount_configuration_retires_old_rows_before_building_the_new_pool() {
     with_build_context(|ctx| {
         let mut list = VirtualList::<Rect>::build(ctx).unwrap();
         let baseline = layout_node_count(ctx);
-        list.mount_row(|ctx, row| {
+        list.mount_bound_row(|ctx, _, row| {
             row.on_hovered(ctx, |_| Ok(()));
             Ok(())
         });
@@ -21,7 +22,7 @@ fn replacing_the_mount_configuration_retires_old_rows_before_building_the_new_po
             .collect::<Vec<_>>();
         let calls = Rc::new(Cell::new(0));
         let mounted = calls.clone();
-        list.mount_row(move |_, _| {
+        list.mount_bound_row(move |_, _, _| {
             mounted.set(mounted.get() + 1);
             Ok(())
         });
@@ -45,7 +46,7 @@ fn pool_growth_failure_keeps_old_pool_and_retires_every_staged_row() {
         let attempts = Rc::new(Cell::new(0));
         let ids = Rc::new(RefCell::new(Vec::new()));
         let (should_fail, calls, mounted) = (fail.clone(), attempts.clone(), ids.clone());
-        list.mount_row(move |ctx, row| {
+        list.mount_bound_row(move |ctx, _, row| {
             calls.set(calls.get() + 1);
             mounted.borrow_mut().push(row.id());
             row.on_hovered(ctx, |_| Ok(()));

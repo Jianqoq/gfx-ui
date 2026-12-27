@@ -4,14 +4,10 @@ use gfx_ui::{
     hit_test::result::{BoxHitTestResult, HitTestEntry},
     interaction::spatial_index::ClipRegion,
     layout::{Style, StyleExt},
-    lib::{peniko::kurbo::Affine, taffy::FlexDirection},
+    lib::peniko::kurbo::Affine,
     prelude::{flex, flex_column},
     var::StateCell,
 };
-
-fn dropdown_list_direction() -> FlexDirection {
-    flex_column()
-}
 
 /// Statically materialized row content hosted by Dropdown's ScrollArea.
 #[derive(gfx_ui::macros::WidgetTrace)]
@@ -79,7 +75,7 @@ impl<Row: Widget> Widget for DropdownList<Row> {
             // Rows are the retained content model, so their vertical stacking belongs here rather
             // than in each Dropdown consumer. Leaving the new container at Taffy's row default made
             // every statically materialized option lay out horizontally.
-            bg.display(flex()).flex_direction(dropdown_list_direction());
+            bg.display(flex()).flex_direction(flex_column());
             Ok(Box::new(Self {
                 bg,
                 items: Vec::new(),
@@ -238,6 +234,14 @@ mod tests {
 
     #[test]
     fn retained_dropdown_rows_stack_vertically() {
-        assert_eq!(dropdown_list_direction(), FlexDirection::Column);
+        gfx_ui::testing::with_build_context(|ctx| {
+            let mut list = DropdownList::<Rect>::build(ctx).unwrap();
+            list.before_compute_layout(ctx, true).unwrap();
+            let style = ctx.tree.taffy_style(list.id()).unwrap();
+            assert_eq!(
+                style.flex_direction,
+                gfx_ui::lib::taffy::FlexDirection::Column
+            );
+        });
     }
 }

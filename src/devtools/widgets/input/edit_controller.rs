@@ -58,7 +58,6 @@ pub(super) struct EditController {
     pending_internal_value: Rc<RefCell<Option<String>>>,
     availability_epoch: Rc<Cell<u64>>,
     pub(super) availability: EditAvailability,
-    password: StateCell<bool>,
 }
 
 impl EditController {
@@ -83,61 +82,7 @@ impl EditController {
             pending_internal_value: Rc::new(RefCell::new(None)),
             availability_epoch: Rc::new(Cell::new(0)),
             availability: EditAvailability::default(),
-            password: StateCell::new(false),
         }
-    }
-
-    pub(super) fn bind_password(&mut self, password: &StateCell<bool>) {
-        self.password = password.clone();
-    }
-
-    #[cfg(test)]
-    pub(super) fn set_password(&self, password: bool) {
-        self.history.borrow_mut().clear();
-        self.password.set_if_changed(password);
-        self.selection.clear();
-        self.preedit.set_if_changed(None);
-        self.refresh_availability();
-    }
-
-    fn edit_buffer<T>(
-        &self,
-        before: &EditSnapshot,
-        edit: impl FnOnce(&mut Buffer) -> anyhow::Result<T>,
-    ) -> anyhow::Result<T> {
-        if self.password.get_val() {
-            // Only the local transaction sees raw text; the retained display/shaping buffer
-            // always contains masks. Cursor conversion preserves Unicode scalar boundaries.
-            let mut buffer = self.buffer.get_ref().clone();
-            set_buffer_text(&mut buffer, &before.text);
-            let result = edit(&mut buffer)?;
-            // The ordinary single-line extractor flattens line endings. Validate the raw
-            // password transaction first so a pasted newline cannot silently change a secret.
-            anyhow::ensure!(
-                buffer.lines.len() <= 1
-                    && buffer
-                        .lines
-                        .iter()
-                        .all(|line| super::password::valid_text(line.text())),
-                "Password input requires single-line text"
-            );
-            Ok(result)
-        } else {
-            self.buffer.try_update(edit)
-        }
-    }
-
-    fn set_edit_selection(&self, text: &str, selection: TextSelection) -> anyhow::Result<()> {
-        self.selection.set(if self.password.get_val() {
-            super::password::to_display_selection(text, selection)?
-        } else {
-            selection
-        });
-        Ok(())
-    }
-
-    pub(super) fn is_password(&self) -> bool {
-        self.password.get_val()
     }
 
     pub(super) fn set_on_change(&self, on_change: Option<InputChangeHandler>) {
@@ -178,26 +123,10 @@ impl EditController {
         input: &KeyInput,
         modifiers: ModifiersState,
     ) -> anyhow::Result<String> {
-        if self.password.get_val()
-            && input.logical_key == gfx_ui::input::Key::Named(gfx_ui::input::NamedKey::Enter)
-        {
-            return Ok(self.value.get_ref().clone());
-        }
-        if self.password.get_val()
-            && (matches!(
-                &input.logical_key,
-                gfx_ui::input::Key::Named(
-                    gfx_ui::input::NamedKey::Copy | gfx_ui::input::NamedKey::Cut
-                )
-            ) || (modifiers.control_key() || modifiers.super_key())
-                && matches!(&input.logical_key, gfx_ui::input::Key::Character(key) if key.eq_ignore_ascii_case("c") || key.eq_ignore_ascii_case("x")))
-        {
-            return Ok(self.value.get_ref().clone());
-        }
         self.selection.reset_pointer_sequence();
-        let before = self.edit_snapshot()?;
+        let before = self.snapshot();
         let value_is_empty = before.text.is_empty();
-        let (new_start, new_end, text) = self.edit_buffer(&before, |buffer| {
+        let (new_start, new_end, text) = self.buffer.try_update(|buffer| {
             if value_is_empty {
                 set_buffer_text(buffer, "");
             }
@@ -220,9 +149,9 @@ impl EditController {
 
     pub(super) fn commit_ime_text(&self, text: &str) -> anyhow::Result<()> {
         self.selection.reset_pointer_sequence();
-        let before = self.edit_snapshot()?;
+        let before = self.snapshot();
         let value_is_empty = before.text.is_empty();
-        let (current_text, cursor) = self.edit_buffer(&before, |buffer| {
+        let (current_text, cursor) = self.buffer.try_update(|buffer| {
             if value_is_empty {
                 set_buffer_text(buffer, "");
             }
@@ -245,18 +174,13 @@ impl EditController {
         font_system: &mut cosmic_text::FontSystem,
         command: TextEditCommand,
     ) -> anyhow::Result<()> {
-        if self.password.get_val()
-            && matches!(command, TextEditCommand::Copy | TextEditCommand::Cut)
-        {
-            return Ok(());
-        }
         self.selection.reset_pointer_sequence();
         // Explicit editing replaces the active IME transaction even when the operation is a
         // no-op (for example Copy without a selection).
         self.preedit.set_if_changed(None);
-        let before = self.edit_snapshot()?;
+        let before = self.snapshot();
         let value_is_empty = before.text.is_empty();
-        let (new_start, new_end, text) = self.edit_buffer(&before, |buffer| {
+        let (new_start, new_end, text) = self.buffer.try_update(|buffer| {
             if value_is_empty {
                 set_buffer_text(buffer, "");
             }
@@ -274,9 +198,6 @@ impl EditController {
     }
 
     pub(super) fn undo(&self) {
-        if self.password.get_val() {
-            return;
-        }
         self.selection.reset_pointer_sequence();
         self.preedit.set_if_changed(None);
         let current = self.snapshot();
@@ -288,9 +209,6 @@ impl EditController {
     }
 
     pub(super) fn redo(&self) {
-        if self.password.get_val() {
-            return;
-        }
         self.selection.reset_pointer_sequence();
         self.preedit.set_if_changed(None);
         let current = self.snapshot();
@@ -307,7 +225,7 @@ impl EditController {
         text: String,
         selection: TextSelection,
     ) -> anyhow::Result<String> {
-        self.set_edit_selection(&text, selection)?;
+        self.selection.set(selection);
         self.commit_edit(before, text)
     }
 
@@ -320,18 +238,14 @@ impl EditController {
         if candidate_filter.is_some_and(|filter| !filter(&text)) {
             // A filter rejection is not a validation error or an edit transaction. Restore both
             // the buffer and caret so a skipped character behaves exactly like no input.
-            if !self.password.get_val() {
-                self.buffer
-                    .update(|buffer| set_buffer_text(buffer, &before.text));
-                self.buffer_dirty.set(true);
-            }
-            self.set_edit_selection(&before.text, before.selection)?;
+            self.buffer
+                .update(|buffer| set_buffer_text(buffer, &before.text));
+            self.buffer_dirty.set(true);
+            self.selection.set(before.selection);
             self.refresh_availability();
             return Ok(before.text);
         }
-        if !self.password.get_val() {
-            self.history.borrow_mut().record(before);
-        }
+        self.history.borrow_mut().record(before);
         self.buffer_dirty.set(true);
         self.commit_value(text.clone());
         self.refresh_availability();
@@ -366,15 +280,6 @@ impl EditController {
         EditSnapshot::new(self.value.get_ref().clone(), self.selection.get())
     }
 
-    fn edit_snapshot(&self) -> anyhow::Result<EditSnapshot> {
-        let mut snapshot = self.snapshot();
-        if self.password.get_val() {
-            snapshot.selection =
-                super::password::to_value_selection(&snapshot.text, snapshot.selection)?;
-        }
-        Ok(snapshot)
-    }
-
     fn value_changed(&self) {
         self.selection.reset_pointer_sequence();
         let current = self.value.get_ref().clone();
@@ -394,13 +299,10 @@ impl EditController {
         let epoch = self.availability_epoch.get().wrapping_add(1);
         self.availability_epoch.set(epoch);
         let owner_enabled = self.availability.owner.get_val();
-        let has_selection = self.selection.has_selection() && !self.password.get_val();
+        let has_selection = self.selection.has_selection();
         let (can_undo, can_redo) = {
             let history = self.history.borrow();
-            (
-                history.can_undo() && !self.password.get_val(),
-                history.can_redo() && !self.password.get_val(),
-            )
+            (history.can_undo(), history.can_redo())
         };
         if !self.set_availability(epoch, &self.availability.undo, owner_enabled && can_undo) {
             return;

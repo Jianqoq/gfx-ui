@@ -99,66 +99,17 @@ mod tests {
         AutomationBounds, AutomationNode, AutomationNodeId, AutomationSnapshot, AutomationValue,
         SemanticRole,
     };
-    use crate::window::{
-        app_event::AppEvent, automation::AutomationSelector, platform_event_loop::NativeEventLoop,
-        platform_window::PlatformWindowId,
-    };
+    use crate::window::automation::{AutomationSelector, test_automation};
 
     use super::*;
 
     fn node(id: u64, automation_id: &str, value: &str) -> AutomationNode {
         AutomationNode {
-            visible: true,
-            url: None,
-            id: AutomationNodeId(id),
-            parent: None,
-            children: Vec::new(),
-            active_descendant: None,
-            controls: Vec::new(),
-            labelled_by: Vec::new(),
-            described_by: Vec::new(),
-            error_message: None,
-            read_only: None,
-            required: None,
-            multiline: None,
-            current_page: None,
-            has_popup: None,
-            multiselectable: None,
-            heading_level: None,
-            clips_children: false,
-            modal: false,
             automation_id: Some(automation_id.into()),
-            role: SemanticRole::Label,
-            orientation: None,
-            name: None,
             value: Some(AutomationValue::Text(value.into())),
-            numeric_range: None,
-            value_settable: false,
             bounds: AutomationBounds::new(0.0, 0.0, 100.0, 20.0),
-            focused: false,
-            disabled: false,
-            focusable: false,
-            invokable: false,
-            clickable: false,
-            checked: None,
-            pressed: None,
-            indeterminate: None,
-            invalid: None,
-            selected: None,
-            expanded: None,
-            expandable: false,
-            item_count: None,
-            index_scrollable: false,
+            ..AutomationNode::for_test(AutomationNodeId(id), SemanticRole::Label)
         }
-    }
-
-    fn test_automation() -> (NativeEventLoop<AppEvent>, UiAutomation) {
-        let event_loop = NativeEventLoop::new().unwrap();
-        let target = PlatformWindowId::next().unwrap();
-        let changes = crate::window::automation::AutomationChangeHub::default();
-        let automation =
-            UiAutomation::new(target, event_loop.create_proxy(), changes.signal(target));
-        (event_loop, automation)
     }
 
     #[test]

@@ -202,53 +202,17 @@ pub(super) fn automation_selector_exists(
 
 #[cfg(test)]
 mod tests {
-    use crate::semantics::{AutomationBounds, SemanticRole};
+    use crate::semantics::SemanticRole;
 
     use super::*;
 
     fn button_node(id: u64) -> AutomationNode {
         AutomationNode {
-            visible: true,
-            url: None,
-            id: AutomationNodeId(id),
-            parent: None,
-            children: Vec::new(),
-            active_descendant: None,
-            controls: Vec::new(),
-            labelled_by: Vec::new(),
-            described_by: Vec::new(),
-            error_message: None,
-            read_only: None,
-            required: None,
-            multiline: None,
-            current_page: None,
-            has_popup: None,
-            multiselectable: None,
-            heading_level: None,
-            clips_children: false,
-            modal: false,
             automation_id: Some(String::from("save")),
-            role: SemanticRole::Button,
-            orientation: None,
-            name: None,
-            value: None,
-            numeric_range: None,
-            value_settable: false,
-            bounds: AutomationBounds::new(0.0, 0.0, 10.0, 10.0),
-            focused: false,
-            disabled: false,
             focusable: true,
             invokable: true,
             clickable: true,
-            checked: None,
-            pressed: None,
-            indeterminate: None,
-            invalid: None,
-            selected: None,
-            expanded: None,
-            expandable: false,
-            item_count: None,
-            index_scrollable: false,
+            ..AutomationNode::for_test(AutomationNodeId(id), SemanticRole::Button)
         }
     }
 

@@ -43,9 +43,9 @@ fn window_config(logical_size: Option<(u32, u32)>) -> WindowConfig {
 pub(in crate::devtools) fn create_window(
     session: DevtoolsSession,
     logical_size: Option<(u32, u32)>,
-) -> anyhow::Result<DevtoolsWindow> {
+) -> DevtoolsWindow {
     let window = Window::<DevtoolsPanel>::new(window_config(logical_size));
-    Ok(DevtoolsWindow::new(window, session))
+    DevtoolsWindow::new(window, session)
 }
 
 #[cfg(test)]
@@ -64,11 +64,6 @@ mod tests {
             panel.init(ctx, DevtoolsSession::new()).unwrap();
             assert_ne!(panel.elements.vertical.id(), panel.properties.vertical.id());
         });
-    }
-
-    #[test]
-    fn runner_owns_devtools_startup_visibility() {
-        assert!(!window_config(None).flags.open_on_start());
     }
 
     #[test]
@@ -102,11 +97,6 @@ mod tests {
     }
 
     #[test]
-    fn renderer_builds_its_inspector_without_the_component_library() {
-        assert!(create_window(DevtoolsSession::new(), None).is_ok());
-    }
-
-    #[test]
     fn custom_extent_is_logical_and_preserves_window_behavior() {
         for size in [(800, 600), (1600, 1000)] {
             let config = window_config(Some(size));
@@ -119,12 +109,13 @@ mod tests {
             assert!(config.flags.resizable());
             assert!(!config.flags.open_on_start());
         }
-        assert_eq!(window_config(None).logical_size, None);
     }
 
     #[test]
     fn host_matches_the_approved_default_extent() {
         let config = window_config(None);
+        assert_eq!(config.logical_size, None);
+        assert!(!config.flags.open_on_start());
         assert_eq!((config.width, config.height), (1000, 700));
         assert!(config.flags.always_on_top());
         assert!(config.flags.hide_title_bar());

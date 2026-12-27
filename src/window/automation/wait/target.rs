@@ -256,7 +256,7 @@ impl From<AutomationSelector> for AutomationWaitTarget {
 
 #[cfg(test)]
 mod tests {
-    use crate::semantics::{AutomationBounds, AutomationNodeId, SemanticRole};
+    use crate::semantics::{AutomationNodeId, SemanticRole};
 
     use super::*;
 
@@ -279,47 +279,13 @@ mod tests {
 
     fn node(value: AutomationValue) -> AutomationNode {
         AutomationNode {
-            visible: true,
-            url: None,
-            id: AutomationNodeId(1),
-            parent: None,
-            children: Vec::new(),
-            active_descendant: None,
-            controls: Vec::new(),
-            labelled_by: Vec::new(),
-            described_by: Vec::new(),
-            error_message: None,
-            read_only: None,
-            required: None,
-            multiline: None,
-            current_page: None,
-            has_popup: None,
-            multiselectable: None,
-            heading_level: None,
-            clips_children: false,
-            modal: false,
             automation_id: Some(String::from("value")),
-            role: SemanticRole::TextField,
-            orientation: None,
-            name: None,
             value: Some(value),
-            numeric_range: None,
             value_settable: true,
-            bounds: AutomationBounds::new(0.0, 0.0, 10.0, 10.0),
-            focused: false,
-            disabled: false,
             focusable: true,
             invokable: true,
             clickable: true,
-            checked: None,
-            pressed: None,
-            indeterminate: None,
-            invalid: None,
-            selected: None,
-            expanded: None,
-            expandable: false,
-            item_count: None,
-            index_scrollable: false,
+            ..AutomationNode::for_test(AutomationNodeId(1), SemanticRole::TextField)
         }
     }
 

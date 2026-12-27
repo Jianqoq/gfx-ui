@@ -135,18 +135,15 @@ where
     } = events;
     super::standard::bind_item_presentations(&items, &select.highlighted, &select.selected);
     let mut setups: Vec<DropdownItemArgs<'_, Row>> = Vec::with_capacity(items.len());
-    let mut values = Vec::with_capacity(items.len());
     let mut labels = Vec::with_capacity(items.len());
     let mut search_texts = Vec::with_capacity(items.len());
     for item in items {
         setups.push(item.setup);
-        values.push(item.value);
-        labels.push(item.label);
+        labels.push(item.label.to_owned());
         // Normalize once when descriptors are consumed; typeahead should not lowercase every row
         // on every key press.
-        search_texts.push(item.typeahead_text.to_lowercase());
+        search_texts.push(item.label.to_lowercase());
     }
-    let values = Rc::new(values);
     let labels = Rc::new(labels);
     let search_texts = Rc::new(search_texts);
 
@@ -205,7 +202,7 @@ where
         open: select.dropdown.show.clone(),
         highlighted: select.highlighted.clone(),
         selected: select.selected.clone(),
-        values,
+        values: labels,
         row_ids,
         availability,
         on_select,

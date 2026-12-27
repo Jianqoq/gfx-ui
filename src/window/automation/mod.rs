@@ -31,3 +31,16 @@ pub use wait::{
     AutomationWaitCondition, AutomationWaitMatch, AutomationWaitTarget, WaitForAbsence, WaitForAll,
     WaitForAny, WaitForElement,
 };
+
+#[cfg(test)]
+fn test_automation() -> (
+    super::platform_event_loop::NativeEventLoop<super::app_event::AppEvent>,
+    UiAutomation,
+) {
+    use super::{platform_event_loop::NativeEventLoop, platform_window::PlatformWindowId};
+    let event_loop = NativeEventLoop::new().unwrap();
+    let target = PlatformWindowId::next().unwrap();
+    let changes = AutomationChangeHub::default();
+    let automation = UiAutomation::new(target, event_loop.create_proxy(), changes.signal(target));
+    (event_loop, automation)
+}

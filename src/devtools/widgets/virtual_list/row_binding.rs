@@ -1,6 +1,3 @@
-#[cfg(test)]
-use gfx_ui::var::DerivedCell;
-use gfx_ui::var::StateCell;
 use std::{cell::Cell, rc::Rc};
 
 /// Stable state owned by one pooled row slot.
@@ -8,42 +5,34 @@ use std::{cell::Cell, rc::Rc};
 /// The row widget stays alive while `index` changes as the viewport scrolls. Event handlers must
 /// read this value at dispatch time instead of capturing the index used during one bind.
 #[derive(Clone)]
-pub struct VirtualListRowBinding {
-    index: StateCell<Option<usize>>,
-    live: Rc<Cell<bool>>,
+pub struct VirtualListRowBinding(Rc<RowIdentity>);
+
+struct RowIdentity {
+    index: Cell<Option<usize>>,
+    live: Cell<bool>,
 }
 
 impl VirtualListRowBinding {
-    pub(crate) fn new() -> Self {
-        Self {
-            index: StateCell::new(None),
-            live: Rc::new(Cell::new(true)),
-        }
+    pub(super) fn new() -> Self {
+        Self(Rc::new(RowIdentity {
+            index: Cell::new(None),
+            live: Cell::new(true),
+        }))
     }
 
     pub fn index(&self) -> Option<usize> {
-        self.index.get_val()
+        self.0.index.get()
     }
 
-    /// Derive presentation state from the changing logical index without exposing mutable row
-    /// identity to application code.
-    #[cfg(test)]
-    pub fn map<T: Copy + 'static>(
-        &self,
-        compute: impl Fn(Option<usize>) -> T + 'static,
-    ) -> DerivedCell<T> {
-        self.index.map(compute)
-    }
-
-    pub(crate) fn set_index(&self, index: Option<usize>) {
-        if self.live.get() {
-            self.index.set_if_changed(index);
+    pub(super) fn set_index(&self, index: Option<usize>) {
+        if self.0.live.get() {
+            self.0.index.set(index);
         }
     }
 
     pub(super) fn retire(&self) {
-        self.live.set(false);
-        self.index.set_if_changed(None);
+        self.0.live.set(false);
+        self.0.index.set(None);
     }
 }
 
@@ -55,8 +44,6 @@ pub(super) fn bind_row_identity<T, E>(
     let previous = binding.index();
     // The binder observes the incoming identity. On Err only identity is restored, so layout can
     // retry this item; arbitrary widget or application mutations are the binder's responsibility.
-    // StateCell observers follow normal synchronous/batch notification semantics, not a separate
-    // transaction that could roll back observer side effects.
     binding.set_index(Some(index));
     match bind() {
         Ok(value) => Ok(value),

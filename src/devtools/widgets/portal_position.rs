@@ -1,23 +1,4 @@
 use gfx_ui::rendering::backend::kurbo::Affine;
-#[cfg(test)]
-use gfx_ui::rendering::backend::kurbo::Point;
-
-/// Recover a portal's untransformed window-space layout origin from a scene snapshot.
-#[cfg(test)]
-pub(crate) fn layout_origin_for_snapshot(
-    current_global: (f32, f32),
-    current_transform: Affine,
-) -> anyhow::Result<(f64, f64)> {
-    let transformed_origin = current_transform * Point::ORIGIN;
-    let x = f64::from(current_global.0) - transformed_origin.x;
-    let y = f64::from(current_global.1) - transformed_origin.y;
-    anyhow::ensure!(
-        x.is_finite() && y.is_finite(),
-        "portal layout origin must be finite"
-    );
-    Ok((x, y))
-}
-
 /// Translate a statically owned portal from its layout origin to a window-space destination.
 pub(crate) fn transform_from_layout_origin(
     layout_origin: (f64, f64),
@@ -52,20 +33,6 @@ mod tests {
         let transform =
             transform_from_layout_origin((-maximum, maximum), (f32::MAX, -f32::MAX)).unwrap();
         assert_eq!(transform.as_coeffs(), [1.0, 0.0, 0.0, 1.0, span, -span]);
-        assert_eq!(
-            layout_origin_for_snapshot((f32::MAX, -f32::MAX), transform).unwrap(),
-            (-maximum, maximum)
-        );
-    }
-
-    #[test]
-    fn snapshot_recovery_preserves_bases_outside_the_window_coordinate_range() {
-        let maximum = f64::from(f32::MAX);
-        assert_eq!(
-            layout_origin_for_snapshot((f32::MAX, 0.0), Affine::translate((-maximum, 0.0)))
-                .unwrap(),
-            (maximum * 2.0, 0.0)
-        );
     }
 
     #[test]
@@ -80,12 +47,8 @@ mod tests {
                     .is_err()
                 );
                 assert!(transform_from_layout_origin((0.0, 0.0), point).is_err());
-                assert!(layout_origin_for_snapshot(point, Affine::IDENTITY).is_err());
             }
         }
-        assert!(
-            layout_origin_for_snapshot((0.0, 0.0), Affine::translate((f64::NAN, 0.0))).is_err()
-        );
     }
 
     #[test]
@@ -93,9 +56,7 @@ mod tests {
         let origin = (12.25, -8.5);
         let destination = (42.75, 90.25);
         let transform = transform_from_layout_origin(origin, destination).unwrap();
-        assert_eq!(
-            layout_origin_for_snapshot(destination, transform).unwrap(),
-            origin
-        );
+        let moved = transform * gfx_ui::rendering::backend::kurbo::Point::from(origin);
+        assert_eq!((moved.x, moved.y), (42.75, 90.25));
     }
 }

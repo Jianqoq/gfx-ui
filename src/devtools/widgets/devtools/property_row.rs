@@ -386,7 +386,6 @@ pub(super) fn compact_select_style(width: f32, max_height: f32) -> SelectStyle {
             indicator_size: 12.0,
             gap: 4.0,
             font_size: 12.0,
-            ..SelectRowStyle::default()
         },
         ..SelectStyle::default()
     }

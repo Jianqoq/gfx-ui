@@ -20,7 +20,6 @@ use crate::core::id::ElementId;
 use crate::elements::base::ElementBase;
 use crate::elements::retained_layer_revision::RetainedLayerRevision;
 use crate::elements::scene_cache::CachedScene;
-use crate::hit_test::result::HitTestEntry;
 use crate::layout::layout::StyleExt;
 use crate::layout::layout_style::Style;
 use crate::rendering::backend::{
@@ -1064,26 +1063,7 @@ impl Widget for Rect {
         pos: (f32, f32),
         clip_region: Option<&crate::interaction::spatial_index::ClipRegion>,
     ) -> crate::errors::Result<bool> {
-        if !self.can_target_pointer(result) {
-            return Ok(false);
-        }
-        if self.contains_point(pos)? {
-            if let Some(clip_region) = clip_region
-                && !clip_region.region.contains_point(pos.0, pos.1)
-            {
-                return Ok(false);
-            }
-            result.add_for_input(
-                HitTestEntry {
-                    target: self.id(),
-                    position: pos,
-                    cursor: self.props.base.get_cursor(),
-                },
-                self.get_base().is_enabled(),
-            );
-            return Ok(true);
-        }
-        Ok(false)
+        super::geometry::hit_test_leaf(self, result, pos, clip_region)
     }
 }
 

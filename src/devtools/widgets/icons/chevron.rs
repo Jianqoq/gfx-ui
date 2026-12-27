@@ -7,8 +7,6 @@ use gfx_ui::{
 pub enum ChevronDirection {
     Up,
     Down,
-    #[expect(dead_code, reason = "Keep the complete four-direction glyph mapping.")]
-    Left,
     Right,
 }
 
@@ -16,7 +14,6 @@ fn draw_chevron(brush: gfx_ui::elements::IconBrush, direction: ChevronDirection)
     let (a, b, c) = match direction {
         ChevronDirection::Up => ((4.0, 10.0), (8.0, 6.0), (12.0, 10.0)),
         ChevronDirection::Down => ((4.0, 6.0), (8.0, 10.0), (12.0, 6.0)),
-        ChevronDirection::Left => ((10.0, 4.0), (6.0, 8.0), (10.0, 12.0)),
         ChevronDirection::Right => ((6.0, 4.0), (10.0, 8.0), (6.0, 12.0)),
     };
     IconDrawList::new(vec![icon_line(a, b, brush.clone()), icon_line(b, c, brush)])

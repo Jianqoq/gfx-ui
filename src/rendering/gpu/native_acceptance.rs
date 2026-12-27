@@ -224,16 +224,7 @@ pub(crate) fn run() {
         );
         assert_eq!(captures.len(), 3);
         assert_eq!(captures[2].region(), ScreenshotRegion::new(2, 1, 4, 3));
-        #[cfg(any(feature = "dx12", feature = "metal"))]
-        {
-            let host = &mut gpu.backend;
-            host.check_validation().unwrap();
-        }
-        #[cfg(feature = "vulkan")]
-        {
-            let host = &mut gpu.backend;
-            host.check_validation().unwrap();
-        }
+        gpu.backend.check_validation().unwrap();
         // Compare backend runs as separate binaries: mutually exclusive Cargo
         // features must never be unified merely to build a parity harness.
         if let Some(directory) = std::env::var_os("GFX_UI_BACKEND_CAPTURE_DIR") {
@@ -302,9 +293,9 @@ pub(crate) fn run() {
                     target.target(),
                 )
                 .unwrap();
-            let FrameAttempt::Complete(frame) = gpu.acquire().unwrap() else {
-                panic!("failure-barrier frame deferred")
-            };
+            // The two presents above may still own both frame slots. Honor normal
+            // deferral before injecting the failure, then require the exact error.
+            let frame = acquire_ready(&mut gpu, &event_loop);
             let submission = renderer
                 .render(
                     Scene::Immediate(&closing),
@@ -321,10 +312,10 @@ pub(crate) fn run() {
                 .complete::<()>(Err(anyhow::anyhow!("injected rebuild failure")));
             assert!(gpu.begin_configuration().is_err());
             assert!(gpu.finish_configuration().is_err());
-            assert!(gpu.acquire().is_err());
+            let expected = "native surface configuration failed: injected rebuild failure";
+            assert_eq!(gpu.acquire().err().unwrap().to_string(), expected);
             assert!(gpu.capture_target((9, 7)).is_err());
             assert!(gpu.create_renderer((9, 7)).is_err());
-            let expected = "native surface configuration failed: injected rebuild failure";
             assert_eq!(
                 gpu.prepare_present(&frame, &submission, None)
                     .err()
@@ -431,8 +422,7 @@ fn verify_history_exhaustion(window: &std::sync::Arc<PlatformWindow>) {
     window.request_inner_size((320, 240)).unwrap();
 }
 
-// Visible AppKit windows can defer acquisition until the first native event pump.
-// Honor that production contract instead of assuming drawable availability.
+// A busy Vulkan slot or a pending AppKit event can temporarily defer acquisition.
 pub(crate) fn acquire_ready<T: Send + 'static>(
     gpu: &mut Gpu,
     event_loop: &NativeEventLoop<T>,

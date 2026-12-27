@@ -135,7 +135,7 @@ impl DevtoolsHost {
         }
         let window = match registration {
             Some(registration) => (registration.create)(session.clone(), logical_size)?,
-            None => super::widgets::devtools::create_window(session.clone(), logical_size)?,
+            None => super::widgets::devtools::create_window(session.clone(), logical_size),
         };
         Ok(Self::from_window(session, window))
     }
@@ -143,55 +143,6 @@ impl DevtoolsHost {
     fn from_window(session: DevtoolsSession, window: DevtoolsWindow) -> Self {
         session.deactivate();
         Self { session, window }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn for_runner_test(session: DevtoolsSession) -> Self {
-        struct TestWindow {
-            open: bool,
-        }
-
-        impl DevtoolsWindowAdapter for TestWindow {
-            fn open(&mut self, _: &EventLoopHandle, _: &AsyncExecutor) -> anyhow::Result<()> {
-                self.open = true;
-                Ok(())
-            }
-
-            fn visit_window_event(&mut self, _: &mut WindowEventVisitor) -> Result<()> {
-                Ok(())
-            }
-
-            fn sync_accessibility(&mut self, _: &mut AccessibilitySyncVisitor) -> Result<()> {
-                Ok(())
-            }
-
-            fn dispatch_ui_action(&mut self, _: &mut UiActionVisitor) -> Result<()> {
-                Ok(())
-            }
-
-            fn schedule_idle(&mut self, _: &mut IdleVisitor) -> Result<()> {
-                Ok(())
-            }
-
-            fn is_window_id(&self, _: PlatformWindowId) -> bool {
-                false
-            }
-
-            fn is_open(&self) -> bool {
-                self.open
-            }
-
-            fn close(&mut self) {
-                self.open = false;
-            }
-        }
-
-        Self::from_window(
-            session,
-            DevtoolsWindow {
-                inner: Box::new(TestWindow { open: false }),
-            },
-        )
     }
 
     pub(crate) fn session(&self) -> DevtoolsSession {
@@ -240,53 +191,6 @@ impl DevtoolsHost {
 
     pub(crate) fn take_close_requested(&self) -> bool {
         self.session.take_close_requested()
-    }
-}
-
-#[cfg(test)]
-mod test_registration {
-    use crate::{
-        app::{WindowConfig, WindowFlags},
-        build::{BuildContext, WidgetInit},
-        elements::Rect,
-        macros::component,
-        text::Family,
-    };
-
-    use super::*;
-
-    #[component(hierarchy: root)]
-    struct TestDevtoolsPanel {
-        #[child]
-        root: Rect,
-    }
-
-    impl WidgetInit for TestDevtoolsPanel {
-        type Args<'a> = DevtoolsSession;
-
-        fn init(
-            self: &mut Box<Self>,
-            _: &mut BuildContext,
-            _: Self::Args<'_>,
-        ) -> anyhow::Result<()> {
-            Ok(())
-        }
-    }
-
-    fn create_test_window(
-        session: DevtoolsSession,
-        _: Option<(u32, u32)>,
-    ) -> anyhow::Result<DevtoolsWindow> {
-        let window: Window<TestDevtoolsPanel> = Window::new(WindowConfig {
-            flags: WindowFlags::default() | WindowFlags::OPEN_ON_START,
-            default_font: Some(Family::SansSerif),
-            ..WindowConfig::default()
-        });
-        Ok(DevtoolsWindow::new(window, session))
-    }
-
-    inventory::submit! {
-        DevtoolsWindowRegistration::new(create_test_window)
     }
 }
 
@@ -349,6 +253,20 @@ mod lifecycle_tests {
         }
     }
 
+    impl DevtoolsHost {
+        pub(crate) fn for_runner_test(session: DevtoolsSession) -> Self {
+            Self::recording(session).0
+        }
+
+        fn recording(session: DevtoolsSession) -> (Self, Rc<WindowState>) {
+            let state = Rc::new(WindowState::default());
+            let window = DevtoolsWindow {
+                inner: Box::new(RecordingWindow(state.clone())),
+            };
+            (Self::from_window(session, window), state)
+        }
+    }
+
     fn executor() -> (
         tokio::runtime::Runtime,
         NativeEventLoop<AppEvent>,
@@ -366,37 +284,21 @@ mod lifecycle_tests {
     fn application_commands_can_close_and_reopen_the_same_devtools_host() {
         let (_runtime, event_loop, executor) = executor();
         let session = DevtoolsSession::new();
-        let state = Rc::new(WindowState::default());
-        let window = DevtoolsWindow {
-            inner: Box::new(RecordingWindow(state.clone())),
-        };
-        let mut host = DevtoolsHost::from_window(session.clone(), window);
+        let (mut host, state) = DevtoolsHost::recording(session.clone());
 
         assert!(!session.is_inspecting());
         host.open(event_loop.handle(), &executor).unwrap();
         assert!(session.is_inspecting());
+        assert!(state.open.get());
+        host.open(event_loop.handle(), &executor).unwrap();
+        assert_eq!(state.open_count.get(), 1);
         host.close();
+        assert!(!state.open.get());
         assert!(!session.is_inspecting());
         host.open(event_loop.handle(), &executor).unwrap();
 
         assert!(session.is_inspecting());
         assert_eq!(state.open_count.get(), 2);
         assert_eq!(state.close_count.get(), 1);
-    }
-
-    #[test]
-    fn close_tracks_the_actual_detached_window_state() {
-        let (_runtime, event_loop, executor) = executor();
-        let session = DevtoolsSession::new();
-        let state = Rc::new(WindowState::default());
-        let window = DevtoolsWindow {
-            inner: Box::new(RecordingWindow(state.clone())),
-        };
-        let mut host = DevtoolsHost::from_window(session, window);
-
-        host.open(event_loop.handle(), &executor).unwrap();
-        assert!(state.open.get());
-        host.close();
-        assert!(!state.open.get());
     }
 }

@@ -2210,8 +2210,10 @@ dirty layout, change semantic capabilities or rebuild nodes.
 Custom hit implementations use `Widget::can_hit_test` before traversing children,
 `BoxHitTestResult::with_pointer_events` for their authored physical subtree, and
 `Widget::can_target_pointer` for leaf candidates. A real child hit adds ancestor
-entries independently of whether those ancestors are leaf targets. Keep clips,
-transforms and painter order in their normal paths. Do not emulate pointer-only
+entries independently of whether those ancestors are leaf targets. Standard leaf primitives share
+`elements::geometry::hit_test_leaf` for pointer eligibility, clipping and input availability.
+Each shape keeps its own containment predicate, including edge and transform semantics.
+Keep clips, transforms and painter order in their normal paths. Do not emulate pointer-only
 inertness with `set_enabled`, which also removes focus and semantic activation.
 
 
