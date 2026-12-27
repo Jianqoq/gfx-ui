@@ -1954,7 +1954,7 @@ SOFTWARE.
 
 MIT
 
-tileink 0.1.2 @ 31a345ec42481f37fbb063ed4ce79e38515a0852
+tileink 0.1.2 @ 3961018c780eea9715eb18e1474a0895a5560b5c
 
 MIT License
 

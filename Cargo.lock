@@ -2223,7 +2223,7 @@ dependencies = [
 [[package]]
 name = "tileink"
 version = "0.1.2"
-source = "git+https://github.com/Jianqoq/tileink.git?rev=31a345ec42481f37fbb063ed4ce79e38515a0852#31a345ec42481f37fbb063ed4ce79e38515a0852"
+source = "git+https://github.com/Jianqoq/tileink.git?rev=3961018c780eea9715eb18e1474a0895a5560b5c#3961018c780eea9715eb18e1474a0895a5560b5c"
 dependencies = [
  "ash",
  "block2 0.6.2",
