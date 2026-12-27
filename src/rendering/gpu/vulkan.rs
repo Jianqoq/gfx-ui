@@ -7,8 +7,6 @@ mod pixel_mapping;
 mod presentation;
 #[cfg(test)]
 mod queue_tests;
-#[cfg(test)]
-mod resize_tests;
 mod retirement;
 mod surface_formats;
 mod surface_plan;
@@ -16,6 +14,8 @@ mod swapchain;
 mod target;
 #[cfg(test)]
 mod validation;
+#[cfg(test)]
+mod window_tests;
 
 use crate::{
     frame::{FrameAttempt, FrameDeferReason},

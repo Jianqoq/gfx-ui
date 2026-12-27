@@ -43,6 +43,8 @@ pub(super) struct Device {
 
 impl Device {
     pub fn new(window: Arc<PlatformWindow>) -> Result<(Arc<Self>, tileink::NativeContext)> {
+        #[cfg(test)]
+        crate::testing::prepare_vulkan_test_process();
         unsafe {
             let entry = Entry::load()?;
             let extensions = [

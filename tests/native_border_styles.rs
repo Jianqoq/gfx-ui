@@ -81,6 +81,8 @@ struct BorderTest {
     window: Window<Scene>,
 }
 fn main() -> anyhow::Result<()> {
+    #[cfg(feature = "vulkan")]
+    gfx_ui::testing::prepare_vulkan_test_process();
     let window = Window::new(WindowConfig {
         title: "Native dashed borders".into(),
         width: 900,

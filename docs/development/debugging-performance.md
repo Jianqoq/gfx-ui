@@ -226,27 +226,29 @@ for non-elevated tests. Keep the manifest and its DLL together outside Cargo tar
 A shell-only `VK_LAYER_PATH` override expires with that shell and replaces normal layer discovery.
 The tests must continue to fail if validation is unavailable.
 
-To check the installation, open a fresh non-elevated shell without a layer path override and
-run `cargo test --release --features vulkan --lib rendering::gpu -- --test-threads=1`.
-Run desktop suites one backend at a time to isolate window and GPU contention from loader
-errors.
-
-If several Windows Vulkan tests stall during concurrent startup or teardown, run the full
-suite serially with the same validation layer. This is a diagnostic workaround. Simultaneous
-native windows can exercise shared driver and overlay code across independent test threads.
-A passing run after excluding one overlay does not establish the cause of an intermittent hang.
+Run one desktop backend at a time with normal test concurrency. The Windows Vulkan tests
+require no overlay flags or layer path overrides.
 
 ```powershell
-cargo test --locked --release --workspace --features vulkan,native-window-tests -- --test-threads=1
+cargo test --locked --release --workspace --features vulkan,native-window-tests
 ```
 
-On a Windows system with RivaTuner Statistics Server and GamePP, parallel tests stalled with
-either overlay still loaded. To isolate both for one run, use the opt-out variables from their
-Vulkan layer manifests. This keeps Khronos validation active and leaves system settings alone.
+`testing::prepare_vulkan_test_process` sets `DISABLE_RTSS_LAYER=1` and `DISABLE_GAMEPP_LAYER=1`
+once in each Windows Vulkan test process. Unit tests do this before `ash::Entry::load` in
+`Device::new`. Standalone window tests call it from `main` because they link the ordinary
+library. Keep these opt-outs for the whole test process. A later instance can initialize
+while another thread is creating a swapchain or tearing down a device. The renderer never
+changes an application's environment, even when compiled with `native-window-tests`.
 
-```powershell
-cargo test --locked --release --workspace --features vulkan,native-window-tests --config "env.DISABLE_RTSS_LAYER='1'" --config "env.DISABLE_GAMEPP_LAYER='1'"
-```
+Windows wait chains confirmed a lock inversion with RivaTuner Statistics Server (RTSS).
+Swapchain creation held an overlay mutex while waiting for the Vulkan loader's critical
+section. Concurrent device or instance lifecycle work held that critical section and waited
+for the mutex inside RTSS. The manifest opt-out removes this deadlock path from tests.
+A separate stall with only GamePP enabled involved NVIDIA driver and Windows DLL loader
+waits. Excluding GamePP isolates that environment without attributing the stall to GamePP.
+
+If a new hang occurs, compare the loaded modules and thread wait chains before rerunning
+with `-- --test-threads=1` for diagnosis. Keep the default regression run parallel.
 
 For the native frame regression, honor temporary frame deferrals while previous presents retire.
 After injecting a configuration error, acquisition must report the latched failure immediately.

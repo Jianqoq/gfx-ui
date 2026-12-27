@@ -12,7 +12,7 @@ fn test_gpu() -> (NativeEventLoop<AppEvent>, Arc<PlatformWindow>, Gpu) {
     let window = PlatformWindow::create(
         event_loop.handle(),
         PlatformWindowOptions {
-            title: "Vulkan pixel-preserving resize",
+            title: "Vulkan window tests",
             inner_size: Some((320, 240)),
             minimum_inner_size: (0, 0),
             position: Some((100, 100)),
@@ -35,6 +35,27 @@ fn test_gpu() -> (NativeEventLoop<AppEvent>, Arc<PlatformWindow>, Gpu) {
         FrameAttempt::Complete(())
     ));
     (event_loop, window, gpu)
+}
+
+#[test]
+fn swapchain_starts_without_external_overlay_layers() {
+    use windows::{Win32::System::LibraryLoader::GetModuleHandleW, core::w};
+
+    // Check a live swapchain. Setting an opt-out after creating the instance leaves the
+    // overlay in its dispatch chain, even though the environment looks correct.
+    let (_events, _window, mut gpu) = test_gpu();
+    for (variable, module) in [
+        ("DISABLE_RTSS_LAYER", w!("RTSSVkLayer64.dll")),
+        ("DISABLE_GAMEPP_LAYER", w!("GPP_VKLayer64.dll")),
+    ] {
+        assert!(
+            unsafe { GetModuleHandleW(module) }.is_err(),
+            "{variable} did not prevent overlay loading"
+        );
+        // Also exercise the opt-outs on machines without these overlays installed.
+        assert_eq!(std::env::var(variable).as_deref(), Ok("1"), "{variable}");
+    }
+    gpu.backend.check_validation().unwrap();
 }
 
 #[test]

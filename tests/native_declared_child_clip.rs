@@ -113,6 +113,8 @@ fn assert_pixel(image: &Screenshot, x: u32, y: u32, expected: [u8; 3]) {
     );
 }
 fn main() -> anyhow::Result<()> {
+    #[cfg(feature = "vulkan")]
+    gfx_ui::testing::prepare_vulkan_test_process();
     let window = Window::new(WindowConfig {
         title: "Declared clipping: left; overflow visible: right".into(),
         width: 440,

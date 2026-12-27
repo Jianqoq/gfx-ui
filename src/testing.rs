@@ -151,6 +151,27 @@ where
     test(&sender, &receiver)
 }
 
+/// Exclude RTSS and GamePP overlays for the lifetime of this Windows Vulkan test process.
+/// Standalone window tests must call this before creating their first window.
+#[cfg(all(
+    windows,
+    feature = "vulkan",
+    any(test, feature = "native-window-tests")
+))]
+pub fn prepare_vulkan_test_process() {
+    static PREPARE: std::sync::Once = std::sync::Once::new();
+    PREPARE.call_once(|| {
+        // RTSS can invert the loader lock order between swapchain creation and device
+        // teardown. Exclude the two observed overlays for the entire test process so
+        // concurrent instances share the same policy and still use Khronos validation.
+        // SAFETY: std::env::set_var supports concurrent callers on Windows.
+        unsafe {
+            std::env::set_var("DISABLE_RTSS_LAYER", "1");
+            std::env::set_var("DISABLE_GAMEPP_LAYER", "1");
+        }
+    });
+}
+
 /// Exercise real AppKit/Metal window, resize, accessibility, capture and teardown contracts.
 ///
 /// Requires the process main thread. This opt-in acceptance hook keeps GPU inspection private
