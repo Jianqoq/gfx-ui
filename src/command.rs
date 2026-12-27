@@ -142,8 +142,9 @@ impl CommandCatalogEntry {
 /// Snapshot of the commands visible through one focus/modal route.
 ///
 /// The snapshot keeps disabled commands discoverable while resolving duplicate IDs exactly as
-/// invocation does: the nearest enabled definition wins, falling back to the nearest disabled
-/// definition only when no enabled definition exists in the active scope.
+/// invocation does within a priority layer: the nearest enabled definition wins, falling back to
+/// the nearest disabled definition when no enabled definition exists. Window-provided default
+/// actions enter the catalog only for IDs with no authored definition on the active route.
 #[derive(Clone, Default)]
 pub struct CommandCatalog {
     entries: Vec<CommandCatalogEntry>,

@@ -137,91 +137,91 @@ impl Widget for Icon {
     }
 
     fn render(&mut self, ctx: &mut crate::core::RenderCtx<'_>) -> Recording {
-        if self.get_base().is_common_dirty(Self::LAYOUT_DIRTY) {
-            return Recording::Break(RecordingStop::Retry(
-                crate::errors::FrameRetryReason::WidgetSceneNotUpdated {
-                    widget: "SceneView",
-                    id: self.id(),
-                },
-            ));
-        }
-        if !self.is_visible()
-            || !self
-                .get_base()
-                .has_presentation_area(self.id())
-                .recording()?
-        {
-            return Recording::Continue(());
-        }
-        let brushes_changed = self.props.base.is_common_dirty(Self::UNINITIALIZED)
-            || self.props.base.is_dirty(Self::DRAW_LIST_DIRTY);
-        let changed_draws = brushes_changed.then(|| self.draws.get());
-        if let Some(draws) = &changed_draws {
-            self.runtime_brushes = draws
-                .commands()
-                .iter()
-                .map(|command| runtime_brush(command.brush()))
-                .collect();
-        }
-        if icon_brushes_need_sync(brushes_changed, ctx.renderer_resources_are_fresh()) {
-            for brush in &self.runtime_brushes {
-                sync_image_brush(ctx.renderer, brush).recording()?;
+        let clips = self.get_base().positioning_clips.clone();
+        ctx.with_positioning_clips(clips.as_deref(), |ctx| {
+            if self.get_base().is_common_dirty(Self::LAYOUT_DIRTY) {
+                return Recording::Break(RecordingStop::Retry(
+                    crate::errors::FrameRetryReason::WidgetSceneNotUpdated {
+                        widget: "SceneView",
+                        id: self.id(),
+                    },
+                ));
             }
-        }
-        let plan = self
-            .props
-            .base
-            .paint_plan_in_scope(
-                self.id(),
-                ctx.target_canvas.scale_factor(),
-                ctx.pixel_snap_allowed(),
-            )
-            .recording()?;
-        self.cached_scene
-            .set_pixel_geometry(plan.grid, self.props.base.get_size());
-        let needs_rebuild = !self
-            .cached_scene
-            .is_ready_for(ctx.target_canvas.scale_factor())
-            || self
+            if !self.is_visible()
+                || !self.get_base().is_paint_visible()
+                || !self
+                    .get_base()
+                    .has_presentation_area(self.id())
+                    .recording()?
+            {
+                return Recording::Continue(());
+            }
+            let brushes_changed = self.props.base.is_common_dirty(Self::UNINITIALIZED)
+                || self.props.base.is_dirty(Self::DRAW_LIST_DIRTY);
+            let changed_draws = brushes_changed.then(|| self.draws.get());
+            if let Some(draws) = &changed_draws {
+                self.runtime_brushes = draws
+                    .commands()
+                    .iter()
+                    .map(|command| runtime_brush(command.brush()))
+                    .collect();
+            }
+            if icon_brushes_need_sync(brushes_changed, ctx.renderer_resources_are_fresh()) {
+                for brush in &self.runtime_brushes {
+                    sync_image_brush(ctx.renderer, brush).recording()?;
+                }
+            }
+            let plan = self
                 .props
                 .base
-                .is_common_dirty(Self::UNINITIALIZED | Self::SIZE_DIRTY)
-            || self.props.base.is_dirty(Self::DRAW_LIST_DIRTY);
-
-        if needs_rebuild {
-            let view_box = self
-                .props
-                .view_box
-                .as_ref()
-                .map(|view_box| view_box.get())
-                .ok_or(AppError::SvgViewBoxNotSet { id: self.id() })
+                .paint_plan_for_context(self.id(), ctx)
                 .recording()?;
-            let (w, h) = self.props.base.get_size();
-            let draws = changed_draws.unwrap_or_else(|| self.draws.get());
             self.cached_scene
-                .rebuild_with_size(w, h, ctx.target_canvas.scale_factor(), |scene| {
-                    draw_icon_draw_list_with_brushes(
-                        scene,
-                        view_box,
-                        (w, h),
-                        &draws,
-                        &self.runtime_brushes,
-                        plan.grid,
-                    )
-                })
+                .set_pixel_geometry(plan.grid, self.props.base.get_size());
+            let needs_rebuild = !self
+                .cached_scene
+                .is_ready_for(ctx.target_canvas.scale_factor())
+                || self
+                    .props
+                    .base
+                    .is_common_dirty(Self::UNINITIALIZED | Self::SIZE_DIRTY)
+                || self.props.base.is_dirty(Self::DRAW_LIST_DIRTY);
+
+            if needs_rebuild {
+                let view_box = self
+                    .props
+                    .view_box
+                    .as_ref()
+                    .map(|view_box| view_box.get())
+                    .ok_or(AppError::SvgViewBoxNotSet { id: self.id() })
+                    .recording()?;
+                let (w, h) = self.props.base.get_size();
+                let draws = changed_draws.unwrap_or_else(|| self.draws.get());
+                self.cached_scene
+                    .rebuild_with_size(w, h, ctx.target_canvas.scale_factor(), |scene| {
+                        draw_icon_draw_list_with_brushes(
+                            scene,
+                            view_box,
+                            (w, h),
+                            &draws,
+                            &self.runtime_brushes,
+                            plan.grid,
+                        )
+                    })
+                    .recording()?;
+                self.props
+                    .base
+                    .remove_common_dirty(Self::UNINITIALIZED | Self::SIZE_DIRTY);
+                self.props.base.remove_dirty(Self::DRAW_LIST_DIRTY);
+            }
+            // Root fix: the complete world transform includes ancestor zoom and interaction motion.
+            self.cached_scene
+                .prepared(ctx.target_canvas.scale_factor())
+                .recording()?
+                .append_to_transform(ctx, self.id(), plan.transform)
                 .recording()?;
-            self.props
-                .base
-                .remove_common_dirty(Self::UNINITIALIZED | Self::SIZE_DIRTY);
-            self.props.base.remove_dirty(Self::DRAW_LIST_DIRTY);
-        }
-        // Root fix: the complete world transform includes ancestor zoom and interaction motion.
-        self.cached_scene
-            .prepared(ctx.target_canvas.scale_factor())
-            .recording()?
-            .append_to_transform(ctx, self.id(), plan.transform)
-            .recording()?;
-        Recording::Continue(())
+            Recording::Continue(())
+        })
     }
 
     fn drop_widget(&mut self, build_context: &mut BuildContext) -> crate::errors::Result<()> {

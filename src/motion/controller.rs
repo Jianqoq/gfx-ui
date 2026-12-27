@@ -1,10 +1,13 @@
 //! Configuration is prepared completely before replacing any live native track.
-use super::{AnimationHandle, AnimationType, MotionProps, Property, Transition, Visual};
+use super::{
+    AnimationHandle, AnimationType, MotionProps, Property, Transition, Visual,
+    css_reversal::CssTween,
+};
 use crate::{
     build::{BuildContext, Widget},
     ids::ElementId,
     layout::LayoutTreeScope,
-    var::StateCell,
+    var::{State, StateCell, WatchHandle},
 };
 use gfx_motion::variants::{VariantContext, VariantInputs, resolve_variants_with};
 use peniko::kurbo::Affine;
@@ -23,6 +26,13 @@ mod transaction;
 pub(crate) use measurement::finish_measurements;
 
 pub(super) const PROPERTIES: [Property; Property::ALL.len()] = Property::ALL;
+const TRANSFORM_PROPERTIES: [Property; 5] = [
+    Property::X,
+    Property::Y,
+    Property::ScaleX,
+    Property::ScaleY,
+    Property::Rotate,
+];
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Values([f64; Property::ALL.len()]);
 impl Default for Values {
@@ -62,6 +72,7 @@ pub(super) struct Channel {
     pub(super) handle: AnimationHandle,
     target: f64,
     pub(super) transition: Transition,
+    css_tween: Option<CssTween>,
 }
 #[derive(Clone, Copy, PartialEq)]
 struct Declaration {
@@ -74,6 +85,12 @@ struct Direct {
     manual: bool,
     declaration: Declaration,
 }
+pub(super) struct PropsBinding {
+    pub(super) source: State<MotionProps>,
+    pub(super) revision: u64,
+    pub(super) _watch: WatchHandle,
+}
+
 pub(super) struct Node {
     scope: LayoutTreeScope,
     pub(super) owner: ElementId,
@@ -106,6 +123,7 @@ pub(super) struct Node {
     target_keys: BTreeSet<Property>,
     exit_keys: BTreeSet<Property>,
     pub(super) props: MotionProps,
+    pub(super) props_binding: Option<Box<PropsBinding>>,
     pub(super) active: BTreeSet<AnimationType>,
     inherited: VariantContext,
     pub(in crate::motion) layer_values: BTreeMap<AnimationType, Visual>,
@@ -148,6 +166,25 @@ pub(super) fn validate_visual(visual: &Visual) -> anyhow::Result<()> {
     Ok(())
 }
 impl Node {
+    fn has_authored_stacking_effect(&self) -> bool {
+        // A declared foreground filter establishes a stacking context even at zero radius.
+        TRANSFORM_PROPERTIES
+            .into_iter()
+            .chain([Property::Blur])
+            .any(|property| {
+                self.target_keys.contains(&property) || self.initial_keys.contains(&property)
+            })
+    }
+
+    pub(super) fn isolates_foreground(&self) -> bool {
+        self.has_authored_stacking_effect() || {
+            let values = self.values.get_val();
+            TRANSFORM_PROPERTIES
+                .into_iter()
+                .any(|property| values.get(property) != property.initial())
+        }
+    }
+
     pub(in crate::motion) fn is_live_in(&self, scope: &LayoutTreeScope) -> bool {
         self.alive && &self.scope == scope
     }
@@ -290,6 +327,7 @@ impl MotionController {
             target_keys: Default::default(),
             exit_keys: Default::default(),
             props: Default::default(),
+            props_binding: None,
             active: BTreeSet::new(),
             inherited: Default::default(),
             layer_values: Default::default(),

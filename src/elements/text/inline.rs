@@ -20,8 +20,9 @@ impl Text {
         self.inverse_content_transform()?;
         let mut extents = None;
         let rects = selection::range_rects_with_metrics(
-            &self.buffer.borrow(),
-            range,
+            &self.display_buffer().borrow(),
+            Some(&self.flow.borrow()),
+            self.display_range(range)?,
             Affine::IDENTITY,
             |run| {
                 let (ascent, descent) = match extents {

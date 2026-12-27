@@ -328,6 +328,7 @@ mod tests {
             idle: true,
             roots: vec![node.id],
             nodes: vec![node],
+            ..Default::default()
         };
         assert!(
             !wait_target_match(

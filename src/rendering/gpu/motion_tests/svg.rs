@@ -1,7 +1,7 @@
 //! Compiled SVG morphs, normalized stroke drawing, and native visual movement share one clock.
 use super::*;
 use crate::{
-    elements::{CanvasScene, CanvasView},
+    elements::{CanvasScene, CanvasView, Svg},
     motion::{MotionValue, SvgPathData},
     rendering::backend::{
         FillRule, PaintColor, RENDER_TOLERANCE,
@@ -25,6 +25,7 @@ struct Draw {
 }
 pub(super) fn verify(gpu: &mut Gpu, window: &PlatformWindow) {
     verify_leaf_origin(gpu, window);
+    verify_thin_svg_coverage(gpu, window);
     with_build_context(|build| {
         let mut view = SvgFixture::build(build).unwrap();
         view.root
@@ -166,6 +167,66 @@ pub(super) fn verify(gpu: &mut Gpu, window: &PlatformWindow) {
         assert!(!handle.is_alive());
         assert!(!length_handle.is_alive());
         assert!(!build.motion_manager.has_running_animations());
+    });
+}
+
+#[component(hierarchy:root {arc})]
+struct ThinSvg {
+    #[child]
+    root: Rect,
+    #[child]
+    arc: Svg,
+}
+
+fn verify_thin_svg_coverage(gpu: &mut Gpu, window: &PlatformWindow) {
+    with_build_context(|build| {
+        let mut view = ThinSvg::build(build).unwrap();
+        view.root
+            .width(px(160.0))
+            .height(px(80.0))
+            .color(Color::BLACK);
+        view.arc
+            .position(absolute())
+            .inset_left(px(48.0))
+            .inset_top(px(16.0))
+            .pixel_snap(true);
+        view.arc.data(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24"><path d="M21 12a9 9 0 1 1-6.219-8.56" fill="none" stroke="white" stroke-width="2" stroke-linecap="round"/></svg>"#).unwrap();
+
+        for dpi in [1.0_f32, 1.25, 2.0] {
+            let mut frames = Frames::new(gpu, dpi);
+            for width in [10.0_f32, 16.0, 32.0] {
+                let height = width.max(16.0);
+                view.arc.width(px(width)).height(px(height));
+                let center = (f64::from(width) / 2.0, f64::from(height) / 2.0);
+                for degrees in [0.0_f64, 45.0, 90.0] {
+                    view.arc.translate(
+                        Affine::translate(center)
+                            * Affine::rotate(degrees.to_radians())
+                            * Affine::translate((-center.0, -center.1)),
+                    );
+                    settled_semantic_snapshot(view.as_mut(), build, (160.0, 80.0)).unwrap();
+                    let image = frames.capture(gpu, window, build, None, |ctx| {
+                        ctx.render_widget_tree(view.as_mut())
+                    });
+                    let ink: u32 = image
+                        .rgba8()
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|pixel| u32::from(pixel[0]))
+                        .sum();
+                    let area = f64::from(ink) / (255.0 * f64::from(dpi).powi(2));
+                    // Arc length × stroke width plus the two semicircular caps, in CSS px².
+                    // A 0.25px flattening tolerance drops about 7% of this outline at 10px.
+                    let expected = (288.0_f64.to_radians() * 9.0 * 2.0 + std::f64::consts::PI)
+                        * (f64::from(width) / 24.0).powi(2);
+                    assert!(
+                        (area - expected).abs() <= expected * 0.02,
+                        "SVG at {width}px, DPI {dpi}, {degrees}° covers {area:.3}px², expected {expected:.3}px²"
+                    );
+                }
+            }
+        }
     });
 }
 

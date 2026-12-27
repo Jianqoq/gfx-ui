@@ -1,6 +1,6 @@
 use std::{cell::Cell, marker::PhantomData};
 
-use super::{ScrollAxis, state::ScrollBarState};
+use super::{ScrollAxis, ScrollBar, state::ScrollBarState};
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct MotionScrollMetrics {
@@ -128,6 +128,7 @@ impl<D: ScrollAxis> ScrollController<D> {
     /// Set an explicit position, retiring spring displacement, and report a painted-pixel change.
     pub fn set_offset(&self, offset: f32) -> anyhow::Result<bool> {
         crate::elements::geometry::finite(offset, "ScrollBar.offset")?;
+        self.state.cancel_press();
         Ok(apply_state_offset(
             &self.state,
             offset.clamp(0.0, self.max_offset()),
@@ -136,12 +137,31 @@ impl<D: ScrollAxis> ScrollController<D> {
 
     /// Return to the leading edge and retire spring displacement.
     pub fn reset(&self) -> bool {
+        self.state.cancel_press();
         apply_state_offset(&self.state, 0.0)
     }
 
     /// Move right/down by a finite delta and return its actual clamped movement.
     pub fn scroll_by(&self, delta: f32) -> anyhow::Result<f32> {
+        crate::elements::geometry::finite(delta, "ScrollBar.delta")?;
+        if delta != 0.0 {
+            self.state.cancel_press();
+        }
         Ok(scroll_state_by::<D>(&self.state, f64::from(delta))? as f32)
+    }
+
+    /// Stop an animated pointer scroll before another input claims the position.
+    pub fn cancel_pointer_press(&self) {
+        self.state.cancel_press();
+    }
+
+    /// Apply a device-wheel delta using this axis's live sensitivity and range.
+    ///
+    /// Returns the amount consumed in device units with its original content-motion sign.
+    /// A composite can use this when routing a wheel delta to a different axis.
+    pub fn scroll_wheel(&self, delta: f32) -> anyhow::Result<f32> {
+        let (_, consumed) = ScrollBar::<D>::apply_wheel_delta(&self.state, delta)?;
+        Ok(consumed)
     }
 
     /// Observe pixel-aligned content-position updates without exposing mutable scrollbar state.

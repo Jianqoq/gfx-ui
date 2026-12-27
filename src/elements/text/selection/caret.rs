@@ -1,9 +1,11 @@
 //! Caret geometry over the renderer's shared UI line view.
+use super::super::flow;
 use cosmic_text::{Affinity, Align, Buffer, Cursor, LayoutGlyph, LayoutRun};
 use unicode_segmentation::UnicodeSegmentation;
 
-pub(super) fn rect(
+pub(in crate::elements::text) fn rect(
     buffer: &Buffer,
+    prepared: Option<&flow::Prepared>,
     target: Cursor,
     origin: (f32, f32),
     fallback_height: f32,
@@ -19,29 +21,16 @@ pub(super) fn rect(
     let make = |x, y, height| (origin.0 + x - width, origin.1 + y, width, height);
     let mut has_runs = false;
     let mut paragraph_edge = None;
-    for run in tileink::text_layout_runs(buffer) {
+    for run in flow::runs(buffer, prepared) {
         has_runs = true;
-        if run.line_i != target.line {
+        let Some((x, preferred)) = x_in_run(buffer, &run, target) else {
             continue;
+        };
+        let candidate = make(x, run.line_top, run.line_height);
+        if preferred {
+            return Some(candidate);
         }
-        if run.glyphs.is_empty() && target.index == 0 {
-            return Some(make(empty_x(buffer, &run), run.line_top, run.line_height));
-        }
-        for glyph in run.glyphs {
-            let Some(x) = glyph_x(run.text, glyph, target) else {
-                continue;
-            };
-            let candidate = make(x, run.line_top, run.line_height);
-            // At a soft wrap or BiDi boundary one byte index has two visual positions.
-            // Prefer its matching side; use the available endpoint when the other side is absent.
-            if (target.index == glyph.start && target.affinity == Affinity::After)
-                || (target.index == glyph.end && target.affinity == Affinity::Before)
-                || (target.index > glyph.start && target.index < glyph.end)
-            {
-                return Some(candidate);
-            }
-            paragraph_edge.get_or_insert(candidate);
-        }
+        paragraph_edge.get_or_insert(candidate);
     }
     paragraph_edge.or_else(|| {
         (!has_runs && target.line == 0 && target.index == 0).then_some(make(
@@ -52,7 +41,35 @@ pub(super) fn rect(
     })
 }
 
-fn empty_x(buffer: &Buffer, run: &LayoutRun<'_>) -> f32 {
+pub(in crate::elements::text) fn x_in_run(
+    buffer: &Buffer,
+    run: &LayoutRun<'_>,
+    target: Cursor,
+) -> Option<(f32, bool)> {
+    if run.line_i != target.line {
+        return None;
+    }
+    if run.glyphs.is_empty() && target.index == 0 {
+        return Some((empty_x(buffer, run), true));
+    }
+    let mut edge = None;
+    for glyph in run.glyphs {
+        let Some(x) = glyph_x(run.text, glyph, target) else {
+            continue;
+        };
+        // A shared soft-wrap byte has two visual positions; prefer the authored affinity.
+        if (target.index == glyph.start && target.affinity == Affinity::After)
+            || (target.index == glyph.end && target.affinity == Affinity::Before)
+            || (target.index > glyph.start && target.index < glyph.end)
+        {
+            return Some((x, true));
+        }
+        edge.get_or_insert(x);
+    }
+    edge.map(|x| (x, false))
+}
+
+pub(super) fn empty_x(buffer: &Buffer, run: &LayoutRun<'_>) -> f32 {
     let width = buffer.size().0.unwrap_or(0.0);
     let align = buffer.lines[run.line_i].align().unwrap_or(if run.rtl {
         Align::Right
@@ -133,7 +150,7 @@ mod tests {
                     assert!((actual - expected).abs() < 0.001);
                 }
                 assert_eq!(glyph_x("ffi", &glyph, Cursor::new(0, 4)), None);
-                assert!(rect(&buffer, Cursor::new(99, 0), (0.0, 0.0), 20.0, 1.0).is_none());
+                assert!(rect(&buffer, None, Cursor::new(99, 0), (0.0, 0.0), 20.0, 1.0).is_none());
             }
         });
     }

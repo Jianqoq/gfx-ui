@@ -217,8 +217,12 @@ Automation reports preserve step/action identity, ordering, outcomes and failure
 timeouts still bound execution, but reports contain no elapsed-time fields.
 
 The explicitly enabled native diagnostics panel shows incremental work, tile, output and transfer
-counts. It has no stage timing producer, native sampling/readback or cache-save adapters backed by
-empty implementations. Animation/caret clocks and native refresh deadlines drive behavior and
+counts. Only when enabled, each renderer keeps one Tileink CPU profile. The overlay borrows
+the last successfully submitted renderer's frame, including resize transitions, so counts
+and timings cannot refer to different frames. It reports materialization, preparation,
+encoding and submission in microseconds, plus actual scroll copies when present. These
+exclude presentation and GPU execution. Collection never waits for GPU readback.
+Animation/caret clocks and native refresh deadlines drive behavior and
 remain independent of diagnostic reporting.
 
 ## Inspector and window checks

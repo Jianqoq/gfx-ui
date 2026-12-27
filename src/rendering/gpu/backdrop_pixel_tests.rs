@@ -147,6 +147,59 @@ pub(super) fn verify(gpu: &mut Gpu) {
     }
 }
 
+pub(super) fn verify_saturation_preserves_gaussian_halo(gpu: &mut Gpu) {
+    let size = (432, 402);
+    let mut canvas = Canvas::new(size.0, size.1, 1.0);
+    canvas.push_rect(
+        Rect::new(0.0, 0.0, 432.0, 402.0),
+        Radius::ZERO,
+        PaintColor::BLACK,
+    );
+    canvas.push_rect(
+        Rect::new(210.0, 0.0, 432.0, 402.0),
+        Radius::ZERO,
+        PaintColor::WHITE,
+    );
+    let mut props = RectProps {
+        backdrop_blur: Some(40.0.into()),
+        backdrop_saturation: Some(1.5.into()),
+        ..Default::default()
+    };
+    props.base.set_size(144.0, 92.0);
+    props.color.set_value(Brush::Solid(Color::TRANSPARENT));
+    render_rect_at(&mut props, true, &mut canvas, 144.0, 140.0, false).unwrap();
+    let mut renderer = gpu.create_renderer(size).unwrap();
+    let target = gpu.capture_target(size).unwrap();
+    let submission = renderer
+        .render(
+            Scene::Immediate(&canvas),
+            &mut tileink::TextFontSystem::new(),
+            &mut tileink::TextContext::new(),
+            target.target(),
+        )
+        .unwrap();
+    let image = gpu
+        .read_capture(
+            target,
+            ScreenshotRegion::new(0, 0, size.0, size.1),
+            submission,
+        )
+        .unwrap()
+        .finish()
+        .unwrap();
+    let gray = |x: usize, y: usize| image.rgba8()[(y * size.0 as usize + x) * 4];
+    // The blur has to sample through both sides of the output clip. A cropped
+    // intermediate becomes translucent and exposes the original step on top.
+    assert_eq!((gray(209, 139), gray(210, 139)), (0, 255));
+    for y in [141, 155, 186, 230] {
+        let (left, right) = (gray(209, y), gray(210, y));
+        assert!(
+            (120..=135).contains(&left) && (120..=135).contains(&right),
+            "background step survived chained blur at y={y}: {left}, {right}"
+        );
+    }
+}
+
 pub(super) fn verify_shadow_exclusion(gpu: &mut Gpu) {
     let mut canvas = Canvas::new(160, 100, 1.0);
     canvas.push_rect(

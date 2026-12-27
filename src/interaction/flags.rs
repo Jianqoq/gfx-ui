@@ -10,6 +10,23 @@ pub enum ActivationKeys {
     None,
 }
 
+/// Focus entry for a surface that keeps its programmatic focus target.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FocusPolicy {
+    #[default]
+    Default,
+    PreserveOnPointer,
+    ProgrammaticOnly,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct KeyboardActivationPolicy {
+    pub(crate) space_on_press: bool,
+    pub(crate) enter_repeats: bool,
+    pub(crate) space_capture_repeats: bool,
+    pub(crate) space_on_focused_release: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct Interaction(pub(crate) u32);
 
@@ -47,6 +64,18 @@ impl Interaction {
     pub const ACCESSIBILITY_FOCUSABLE: Interaction = Interaction(1 << 19);
     const POINTER_AUTO: Interaction = Interaction(1 << 20);
     const POINTER_NONE: Interaction = Interaction(1 << 21);
+    /// Explicit global surface allowed through modal pointer, focus-request and semantic boundaries.
+    pub const MODAL_BRANCH: Interaction = Interaction(1 << 22);
+    /// Allows visual hover over a disabled element with hover handlers.
+    pub const HOVER_WHEN_DISABLED: Interaction = Interaction(1 << 23);
+    pub const DESCENDANT_CLICK_ACTIVATION: Interaction = Interaction(1 << 24);
+    pub const SPACE_ACTIVATION_ON_PRESS: Interaction = Interaction(1 << 25);
+    pub const ENTER_ACTIVATION_REPEATS: Interaction = Interaction(1 << 26);
+    pub const PRESERVE_FOCUS_ON_POINTER: Interaction = Interaction(1 << 27);
+    const SUPPRESS_SEQUENTIAL_FOCUS: Interaction = Interaction(1 << 28);
+    pub const SPACE_CAPTURE_REPEATS: Interaction = Interaction(1 << 29);
+    pub const SPACE_ACTIVATION_ON_FOCUSED_RELEASE: Interaction = Interaction(1 << 30);
+    pub const BLUR_ON_DISABLED_POINTER_PRESS: Interaction = Interaction(1 << 31);
 }
 
 impl Interaction {
@@ -75,6 +104,31 @@ impl Interaction {
         self.0 & flag.0 != 0
     }
 
+    pub(crate) fn set_focus_policy(&mut self, policy: FocusPolicy) {
+        self.set(
+            Self::PRESERVE_FOCUS_ON_POINTER,
+            policy != FocusPolicy::Default,
+        );
+        self.set(
+            Self::SUPPRESS_SEQUENTIAL_FOCUS,
+            policy == FocusPolicy::ProgrammaticOnly,
+        );
+    }
+
+    pub(crate) fn focus_policy(self) -> FocusPolicy {
+        if self.contains(Self::SUPPRESS_SEQUENTIAL_FOCUS) {
+            FocusPolicy::ProgrammaticOnly
+        } else if self.contains(Self::PRESERVE_FOCUS_ON_POINTER) {
+            FocusPolicy::PreserveOnPointer
+        } else {
+            FocusPolicy::Default
+        }
+    }
+
+    pub(crate) fn allows_tab_stop(self) -> bool {
+        !self.contains(Self::SKIP_TAB | Self::SUPPRESS_SEQUENTIAL_FOCUS)
+    }
+
     pub(crate) fn set_activation_keys(&mut self, keys: ActivationKeys) {
         self.set(
             Self::SKIP_ENTER_ACTIVATION,
@@ -93,6 +147,10 @@ impl Interaction {
             Key::Named(NamedKey::Space) => !self.contains(Self::SKIP_SPACE_ACTIVATION),
             _ => false,
         }
+    }
+
+    pub(crate) fn keeps_hover_when_disabled(self) -> bool {
+        self.contains(Self::HOVER_WHEN_DISABLED) && self.contains(Self::HOVERABLE)
     }
 
     #[inline]

@@ -22,7 +22,7 @@ use crate::motion::Ease;
 pub use manager::{BindingEdit, MotionManager};
 pub use track::{Binding, BindingId, BindingRepeat, BindingState};
 pub use transition::MotionPolicy;
-pub use trigger::{BrushMotion, NumberMotion};
+pub use trigger::{BrushMotion, NumberMotion, NumberMotionUpdate};
 
 /// Number/Brush tracks in one binding share timing and commit their outputs atomically.
 pub struct BindingTrack<I> {

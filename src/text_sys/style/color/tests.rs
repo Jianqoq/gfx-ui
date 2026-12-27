@@ -1,5 +1,7 @@
+use super::super::TextStyle;
 use super::*;
 use crate::{Color, build::Widget, elements::Rect, testing::with_build_context, var::Derived};
+use std::{cell::RefCell, rc::Rc};
 fn style(color: Color) -> TextStyle {
     TextStyle {
         color: Some(Brush::Solid(color)),
@@ -105,7 +107,7 @@ fn unchanged_frames_and_unrelated_structure_keep_subscriptions_and_output_revisi
         let reading = ctx
             .text_color_reader(owner.id(), TextColorScope::Ancestors)
             .unwrap();
-        let epoch = reading.inner.epoch.get();
+        let epoch = reading.0.epoch();
         let revision = reading.source().revision();
         for _ in 0..64 {
             reading.prepare(ctx).unwrap();
@@ -113,7 +115,7 @@ fn unchanged_frames_and_unrelated_structure_keep_subscriptions_and_output_revisi
         let sibling = Rect::build(ctx).unwrap();
         ctx.tree.add_child(root.id(), sibling.id()).unwrap();
         reading.prepare(ctx).unwrap();
-        assert_eq!(reading.inner.epoch.get(), epoch);
+        assert_eq!(reading.0.epoch(), epoch);
         assert_eq!(reading.source().revision(), revision);
         ctx.redraw_signal.set(false);
         source.update(|value| value.font_size = Some(18.0));

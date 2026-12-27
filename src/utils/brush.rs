@@ -47,6 +47,16 @@ pub enum Brush {
     },
 }
 
+/// How an image occupies its paint bounds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ImageFit {
+    /// Stretch the image to the destination.
+    #[default]
+    Fill,
+    /// Keep proportions and crop the excess equally on opposite sides.
+    Cover,
+}
+
 /// Lazily decoded image paint shared by every clone of a [`Brush`].
 ///
 /// File paths retain an authored identity and cache decoding. In-memory pixels are supplied by
@@ -58,6 +68,7 @@ pub struct ImageBrush {
     key: ImageKey,
     extend: Extend,
     sampling: Sampling,
+    fit: ImageFit,
 }
 
 impl PartialEq for ImageBrush {
@@ -68,6 +79,7 @@ impl PartialEq for ImageBrush {
             _ => false,
         }) && self.extend == other.extend
             && self.sampling == other.sampling
+            && self.fit == other.fit
     }
 }
 
@@ -84,6 +96,7 @@ impl ImageBrush {
             image: Rc::new(OnceCell::new()),
             extend,
             sampling,
+            fit: ImageFit::Fill,
         }
     }
 
@@ -112,6 +125,7 @@ impl ImageBrush {
         );
         let mut image = Self::from_rgba8(width, height, rgba)?;
         image.key = self.key;
+        image.fit = self.fit;
         Ok(image)
     }
     fn validate_pixel_count(
@@ -140,6 +154,7 @@ impl ImageBrush {
             key: ImageKey::new(NEXT_IMAGE_KEY.fetch_add(1, Ordering::Relaxed)),
             extend: Extend::Pad,
             sampling: Sampling::Bilinear,
+            fit: ImageFit::Fill,
         }
     }
     pub(crate) fn memory_pixels(&self) -> Option<Rc<Image>> {
@@ -176,6 +191,16 @@ impl ImageBrush {
 
     pub fn sampling(&self) -> Sampling {
         self.sampling
+    }
+
+    /// Change only the fit of this paint, sharing its decoded pixels and renderer key.
+    pub fn with_fit(mut self, fit: ImageFit) -> Self {
+        self.fit = fit;
+        self
+    }
+
+    pub fn fit(&self) -> ImageFit {
+        self.fit
     }
 
     pub(crate) fn key(&self) -> ImageKey {

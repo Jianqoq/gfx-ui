@@ -13,6 +13,26 @@ currently unavailable; internal semantic automation works on macOS.
 
 ## Events and Interaction
 
+An activatable widget can opt into primary-click activation from its authored content through
+`InteractionHandle::set_descendant_click_activation`. The raw press owner receives MouseUp,
+and the renderer also records the pressed hit leaf. On release, the two hit leaves must still
+belong to the same opted-in control in the active pointer scope. The click starts at their
+lowest common ancestor, then reaches its local ancestors before the control receives pointer
+activation. This addresses both raw child handlers claiming a button's press and gestures that
+cross siblings inside the same button.
+
+`EventCtx<Clicked>::stop_propagation` stops routing to later ancestors while letting handlers
+on the same element finish. A retired or reparented hit leaf can cancel the route before
+dispatch. Independent focus, activation and drag owners terminate the search, and window
+layout roots bound it. Keyboard and accessibility use the ordinary control activation pathway.
+
+A document text drag normally consumes the primary click after the range becomes nonempty.
+A native caption can declare `TextSelectionHost::Label` so an authored selectable text
+range and its ordinary click can complete in the same press. The document records this
+policy from the accepted press member. Nested native button or link text keeps the
+usual selection suppression. Release still follows the scene's normal eligibility,
+ownership, and scope checks. Gesture observers such as Motion can still consume the click.
+
 `BuildContext::keyboard_observer` opts an owner into a lazy window input source. Its disabled
 initial handle shares pointer observers' revision, teardown and resource guarantees. Key input
 arrives after focus availability validation and before shortcuts or raw handlers consume it;
@@ -29,6 +49,45 @@ invalidates all of that owner's old views. An observer pair must check both grou
 from render-action reconfiguration. Ordinary handler groups retain constant-time callback counts
 and allocate no optional lease state. This fixes feedback removal without retiring authored input.
 
+Components that decorate a caller-owned widget use `WidgetEventBindings` and
+`BuildContext::replace_widget_event_bindings`. The returned writer works with the ordinary
+`Widget::on_*` methods on that exact owner. Replacement invalidates the component's old
+callbacks in already captured dispatch views and prunes them from the live lists. Authored
+handlers and other bindings continue to run in registration order. Dropping the binding
+cancels its callbacks and explicit clearing also prunes their registrations. Node removal
+retires the entire owner. The writer controls callback lifetime; the widget's interaction
+flags still belong to the widget. A writer can also supply the activation default while its
+binding is active. Removing the binding reveals the previous default on that widget. An
+activation already in dispatch runs its originally captured default only if it is still
+the selected one at the end of that route.
+
+An authored activation callback can call `prevent_component_action` to suppress a later
+component callback on the same target. Ordinary callbacks explicitly read this cancellation.
+A retained component can instead install `WidgetEventWriter::set_component_action`. It runs after
+all of the activation origin's ordinary handlers, before the route continues to ancestors.
+The owned action is skipped when the origin is removed, the captured action is replaced, or an
+author cancels the component phase. Native defaults run after the full route and have independent
+`prevent_default` cancellation. This separation lets a writable control handle the change itself
+and cancel navigation or form submission. Label and form associations can activate an origin with
+a live component action, ordinary listener, or native default.
+A focused raw key handler can use `run_keyboard_component_action` when the key should run
+only a local component action. The scene rechecks that the target is still focus-owned, visible,
+enabled and in scope. Earlier key cancellation is retained across raw key callbacks. This lets a
+component respond to a key that has no matching native activation or default on its authored root.
+
+A disabled pointer surface blocks delivery through its geometric hit. A caller can use
+`InteractionHandle::set_blur_on_disabled_pointer_press` when the native disabled policy
+allows the primary press to clear focus, as on an HTML button disabled only by its
+enclosing FieldSet. The nearest disabled surface owns the decision. Click routing
+remains blocked.
+
+A composed control whose keys have a native default can install it with
+`WidgetEventWriter::set_keyboard_default`. The focused widget's complete raw callback list
+runs first. A caller can cancel the default with `prevent_keyboard_activation` even when it
+registered its handler after component configuration. The dispatch captures the selected
+binding before raw delivery and rechecks it after delivery, so a replaced or retired handler
+never runs for that key. Failure discards queued native interaction requests.
+
 Register events in `setup_events`, which requires `&mut BuildContext`:
 
 ```rust
@@ -42,11 +101,118 @@ fn setup_events(self: &mut Box<Self>, ctx: &mut BuildContext, args: Self::EventA
 }
 ```
 
+Editing placeholder hints travel from SemanticsHandle::set_placeholder through the automation
+snapshot to the native accessibility node. Keep the hint independent of the accessible label and
+entered value. AccessKit exposes it through Windows UI Automation HelpText for an empty editor.
+Reconfiguring or clearing the hint updates the existing node and keeps native editing context.
+
+Standalone native fixture processes can opt into the native-window-tests feature and hold
+the TextClipboardIsolation guard across window and automation tasks. Clipboard commands still
+execute through the normal editor transaction. Synthetic text stays in the fixture process.
+
 ### Conventions
 
 The scene's mouse input vocabulary contains down, up, move and wheel events. Native boundary
 crossings use the actual cursor position and the existing move/hit-test path to reconcile hover;
 unused enter/leave tags must not create a silent scene-dispatch branch.
+On Windows the primary pen or touch contact can arrive as a promoted mouse button message.
+The platform decoder records the source before native capture and queues it with the button's
+position and modifiers. `PointerButtonEvent::device()` exposes that source so a gesture can
+select its axis and velocity rules at press time. Cancellation has no source message and
+returns `None`. Existing mouse automation supplies `PointerDevice::Mouse`.
+
+Promoted Windows cursor moves also preserve the source of the native message. `WindowPointer::device()`
+exposes it both to owner-scoped move observers and to local hover handlers, including post-layout
+reconciliation. Win32 can send an untyped cursor refresh immediately after a promoted touch
+release. A motion with no device metadata, including a native leave, retains the last device.
+Only a classified pointing message changes the source. This lets components enforce their own
+touch hover policy without altering click activation or routing hover for unrelated widgets.
+[Windows pointer source metadata](https://learn.microsoft.com/en-us/windows/win32/tablet/system-events-and-mouse-messages)
+
+The committed hit observer reports the physical frontmost target. A stationary hit refresh
+can carry a pointer boundary update from layout, an affine transform, or a button or scroll
+action. A cursor, visibility, or pointer eligibility edit can refresh the physical hit on
+its own. Consumers that maintain event-driven hover can distinguish these cases through
+`WindowPointer::is_boundary_refresh()`. A layout commit reconciles any deferred boundary
+against the current hit. The renderer uses its coalesced hit refresh and retains the last
+physical move position.
+
+`EventCtx<Activated>::pointer_device()` exposes the original device on the native activation
+route while its release snapshot is live. Dialog uses this to select its default focus target
+for touch. Keyboard, accessibility and application activation continue to use their own
+sources. Retirement of the release snapshot prevents later activations from inheriting it.
+
+`BuildContext::pointer_release_observer` observes global release between raw mouse-up
+handlers and click or activation. A release with no target or no click is delivered at the end
+of raw dispatch. The observer can distinguish capture cancellation from a real release.
+The renderer preserves the sampled geometry, button set and device for activation and subsequent
+`pointer_button_observer` callbacks. An early registration made during click cannot receive
+the release that caused it. Select uses this phase for a deferred opening-release listener
+whose callback must run before a surrounding Dialog handles the same click.
+
+A component that recognizes a release gesture can request a primary click with
+`PointerButtonEvent::request_release_click` during regular post-dispatch button observation.
+This addresses gestures such as dragging from a Select item to another item, where the
+destination never captured the press. One target on the sampled hit's ancestry can claim
+the release. Early observation, press, cancellation and error cleanup cannot request a click.
+Delivery happens within the input transaction after the observers return and verifies that
+the hit and the target still belong to the original pointer scope. The target's click and
+authored activation callbacks run before its component action. Its activation exposes
+`is_pointer_release_click()` and preserves the physical button, device and release modifiers.
+
+A second touch marks the active promoted primary touch as interrupted until release or capture
+loss. Win32 pointer messages continue through DefWindowProc, preserving promotion and ordinary
+button releases. A gesture observer can yield on the next move without interrupting a mouse
+or pen transaction. [Win32 pointer-down delivery](https://learn.microsoft.com/en-us/windows/win32/inputmsg/wm-pointerdown)
+
+
+`BuildContext::touch_observer` receives the raw Windows primary contact as it starts,
+updates and ends. Windows can wait until the finger lifts before promoting a stationary
+contact to a right-button pair. Gesture timing therefore uses the raw contact and its
+original hit ancestry. The observer shares the owner lifetime and explicit enablement of
+other input observers. Hidden or disabled owners still receive terminal cleanup. The next
+contact, secondary contact, capture loss or focus loss retires a pending raw gesture.
+
+`BuildContext::touch_sequence_observer` delivers one complete Win32 pointer frame at a time.
+`WindowTouch::points()` provides each active point's down, previous and current locations
+in logical window coordinates. `WindowTouch::reported_id()` is the point whose Win32
+notification first delivered the frame. Together these values let a recognizer determine
+which movement crossed a threshold without publishing separate updates for the frame.
+An observer keeps the original hit route and claim when the set of contacts changes.
+`WindowTouch::contacts_changed()` marks the frame where a consumer must rebase its
+position and velocity. Only the last release ends the sequence. A cancelled contact or loss of
+window focus retires it immediately. Reading the shared frame prevents independently delivered
+pointer updates from temporarily moving the centroid when two touches move in opposite
+directions. A sequence still retires on release when the last observer disables or unmounts,
+allowing the next touch to start with a fresh compatibility-click claim.
+[Win32 pointer frames](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getpointerframeinfo)
+
+`WindowTouch::origin_path()` traverses the original hit's physical layout domain in nearest-first
+order. It includes and stops at an independent window layout root. A touch-scroll route can find
+its real containing viewports without consulting logical ancestors behind a floating surface.
+`started_within()` still reports logical ownership for observers whose behavior follows it.
+
+`WindowTouch::sample_time()` carries the raw pointer report's performance counter time through
+the window queue. A delayed frame must not compress several input samples into a faster gesture.
+Consumers use differences on the same native clock. Cancelled contacts and unavailable counters
+do not supply velocity timing. [Win32 pointer timestamps](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-pointer_info)
+
+A gesture can claim its live `TouchContact` after recognition. The corresponding promoted
+mouse action is then consumed. A previously delivered primary press still receives
+cancellation. Unclaimed touch uses the existing native mouse compatibility and ordinary
+activation. Retained handles cannot claim a contact after its terminal event. Win32 keeps
+calling DefWindowProc for pointer messages, leaving native promotion available to controls.
+[Win32 pointer-down delivery](https://learn.microsoft.com/en-us/windows/win32/inputmsg/wm-pointerdown)
+
+Pointer-button observers can query whether the actual target falls within an authored semantic
+role. This lets ancestor interactions yield to descendant editors without computing a separate
+hit box. Localized semantic role descriptions flow through AccessKit while preserving the
+control's intrinsic role, actions, and accessible name.
+
+Wheel deltas use the sign of content displacement. Win32 reports a positive horizontal wheel
+packet for right tilt. Translating that packet to a negative X delta at the window message
+boundary fixes right tilt sending horizontal controls toward the left. Signed partial detents
+and vertical wheel packets retain their scale. See [WM_MOUSEHWHEEL](https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-mousehwheel).
 
 Native keyboard, IME, wheel, pointer, focus-cancellation, command and accessibility callback
 failures return through `WindowEventVisitor` to the runner's event error policy. The visitor still
@@ -61,6 +227,13 @@ caret/window coordinates use the checked scale, and `EventCtx` native geometry/I
 fallible. Resize automation waits only after a successful native application or accepted sizing
 transaction, never after a failed OS call. Failed semantic publication also returns to the frame
 caller after retiring the already-presented frame's timing and redraw epoch.
+
+`EventCtx::open_files` uses the active event window as the owner of the Windows Common Item
+Dialog. An existing-file selection returns the platform's filesystem paths in platform order.
+Cancel returns `None`. Other shell errors retain their error chain. The Win32 backend keeps the
+COM apartment and the borrowed owner handle alive for the modal call. Extension filters are
+suggestions and allow switching to all files. The picker leaves the working directory intact.
+[Windows Common Item Dialog](https://learn.microsoft.com/en-us/windows/win32/shell/common-file-dialog)
 
 Typed drag events preserve genuinely absent target positions, but a failed target layout lookup
 returns an error instead of an absent size. Motion hooks follow the same rule. A geometry failure
@@ -93,10 +266,48 @@ closes it through the ordinary `App::close_window_by_id` path. Callback errors a
 window and are reported by the runner. Programmatic `Window::close` remains unconditional so an
 application can close after its own custom confirmation flow without triggering a second prompt.
 
+Components may register one default action on a live activation target through
+`BuildContext::set_activation_default`. The action runs after the target and
+ancestor activation callbacks. `EventCtx<Activated>::prevent_default` cancels
+the action while the remaining callbacks continue. The target's original
+registration must still be live after dispatch. This lets components implement
+default actions such as form submission without starting them inside a click
+callback.
+
+Declared control associations can use `EventCtx::request_associated_activation`.
+An associated form submitter may be hidden and still receive an implicit
+activation. The dispatcher rechecks attachment, enabled ancestors, its activation
+capability, and the modal domain when the queued request runs. Pointer, keyboard
+navigation and ordinary programmatic activations retain their visibility rule.
+
 Interactive controls use semantic activation rather than duplicating raw mouse and keyboard
 handlers. Register `on_activated` to receive primary-pointer clicks, Enter, and Space through one
-callback. Space owns a press-to-release transaction: moving focus before release cancels activation
-instead of transferring it to the newly focused control.
+callback. By default, Space captures its focused owner until release. A focus transfer cancels that
+activation. Composites that activate on the press can opt in through
+`InteractionHandle::set_space_activation_on_press`. This sends one ordinary keyboard activation
+per down event, including repeats, and clears any captured release. The dispatcher rechecks focus
+and the Space policy after raw handlers run. This gives press-driven composites their native
+keyboard event source and keeps pointer and accessibility activation on the same handler.
+Controls that follow the native browser button repeat rule opt in through
+`InteractionHandle::set_enter_activation_repeats`. Enter runs through the same semantic
+activation dispatch on the first down and on each repeated down. The default suppresses
+repeats for existing consumers. Key filters, focus, shortcuts and availability remain authoritative.
+
+A release-activated browser button can start a fresh Space press on a repeated down after a
+focus transfer or a prevented first down. Components with that rule opt in through
+`InteractionHandle::set_space_capture_repeats`. A repeated key never replaces an existing
+capture. Raw `EventCtx<KeyInput>::prevent_keyboard_activation` suppresses semantic activation
+for the current event. It cancels capture acquired by that event and preserves capture from an
+earlier accepted press. This lets typeahead consume Space through the shared input transaction
+while focus transfer, disablement and input reset keep their existing cancellation behavior.
+
+For a custom browser button root whose keyup invokes a click directly, use
+`InteractionHandle::set_space_activation_on_focused_release`. This selects the eligible
+focus owner at release without requiring a Space capture. The dispatcher rechecks its focus,
+key filter, availability and activation policy after raw input handlers. A press-activated
+composite remains press-activated even if it uses a custom render root. Changing to press
+activation during a captured hold discards the old release.
+
 Active-descendant children such as non-editable Select and editable ComboBox options are the one
 focus-policy exception: register `on_activated_preserving_focus`. It keeps pointer and native
 accessibility activation but adds `FOCUS_PRESERVING` instead of `FOCUSABLE`, so pointer down cannot
@@ -104,6 +315,12 @@ blur and close the owning popup before the matching release, and the option does
 traversal. It removes a `FOCUSABLE` policy installed earlier by custom row setup; registering an
 ordinary `on_activated` later intentionally restores focusable activation. Do not combine ordinary
 `on_activated` with `preserve_focus_on_pointer`; focusable wins over that standalone flag by design.
+`BuildContext::defer_keyboard_activation` lets an editor forward a consumed key action to its
+actual option while keeping virtual focus. The request runs through ordinary activation callbacks
+and the cancellable default with a keyboard source. It also works during layout as new options
+attach. The event/frame boundary rechecks attachment, visibility, availability and modal scope.
+A component can supply a guard for the original query, selection, or option lifetime so a new
+interaction never receives an earlier key confirmation.
 `on_mouse_up` is delivered to the component that received the matching press even when release
 happens outside its bounds, so pressed visuals must be cleared there. During bubbling, `MouseUp.id`
 is the current owner, while `press_target` remains the original press owner and
@@ -117,20 +334,101 @@ Bind availability with `Widget::set_enabled`; disabled widgets are excluded from
 routing, focus traversal, and activation. An explicit `PointerEvents::Auto` declaration can
 retain a disabled surface's cursor geometry without enabling input or clicking through to an
 ancestor. Its geometric ancestry still counts as inside an overlay for dismissal. Ordinary
-hit queries retain the availability gate; Scene's native pointer query handles cursor-only
-surfaces in the same painter-order pass. Custom hit implementations record availability with
+hit queries retain the availability gate. For browser-style visual hover, a control can opt in
+with InteractionHandle::set_hover_when_disabled while keeping its authored pointer-events
+policy. Native pointer queries retain that opted-in geometry and dispatch enter and leave.
+The disabled hit still blocks click-through, and raw pointer movement, pressed capture, Tab
+and semantic activation remain availability-gated. Visual hover uses the ordinary painter-order
+pass, respecting hidden, clipped and modal surfaces. Custom hit implementations record availability with
 `BoxHitTestResult::add_for_input`, as primitives and generated components do. Reactive controls own the corresponding
 watch and update their interaction handle when availability changes. Tab and Shift+Tab traverse
 enabled focusable widgets in layout order. `InteractionHandle::set_tab_stop(false)` excludes a
 roving composite member from sequential traversal without disabling pointer/programmatic focus,
-activation, or its accessible focusability. Tab from a focused non-tab-stop member continues from
+activation, or its accessible focusability. Use `InteractionHandle::set_focus_policy` for a control
+whose programmatic focus must stay available when pointer focus is suppressed. Its
+`ProgrammaticOnly` policy also excludes sequential focus independently of the authored tab stop.
+A pointer-down inside the local surface retains the previous focus and supplies the ordinary
+raw pointer event. Components can independently gate semantic activation, for example for an
+aria-disabled rendered button.
+Tab from a focused non-tab-stop member continues from
 its actual layout position; it never restarts the scope. If no sequential target remains, Tab clears
 focus. This policy is independent of `set_focus_target`, availability, and event-handler lifetime.
 
+Once layout settles, loss of the committed owner's focus eligibility triggers the same frame
+barrier as a pending focus request. Explicit focus work drains first. If the owner is still
+unavailable, the normal blur transaction runs before painting and accessibility publication.
+Previously a stable frame could expose a disabled owner as focused until the next input.
+The focus resolver applies the same availability and retained-scope rules at both boundaries.
+
+An availability-driven blur retains the attached owner's position as the starting point for
+the next Tab or Shift+Tab. The position has no raw key, IME, Space activation, or accessibility
+ownership. Sequential traversal resolves it in the current scope and order, including portal
+projection. A pruned ancestor contributes only an ordering position at its subtree boundary.
+Re-enabling the former owner makes it eligible normally. Traversal still starts after or before
+its position. A new focus assignment or explicit reset retires the position. If the owner or an ancestor
+leaves its authored parent, the layout transaction converts that position into the former
+sibling gap. Removal before the gap shifts it left. Insertion strictly before it shifts it
+right. Dynamic batches replay their declared order edits and publish the gap only after a
+successful commit, so moving a specific child and rejecting a batch have distinct outcomes.
+A gap follows logical portal order. This fixes Tab jumping across the window on automatic
+blur and losing its original position when the owner is removed or moved.
+
+Scroll viewports can use `SceneCtx::has_sequential_focus_descendant` after descendant layout
+commits to decide whether they need a fallback Tab stop. The query reads live visibility,
+availability and sequential focus policy. It stays within the local layout subtree and skips
+independent window layout roots. This gives a viewport the same eligibility information as
+native focus traversal without copying focus flags or maintaining a parallel widget registry.
+
+`BuildContext::observe_descendant_focus` also lets a viewport react to actual focus transfers
+without invalidating a layout frame to discover them. Its callback receives the original target
+after the target's handlers, in nearest-ancestor order within the physical layout domain.
+Visibility-only updates to the same focus owner do not replay the transfer. This allows focused
+content to scroll using committed geometry even when the layout itself has no pending changes.
+
+`EventCtx::focus_reveal_bounds` includes the visual displacement reported by inner
+viewports using `project_focus_reveal`. Focus is revealed from the nearest scrollport
+outward. Each participating viewport publishes its actual clamped movement in its
+local content plane. Outer viewports use the updated target location before the
+next scene traversal, so they do not scroll to a stale location.
+
+For a viewport that needs transformed child extents, SceneCtx::capture_presentation collects a
+PresentationFrame during its existing scene traversal. The viewport can read descendants in its
+content element's own coordinate system, so focus reveal and snap positions account for rotation,
+scale and translation without inheriting the current scroll translation. Using a window bounding
+box after its ancestor is rotated would lose the original shape of the element's rectangle.
+Capture keeps the full affine and projects the local rectangle before taking its bounds.
+
+Presentation capture is opt-in. Its scratch storage is reused, and bounds are read before paint
+clipping so offscreen focus targets can still be revealed. Nested captures share their successful
+results with an enclosing capture in the same physical layout domain. Separate window layout roots
+begin a separate domain. A failed traversal clears its output. This supplies geometry without
+adding another layout or presentation pass.
+
+For scroll navigation, `BuildContext::on_scroll_key` registers the default arrows,
+Page Up, Page Down, Home and End on a viewport. It also delivers Control+Home and Control+End
+and routes unclaimed Space and Shift+Space as distinct page requests. Focused controls keep
+Space activation, even while the key repeats. Previously, a viewport that implemented its
+own Space handler had no shared ancestor route when it reached an edge. The native
+scroll route now applies the same physical ancestry and modal bounds to those requests.
+The event carries the modifiers of the original press, so an ancestor can apply its policy even
+when the focus owner's raw handler observed the key. `on_horizontal_scroll_key` accepts
+the horizontal subset on that same route. After shortcuts and focused raw handlers, an
+available viewport may contain the key even at an edge. The route starts at the focus
+owner, walks nearest layout ancestors first and
+stays within its independent window layout domain. Editable or key-capturing controls keep
+their input. Existing raw handlers take precedence. A widget that only observes key activity
+can use `on_passive_keyboard_input` to leave the horizontal action available.
+
+
+
+
 Rounded `Rect` geometry has one normalization contract shared by background/border paint, clip
 layers, opacity sample regions, default shadow geometry, focus borders, and hit testing. Negative
-or non-finite fixed corner values are errors; oversized finite corners clamp independently to half
-the shortest side. Explicit pill mode resolves all four corners to exactly half the shortest side.
+or non-finite fixed corner values are errors. Authored circular radii follow CSS adjacent-edge
+normalization: apply one common factor when any adjacent sum exceeds its side. A lone corner may
+therefore exceed half the shortest side. Explicit pill mode still resolves every corner to exactly
+half the shortest side. CPU hit predicates use the shared circular/elliptical silhouette rather than
+selecting a radius from the pointer's midpoint quadrant.
 Never rely on a renderer-only clamp: automation clicks and pointer routing must observe the same
 resolved shape that is painted.
 Per-corner Devtools overrides compose before validation. Only the effective fixed values are
@@ -219,10 +517,17 @@ owner; querying either never dispatches pending requests. Deferred retained-row 
 compare that owner with the originating element before requesting replacement focus, so a newer
 user focus move is not overwritten by a late collection commit.
 
+`BuildContext::focus_visible_element()` reads the same committed owner when its visible focus
+affordance is active. Ancestor decorations can resolve this owner against committed layout or
+source ancestry. A change of input modality or subtree membership needs no focus transfer and
+can be resolved without installing listeners on every descendant.
+
 `SemanticRole::Toolbar` maps directly to the platform Toolbar role and remains exposed without an
 action or focus target. Composite keyboard policies are authored separately; the role does not
 make the container clickable or focusable. This lets selected-value chip groups preserve native
-assistive-technology navigation mode without pretending to be an ordinary Group.
+assistive-technology navigation mode without pretending to be an ordinary Group. Menu bars publish
+`SemanticRole::MenuBar` and an authored axis. The corresponding AccessKit role preserves the menu
+bar in platform accessibility while its triggers and explicit focus policy own navigation.
 
 Virtualized component internals can use `SceneCtx::request_focus(id, focus_visible)` after the
 target has completed scene layout. The modality argument must come from the existing logical focus
@@ -239,10 +544,10 @@ pointer press/release ownership live separately in `scene/scene/event_dispatch.r
 `TabFocusController`. Each `TreeView` pool entry is a `RowSlot` containing its row, guide, focus
 ring, and binding, so adding or removing slot state cannot desynchronize parallel vectors.
 
-The archived `gfx_components::button::Button` illustrates the control contract. Its model accepts reactive
-availability, its palette covers every visual state, and its activation callback is input-source
-independent. New controls should follow the same state priority (`disabled` > `pressed` > `hover` >
-resting) and keyboard semantics.
+Native controls accept reactive availability, provide every visual state and use input-source
+independent activation. Preserve disabled > pressed > hover > resting priority and source
+keyboard semantics. General controls live in the independent shadcn crate; retired component
+implementations are not a reference or dependency.
 
 Pointer press/release and uncaptured move/wheel callbacks can change geometry while the pointer
 remains stationary (for example, a Slider thumb follows a move or content scrolls underneath it).
@@ -254,13 +559,36 @@ activation or press/release events, change capture ownership, or re-hit-test on 
 and animation frames. Failed/deferred frames retain the pending refresh; input cancellation
 clears it. Repeated refresh against the same hit path is idempotent.
 
+Committed geometry changes outside input dispatch use that same refresh. Finalization requests
+it when a moved or resized element belonged to the last hit path or its new world bounds include
+the stationary pointer. This covers normal and owner-projected rectangles. The bounds only gate
+the request; actual hover still follows the full hit path. A single pending flag coalesces changes
+across elements. Unknown pointer positions, unrelated geometry, paint-only changes and primary
+drag capture do not create new geometry requests. This fixes stale hover after programmatic
+layout publications such as a Slider direction change.
+
 ### Window pointer observation
+
+Native document selection uses one owner-scoped button observer and enables its move observer
+only for an accepted primary gesture. Host/user-select policy gates initiation, separately from
+programmatic membership. It adds no label focus target or duplicate local pointer handler.
+The document installs a single atomic Copy / Select all fallback pair at its real root; authored
+input actions and modal focus boundaries retain the existing command-routing priority.
 
 `BuildContext::pointer_observer(owner, callback)` observes only real moves after normal target
 and deferred focus dispatch. `WindowPointer` borrows the actual frontmost hit, tree ancestry,
-position and `buttons` slice; moving does not allocate a button collection. It creates no hit
+position and `buttons` slice; moving does not allocate a button collection. Its `modifiers` is
+captured from the real input transaction. Queued button observations retain their own modifier
+snapshot, even if later native events change the scene's current keys before dispatch. It creates no hit
 surface. Failed hit geometry propagates its error instead of notifying a move against stale
 geometry from the previous input.
+
+`BuildContext::pointer_hit_observer(owner, callback)` opts into the committed hit snapshot
+after real moves and after the existing coalesced stationary hover re-hit. It is for boundary
+state that follows layout, clip, visibility or occlusion changes. `WindowPointer::is_hover_refresh()`
+identifies the stationary snapshot, which can report the same target and never publishes movement,
+suppresses a click or advances a captured gesture. It adds no hit test. Mounted registrations
+can clear their state when the resolved target leaves their scope, including behind a modal.
 
 `pointer_button_observer(owner, callback)` observes global held-button transitions, including
 presses/releases on blank space. Its `PointerButtonEvent` contains event-time geometry and the
@@ -302,12 +630,29 @@ Register a command once at the containing layout scope with
 shows the command. Resolution walks from the focused element toward its nearest registered
 ancestor; a disabled local command falls back to the next enabled ancestor. The active modal focus
 scope is a hard boundary, so a window-root command cannot execute through a dialog unless the
-dialog also registers it. Two different commands cannot own the same shortcut at the same scope;
+dialog also registers it. Two different authored commands cannot own the same shortcut at the same scope;
 setup reports that conflict instead of depending on registration order. Plain Tab and Shift+Tab
 are reserved for focus navigation and registration rejects them; modified gestures such as
 Ctrl+Tab remain available to Commands.
 Command registration is event behavior: `drop_events` removes commands owned by the same element,
 so a dynamically rebound widget can install a new definition without retaining stale shortcuts.
+
+`BuildContext::register_fallback_command(owner, command)` supplies native default behavior such as
+copying a document selection without making each text node focusable. All authored commands on the
+active route have priority over every fallback, including a fallback nearer to focus or registered
+first at the same owner. A matching authored ID/gesture still claims its operation when disabled;
+a disabled input copy action must not copy an older document selection through a default command.
+Unavailable owners and owners outside the active modal boundary make no claim. Enabled authored
+ancestor fallback retains its original behavior within the authored layer. Fallbacks themselves
+resolve nearest enabled owner first. Defaults create no focus/hit surface and disappear through
+the same owner removal and event-rebinding paths as authored commands.
+
+ID catalogs retain an authored definition even when disabled, excluding fallback definitions for
+that ID. Default-only IDs use normal nearest-enabled catalog normalization. Both layers use the
+window's effective keymap overrides. Duplicate definitions and shortcut/profile conflicts remain
+errors within each owner/priority layer; overlap between an authored action and a default is
+intentional and is resolved by priority rather than registration order. The registry performs no
+frame callbacks, layout work, text extraction or global keyboard interception.
 
 Shortcuts match one exact logical or physical key plus exact modifiers, on non-repeating key-down
 only. If a platform key event matches distinct logical and physical bindings in the same scope,
@@ -1057,7 +1402,13 @@ value reports that same painted-pixel change, so semantic adapters must not
 unconditionally request a frame after a no-op index/offset request. Wheel input automatically
 scales each device delta by 10% of the live axis viewport, clamped to 40-120 content pixels;
 `ScrollBar::sensitivity` remains an explicit fixed override and `automatic_sensitivity` restores the
-default. Semantic `ScrollBy` remains unscaled. `scroll_to_index` asks a virtualized collection to
+default. A composite viewport can call the destination controller's scroll_wheel for a
+modifier that routes wheel input to another axis. The controller applies the same live scale
+and reports its actual consumption in device units. ScrollBar's delegate_scroll_input_to
+installs the viewport route and lets wheel and semantic scrolling over the rail reach it
+without the rail consuming an axis first. This preserves the viewport's modifier policy across
+content and chrome. The rail still owns pointer dragging and paging. Semantic ScrollBy remains
+unscaled. `scroll_to_index` asks a virtualized collection to
 materialize an item that has no bounds yet; `VirtualList` publishes its
 live logical item count and resolves the target through the same fixed/variable extent index used by
 layout. Custom virtual collections expose
@@ -1461,6 +1812,25 @@ effective handler. Numeric controls must also publish their real domain with
 `semantic_numeric_range`; native adapters never infer a `0..=1` range from a Slider or ProgressBar
 role. The standard normalized Slider and ProgressBar explicitly publish that domain.
 
+`Widget::semantic_value_text` publishes an independent static/reactive readable value, such as
+`25 start range` or a localized amount. `AutomationNode::value` retains its original numeric
+value and `numeric_range` retains its domain. AccessKit receives both NumericValue and the
+readable string, so spoken formatting does not change the type accepted by SetValue. The
+text alone creates no numeric value, inferred range, role, focus or setter. Native projection
+also retains the string on ProgressBar when its numeric value is absent or non-finite. This
+preserves authored indeterminate status in platform accessibility without exposing a numeric
+range for that state. Other numeric roles need a finite value to publish the companion text.
+Ordinary text values retain their own content.
+An explicit empty string is distinct from absence. `SemanticsHandle::clear_value_text` restores
+ordinary numeric presentation. Replacing/clearing a computed source publishes its replacement
+before dropping the old source outside the metadata borrow, preserving newer reentrant writes.
+The original number-only projection could not express formatted/endpoint text without erasing
+the numeric action contract. This separate channel fixes that missing capability at the native
+semantic boundary rather than repurposing a control name or description. This follows
+AccessKit's independent [string value](https://docs.rs/accesskit/latest/accesskit/struct.Node.html#method.value)
+and [numeric value](https://docs.rs/accesskit/latest/accesskit/struct.Node.html#method.numeric_value)
+contracts.
+
 DockWorkspace headers publish stable `dock-pane-header-{DockPanelId}` automation IDs, panel content
 uses the application's `dock-panel-content-*` IDs, the reserved destination uses
 `dock-drop-preview`, and splitters publish `dock-splitter-{DockNodeId}`. Header pointer drags freeze
@@ -1605,6 +1975,18 @@ replaces the jagged 1-bit masks with the smooth outline. Cursor creation preserv
 uses DWORD-aligned RT_CURSOR data. Tests check native bitmap dimensions/depth, hotspots,
 transparent margins, partial edge coverage, and a clear hand back in every shipped Grab CUR frame.
 
+### Protected text values
+
+`Widget::semantic_protected` / `SemanticsHandle::set_protected` declare a live password policy.
+Protected text values are redacted in automation snapshots using one bullet per UTF-16 unit;
+a numeric readable-value override is omitted while protected. The native accessibility adapter
+uses AccessKit's PasswordInput role for a protected TextField and also redacts manually authored
+snapshot values. Role-independent focus, disable, readonly and SetValue availability are preserved.
+Clearing/changing the declaration follows the existing metadata lifetime and publication rules.
+This is separate from `Text::obscured`: a composite root owns semantics while its child owns
+glyph layout. The component binds both to one state. The raw application value remains available
+to editing and successful form submission, never to protected accessibility output.
+
 ### Mixed selection and validation
 
 `semantic_indeterminate` publishes mixed checkbox state independently from `semantic_checked`.
@@ -1654,8 +2036,93 @@ Independent form controls publish ordered labels and descriptions with `semantic
 `semantic_error_message` relationship neither sets invalid state nor moves focus. Snapshots retain
 only published targets in the current semantic/modal domain, omit self references and deduplicate
 in declaration order; hidden, excluded, detached or background targets cannot leave dangling
-native IDs. Label/description relationships reach AccessKit directly instead of copying visible
-text into an unrelated accessibility name.
+native IDs. Label/description target IDs remain attached to the native AccessKit node.
+
+Component-managed label associations use `SemanticsHandle::set_associated_labels`. A committed,
+valid explicit label reference takes priority over these associations regardless of configuration
+order. Select `AssociatedLabelPolicy::NativeFallback` for an HTML-style control so its nonblank
+explicit name takes priority over associated Label widgets. Select `GeneratedReference` when the
+component generates a reference only in the absence of an authored declaration. An authored empty
+reference or one whose targets are missing suppresses generation and allows the ordinary name
+fallback. The snapshot checks declaration presence before filtering target IDs, because both
+states otherwise collapse to the same empty relationship. Label activation and focus associations
+are independent of the chosen name source.
+
+The public native bridge also resolves the current converted text of these declared targets:
+labelled_by takes priority over a weaker explicit fallback name, and described_by populates the
+platform description/HelpText. This fixes AccessKit's direct-label precedence and the Windows
+adapter's lack of automatic description traversal; it is a common bridge correction, not a
+component-specific screen-reader workaround. Target edits republish their unchanged owners in the
+same coherent tree update. Removing the relationship restores the authored fallback or clears help.
+Label roles store resolved text in their native text value; other roles store it in the label.
+
+Resolution reads semantic text, never painted glyphs, and preserves declared order and authored
+whitespace. An explicit empty semantic name is terminal; a container without a name or value reads
+its children. Related-label chains are followed, missing targets are skipped, cycles are cut,
+and protected text uses the already masked converted value. This is the native semantic graph
+contract, not a promise to implement every DOM accessible-name special case. Iterative traversal
+avoids a call-stack limit; per-build memoization is restricted to declared targets and excludes
+cycle-dependent results. No layout, font shaping, data loading or animation work is triggered.
+
+A button with authored visual content can opt into descendant text naming through SemanticsHandle
+set_name_from_descendant_text. The semantic snapshot projects visible passive Text descendants as
+native labels in structural order, including Text inside ordinary layout wrappers. It reads the
+logical text retained by measurement, without shaping or copying text during rendering. Explicit
+names and label references retain precedence. Hidden, excluded, obscured, and independently
+projected content never participates. Text outside an opted-in branch retains the ordinary
+explicit semantic declaration policy. This removes the need to duplicate visible button captions
+solely for the platform accessible name. Use set_excluded_from_descendant_text on an individual
+painted copy when its text is already declared by the owner. The opt-out affects passive text
+inference while explicit labels, interaction and automation identity keep their ordinary behavior.
+
+A text-bearing container can declare `set_name_from_content` to publish its own text as
+the prefix of a reference to its contents. With descendant inference enabled, passive text
+in the same semantic scope follows that prefix. The owner previously stopped inference
+at any declared name, treating its content-derived prefix as an explicit name.
+An explicit name still suppresses inference. The platform reads the container and its
+semantic descendants in order. It does not follow another label reference from inside
+that traversal, so an enclosed control can contribute its explicit name without reopening
+the containing label. Native and default fallback associations omit the named control's
+subtree, keeping the label independent of that control's current value. Generated references
+follow authored-reference traversal and can contribute a contained control's explicit name.
+The snapshot carries the selected policy through projection; previously all component-managed
+references shared the fallback exclusion, which removed part of a wrapped Switch's name.
+An unrelated control referencing the same label still reads its ordinary content. These
+owner-specific results are not cached as ordinary references.
+An explicit name on the container takes precedence over its contents. These rules fix
+loss of source information when both raw Label text and an authored name used the same
+terminal native text field. The shared snapshot records this provenance only for nodes
+that use it. Focus, action routing and exposed geometry are independent.
+
+Native name and description resolution can also use a directly referenced, live hidden
+element in the current published domain. Hidden roots and their authored text descendants
+supply text only. They carry no native object identity, geometry, actions, focus, or navigation
+relationship. Hidden text under an ordinary visible reference is skipped. Layout preparation
+keeps the real semantic handle available even if the element has never been painted. The
+resolver reads only referenced, eligible subtrees, masks protected values and preserves the
+position of each hidden name or description among visible references. This fixes the same
+visibility gate that previously discarded both the hidden node and the text reached by
+a reference. Modal boundaries, presentation-only retention, explicitly excluded widgets,
+and virtual logical ownership remain eligibility boundaries. HTML-style fallback labels
+follow the browser and use the visible associated labels. Explicit references on the same
+control still permit text from directly hidden targets.
+
+A native Table reads its first visible Caption child in semantic order. An authored name or
+usable label reference takes precedence. When one supplies the name, the caption supplies the
+description if there is no authored description reference. A caption that supplies the name is
+reserved for that purpose. This follows the
+[HTML table name and description mappings](https://w3c.github.io/html-aam/#table-element-accessible-name-computation).
+The accessibility bridge already resolved explicit text relationships, but previously ignored
+caption children when publishing the platform properties. Caption content now uses the same
+logical text reader, so edited content republishes the name or description without changing the
+table's identity. A hidden caption and captions inside nested tables cannot name the outer table.
+
+The platform bridge resolves Cell, RowHeader and ColumnHeader names from their visible semantic
+contents when an authored name and its references yield no usable text. Plain retained Text uses
+the component's descendant-text scope. A nested document table contributes its own name from an
+author or caption. Before this change the cell roles could expose their visible children while
+leaving the platform Name empty. The shared text resolver now publishes that name without
+creating an authored label relationship or changing focus, hit testing, or cell identity.
 
 `semantic_read_only` is live metadata, separate from enabled state and setter/command availability.
 `semantic_multiline` keeps the logical TextField role while publishing the native MultilineTextInput
@@ -1937,6 +2404,12 @@ a component-specific forwarding path is needed.
 
 ### Window pointer observation
 
+Native document selection uses one owner-scoped button observer and enables its move observer
+only for an accepted primary gesture. Host/user-select policy gates initiation, separately from
+programmatic membership. It adds no label focus target or duplicate local pointer handler.
+The document installs a single atomic Copy / Select all fallback pair at its real root; authored
+input actions and modal focus boundaries retain the existing command-routing priority.
+
 BuildContext::pointer_observer(owner, callback) returns a disabled PointerObserver. set_enabled
 opts into actual window mouse-move observations after ordinary target dispatch, including blank
 areas and portal gaps. It creates no hit surface and does not consume, forward or synthesize
@@ -1995,6 +2468,16 @@ A Table's explicit item_count is a row count, as for Grid, while List retains si
 Using Grid for every table changed the accessibility contract; these distinct roles fix that
 missing semantic primitive rather than adding component-specific aliases. The adapter regression
 checks all four roles, structural row metadata and absence of automatically invented actions.
+
+The semantic snapshot can also carry a table's dimensions and the logical positions of its
+visible rows and cells. Table layouts supply zero-based anchors and positive spans from their
+committed placement. The snapshot checks the declared bounds and structural ancestry before
+publishing these positions. Covered slots return the same cell identity, and row and column
+header queries return the respective semantic header identities whose spans cover the queried
+axis. Nested tables resolve their own slots. The AccessKit tree receives the resolved counts,
+indexes and spans. Accessible names and input behavior continue to come from the authored
+elements. The Windows adapter still needs Grid and Table provider support to expose the
+relationships to external UI Automation clients.
 
 
 SemanticRole::Image maps to the native Image role and keeps its alternative name. It does not
@@ -2242,3 +2725,131 @@ is independent. Other controller roles retain the ordinary owned-descendant requ
 Editable native inputs use `EditableComboBox`, preserving text/IME shortcut classification.
 Options use `on_activated_preserving_focus`; an ordinary `on_activated` registration would
 make them focusable and place them in the window's native focus traversal.
+
+
+### Native scrollbar press origin
+
+Both low-level scrollbar axes use `DragStarted::start_x/start_y` for the drag origin. The
+recognition `x/y` are the first move that crossed the threshold, not the pointer-down position.
+Using recognition coordinates consumed that first movement: identical complete thumb gestures
+produced different scroll distances depending on move event spacing. The fix selects the retained
+press coordinates at the axis adapter, with actual drag-algorithm tests for both axes, several
+recognition distances, intermediate positions and clamping. It is a root-cause correction, not a
+component-specific offset. Pure drag helpers take the typed drag event rather than an unused
+whole event context; native handlers still own dispatch, focus and capture.
+
+
+### Explicit global modal branches
+
+`InteractionHandle::set_modal_branch` declares a global surface such as a notification
+viewport. A live independent branch joins an active modal's pointer, programmatic-focus
+and accessibility domains. This fixes visible global notifications being omitted by the
+previous single-root semantic snapshot; it does not disable modal isolation or reparent
+widgets. The branch grants no focus/activation capability and does not move focus.
+Tab trapping, Escape ownership and the modal's lifecycle remain with the modal.
+
+The scene indexes only explicitly marked roots when native interaction metadata registers.
+Ordinary windows allocate no branch storage. Runtime policy changes request a redraw and
+stationary-pointer refresh without changing layout topology, shaping or retained paint.
+A snapshot with an active semantic boundary adds only live independent branch roots;
+unavailable roots and descendants, including hidden, disabled, detached, retired or
+presentation-only ancestry, never become accessible. Semantic-disabled metadata continues
+to disable actions without changing visibility.
+
+Nested branch roots are deduplicated. A branch cannot escape a modal opened inside that
+same branch: ancestors of the active boundary do not create an exception for its siblings.
+Clearing the declaration takes effect through shared live flags even before another
+registration frame, and actual node removal retires its sparse index entry. Independent
+roots retain existing semantics and relationships, with no invented wrapper nodes.
+
+Failed-first native Sonner acceptance reproduced a painted notification absent from the
+modal snapshot. Core regressions cover pointer/focus/semantic agreement, ordinary background
+exclusion, policy changes, removal, unavailable ancestry, nested branches and a nested modal.
+A real retained-widget regression checks initial false to mounted true and subsequent clear,
+using the public handle and scene-finalization path without changing layout topology.
+
+### Inherited policy for local native text surfaces
+
+TextSelectionPolicyReading::new(ctx, actual_widget) validates the actual native owner and keeps
+only its identity/window witness and a small cached policy. read(ctx) rejects foreign or retired
+owners before consulting that cache. Tree structure and the native selection registry revision
+invalidate it; stable paint/layout frames do not repeat ancestry lookup. No input handler,
+selection authority, native cleanup callback or BuildContext is retained by a policy reading.
+
+The reader and document selection share inherited host/style resolution. A local surface can
+read policy even when no selection document is installed. Document membership remains bounded
+by its declared root; local host policy follows the owner's native ancestry. Semantic ARIA roles
+do not imply host behavior. TextSelectionPolicy::allows_text_surface respects authored None,
+isolation and a native Button's passive-text default, including an explicit Text override.
+permits_pointer additionally preserves the existing Link/Alt initiation rule. This separates
+pointer/focus ownership from programmatic selection without creating a second policy engine.
+
+## Keyboard input updates existing visible focus
+
+Scene::prepare_keyboard_focus snapshots the starting raw keyboard owner, retires unavailable
+focus and emits a same-owner Focused notice on a pressed key without Control/Alt/Super. Shift
+does not suppress that modality change; releases and shortcut modifiers leave pointer modality
+unchanged. An already visible owner receives no duplicate notice, including autorepeat.
+FocusOrigin::KeyboardInput identifies this update separately from KeyboardNavigation { reverse }.
+related_target is the same owner and no synthetic Blur or focus transfer is emitted.
+
+This fixes pointer-click followed by Enter/Space leaving the native focus ring invisible.
+The normal UI keyboard path performs preparation before observers, key-capturing handlers,
+shortcuts and semantic activation. A reentrant modality callback may move or disable its owner;
+the ordinary transaction drains/propagates errors, then revalidates the captured raw owner.
+The originating payload must not be delivered or activated on the callback's new owner.
+
+This is shared native input policy, not an Accordion skin or animation workaround.
+The regression lives in scene/scene/focus/keyboard_input_tests.rs; the shadcn source/native
+part-style scene separately exercises pointer close followed by keyboard reopen and actual paint.
+The policy follows the primary references:
+[Selectors 4 focus-visible](https://drafts.csswg.org/selectors/#the-focus-visible-pseudo)
+and Chromium keyboard_event_manager.cc at 861ffbfabd58ded5869bb89b56b18779d2a31811,
+which updates keyboard modality before keydown dispatch when Control/Alt/Meta are absent.
+
+A pointer press on the current raw keyboard owner preserves its visible-focus modality and
+does not emit another Focused event. A real pointer focus transfer starts with pointer modality;
+explicit programmatic requests can still change the same owner's modality. Previously every
+same-owner press forwarded false through focus_events and incorrectly hid the keyboard cue.
+The regression exercises handle_pointer_down on the real owner, and the separate native shadcn
+action acceptance compares keyboard -> same-owner click -> other-owner click -> keyboard input
+with the official browser. This is an input-ownership root fix, not a component paint workaround.
+
+## Adjacent-edge corner normalization
+
+The root cause of shortened asymmetric corners was independent half-side clamping in Rect's shared
+resolver and quadrant-only immutable hit geometry. The resolver now validates effective values,
+computes the common adjacent-edge factor in f64 without allocation, and shares native corner
+containment. The rule follows
+[CSS Backgrounds 3, Overlapping Curves](https://www.w3.org/TR/css-backgrounds-3/#corner-overlap). This is a
+geometry correction, not a component offset or a glyph/raster workaround. Empty, subnormal and f32
+extreme dimensions retain checked semantics. Uniform radii and explicit pills keep their former
+silhouettes. Paint is pinned to Tileink `0b49feec65b1cccf210d8adadc2ddba2ffc98311`,
+which applies the same non-quadrant geometry to fills, strokes, clips, shadows and glass.
+Its independent GPU oracle passed on DX12 and Vulkan, and all 1,712 SVG outputs matched
+the same-machine baseline. See its `docs/native/css-corner-validation/report.json` for
+raw validation results. Metal device acceptance remains open.
+
+SDK acceptance: 2241 Release tests and 4 doctests passed, followed by
+formatting and strict workspace/all-target Release Clippy. Three new regressions
+failed on the old implementation before the fix; the complete Rect suite also passes.
+
+### Logical rounded border reads
+
+Rect::resolved_border_radius returns the current fitted logical surface radii after layout.
+Custom decorations use the same resolver as the surface and do not reconstruct radius from the
+authored value or from a transformed world-space rectangle. The read includes pill sizing and
+active native style, and runs before target pixel snapping. The regression covers asymmetric
+edge normalization, live input replacement, and capsule resizing without changing the source.
+
+### Parent decorations between child paint phases
+
+Dynamic hosts keep explicitly positioned zero-layer children above ordinary flow siblings.
+Negative and positive paint layers keep their existing order. Attachment opts in because its
+source root is positioned. The normal child paint projection also drives hit testing, while
+focus, layout and the structural sequence retain authored order.
+
+A local decoration can paint between the two child ranges. Each range uses the declared
+padding-box clip in a distinct retained layer so the decoration stays outside the child clip.
+Nested host opacity, glyph paint and explicit promotion are kept atomic by the phase renderer.
+The ordinary rendering path retains its prior layout and portal traversal.

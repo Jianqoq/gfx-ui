@@ -151,15 +151,22 @@ pub(crate) fn publish<W: Widget + StyleExt + ?Sized>(
     if observes_layout {
         source.publish_layout(source.measure_layout(tree)?);
     }
-    let transform = base.world_transform();
-    if !widget.is_visible() || base.inverse_world_transform().is_none() {
-        source.snapshot.set(None);
-        return Ok(());
-    }
-    let border = tree.layout(widget.id())?.border;
+    source.snapshot.set(if widget.is_visible() {
+        geometry_from_base(base, tree.layout(widget.id())?.border)
+    } else {
+        None
+    });
+    Ok(())
+}
+
+pub(crate) fn geometry_from_base(
+    base: &super::base::ElementBase,
+    border: taffy::Rect<f32>,
+) -> Option<ElementGeometry> {
+    base.inverse_world_transform()?;
     let (width, height) = base.get_size();
-    source.snapshot.set(Some(ElementGeometry {
-        transform,
+    Some(ElementGeometry {
+        transform: base.world_transform(),
         border_box: Rect::new(0., 0., width.into(), height.into()),
         padding_box: Rect::new(
             border.left.into(),
@@ -168,6 +175,5 @@ pub(crate) fn publish<W: Widget + StyleExt + ?Sized>(
             (height - border.bottom).max(border.top).into(),
         ),
         clips_children: base.clips_children(),
-    }));
-    Ok(())
+    })
 }

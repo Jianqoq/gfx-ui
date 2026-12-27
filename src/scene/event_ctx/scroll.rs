@@ -1,5 +1,10 @@
 use super::EventCtx;
-use crate::interaction::component_event::{ScrollBy, Wheel};
+use crate::{
+    ids::ElementId,
+    interaction::component_event::{Focused, ScrollBy, Wheel},
+    scene::scene_ctx::PresentationFrame,
+};
+use peniko::kurbo::{Rect, Vec2};
 
 fn consume_axis_delta(remaining: f32, consumed: f32) -> f32 {
     if !remaining.is_finite()
@@ -54,6 +59,32 @@ impl EventCtx<'_, ScrollBy> {
     /// Opposite-direction and non-finite values are ignored; over-consumption clamps to zero.
     pub fn consume_delta(&mut self, consumed_x: f32, consumed_y: f32) {
         self.consume_scroll_delta(consumed_x, consumed_y);
+    }
+}
+
+impl EventCtx<'_, Focused> {
+    /// Project the focused border box into this scroll plane after any inner reveals.
+    pub fn focus_reveal_bounds(
+        &self,
+        frame: &PresentationFrame,
+        reference: ElementId,
+    ) -> Option<Rect> {
+        frame.projected_border_bounds_in(self.event.id, reference, self.focus_reveal_translation)
+    }
+
+    /// Apply the actual local displacement of the focused content to later ancestor observers.
+    pub fn project_focus_reveal(
+        &mut self,
+        frame: &PresentationFrame,
+        reference: ElementId,
+        displacement: Vec2,
+    ) {
+        if let Some(window_delta) = frame.vector_to_window(reference, displacement) {
+            let total = self.focus_reveal_translation + window_delta;
+            if total.x.is_finite() && total.y.is_finite() {
+                self.focus_reveal_translation = total;
+            }
+        }
     }
 }
 

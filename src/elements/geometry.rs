@@ -6,14 +6,15 @@ use crate::{
     rendering::backend::{SdfTriangle, kurbo::Point},
 };
 
-/// Shared pointer routing for leaves. Each primitive owns its shape and edge convention.
+/// Shared pointer routing for leaves. Positioned overflow clips depend on the point,
+/// even when the primitive's own shape and the incoming clip both contain it.
 pub(super) fn hit_test_leaf(
     widget: &impl StyleExt,
     result: &mut BoxHitTestResult,
     pos: (f32, f32),
     clip_region: Option<&ClipRegion>,
 ) -> crate::errors::Result<bool> {
-    if !widget.can_target_pointer(result)
+    if !widget.can_target_pointer_at(result, pos)
         || !widget.contains_point(pos)?
         || clip_region.is_some_and(|clip| !clip.region.contains_point(pos.0, pos.1))
     {

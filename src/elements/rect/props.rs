@@ -212,20 +212,26 @@ impl Default for BorderWidths {
 #[derive(Clone)]
 pub struct RectProps {
     pub(crate) color: Variable<Brush>,
+    pub(crate) color_space: crate::motion::StyleColorSpace,
     pub(crate) background_clip: VariableCell<super::BackgroundClip>,
     pub(crate) opacity: VariableCell<f32>,
     pub(crate) border_radius: VariableCell<BorderRadius>,
     pub(crate) border_radius_mode: super::BorderRadiusMode,
+    pub(crate) pixel_snap_grid: super::RectPixelSnapGrid,
     pub(crate) border_widths: BorderWidths,
     pub(crate) border_widths_source: Option<VariableCell<BorderWidths>>,
     pub(crate) border_color: Variable<Brush>,
+    pub(crate) border_color_space: crate::motion::StyleColorSpace,
     pub(crate) border_style: VariableCell<super::BorderStyle>,
     pub(crate) shadows: Option<Box<Shadows>>,
     pub(crate) ring: Option<super::ring::Ring>,
+    pub(crate) outlines: Option<crate::var::Variable<Vec<super::RectOutlineLayer>>>,
     pub(crate) liquid_glass: VariableCell<LiquidGlass>,
     pub(crate) liquid_glass_enabled: bool,
     pub(crate) backdrop_blur: Option<VariableCell<f32>>,
+    pub(crate) backdrop_saturation: Option<VariableCell<f32>>,
     pub(crate) motion: Option<Box<crate::motion::Visual>>,
+    pub(crate) transition_paint: Option<Box<super::transition::TransitionPaint>>,
     pub(crate) devtools_style: Option<Box<super::DevtoolsRectStyleOverrides>>,
     pub(crate) base: ElementBase,
 }
@@ -233,6 +239,7 @@ pub struct RectProps {
 impl RectProps {
     pub fn bind_brush_state(&mut self, brush: &State<Brush>) -> &mut Self {
         self.color = brush.into();
+        self.color_space = crate::motion::StyleColorSpace::Srgb;
         self
     }
 
@@ -252,19 +259,25 @@ impl Default for RectProps {
     fn default() -> Self {
         Self {
             color: Brush::Solid(Color::rgba(0, 0, 0, 0.0)).into(),
+            color_space: crate::motion::StyleColorSpace::Srgb,
             background_clip: super::BackgroundClip::default().into(),
             border_radius: BorderRadius::default().into(),
             border_radius_mode: super::BorderRadiusMode::Fixed,
+            pixel_snap_grid: super::RectPixelSnapGrid::default(),
             border_widths: BorderWidths::default(),
             border_style: super::BorderStyle::default().into(),
             border_widths_source: None,
             border_color: Brush::Solid(Color::rgba(0, 0, 0, 0.0)).into(),
+            border_color_space: crate::motion::StyleColorSpace::Srgb,
             shadows: None,
             ring: None,
+            outlines: None,
             liquid_glass: LiquidGlass::default().into(),
             liquid_glass_enabled: false,
             backdrop_blur: None,
+            backdrop_saturation: None,
             motion: None,
+            transition_paint: None,
             devtools_style: None,
             opacity: 1.0.into(),
             base: ElementBase::default(),

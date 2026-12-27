@@ -118,6 +118,7 @@ mod tests {
             idle: true,
             roots: vec![AutomationNodeId(1), AutomationNodeId(2)],
             nodes: vec![node(1, "status", "Ready"), node(2, "count", "3")],
+            ..Default::default()
         };
         let targets = [
             AutomationWaitTarget::new(AutomationSelector::by_id("status")).value("Ready"),
@@ -141,6 +142,7 @@ mod tests {
             idle: true,
             roots: vec![duplicate.id, second.id],
             nodes: vec![duplicate, second],
+            ..Default::default()
         };
         let targets = [
             AutomationWaitTarget::new(AutomationSelector::by_id("missing")),

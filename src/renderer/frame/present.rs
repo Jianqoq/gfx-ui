@@ -33,6 +33,7 @@ impl Renderer {
         // Commit damage only after submission. Timeout/occlusion must retain the previous bounds
         // so the next successful frame still clears them.
         self.last_overlay_bounds = recorded.overlay_bounds;
+        frame.scene.presented_foregrounds = recorded.foregrounds;
         self.last_presented_viewport = self.surface;
         self.has_presented = true;
         let screenshot = pending_screenshot

@@ -2,6 +2,53 @@
 
 Rules for reactive data flow, theme bindings, layout updates, and out-of-flow UI.
 
+## Positioning coordinates
+
+Taffy 0.15 records the origin of an absolute or fixed node in its containing
+block's coordinate system. Native ownership remains on the declared parent.
+Use LayoutNode::location_in_parent when accumulating origins along native
+parents. Its ordinary in-flow path reads the existing location. The out-of-flow
+path walks only to the containing block and accounts for already-hoisted
+ancestors. This keeps scene presentation, input, accessibility and transform-free
+layout reads in agreement without introducing another layout tree. Transform-free
+geometry reads stop at an independent window layout root. Their root ID identifies
+the coordinate basis for scroll intersections. Motion uses the same origin for the
+layout animation target, including changes to a static wrapper's margin.
+
+Use LayoutNode::layout for unmodified Taffy geometry. The corrected origin
+fixes the double-counted offsets under static wrappers. Coordinate ancestry
+uses the containing block for absolute and fixed nodes and the native
+parent for in-flow nodes. It ends at an independent window layout root.
+This ancestry is distinct from widget ownership, which still drives
+event ancestry and explicit native subtree clips.
+
+### Positioned overflow clipping
+
+Rect::clip_positioned_overflow opts a padding box into the CSS containing-block
+rule. An absolute or fixed descendant skips the intervening clip owners when
+its containing block lies farther out. The eligible clips apply to that node
+and its ordinary descendants until the position chain changes again. Hit and
+paint use the same rounded padding geometry, with horizontal and vertical
+corner values inset independently. Logical paint order and event parents are
+preserved. Explicit native child clips continue to cover ordinary native
+subtrees, including positioned descendants. A component surface can select
+positioning ancestry for its standard clip_children switch via
+Rect::clip_children_follow_positioning. This keeps the caller's enable/disable
+override on the same boundary and leaves the unconditional semantic clip flag
+reserved for ownership clipping. The low-level Rect::clip_positioned_overflow
+call still allows explicit ownership and positioning clips to coexist.
+Unchanged scene geometry reuses the clip chain. Adjacent retained paints under
+the same clip share its layer until a different clip, ordinary draw or effect
+changes the painter order.
+
+Scene adapters can read `SceneCtx::clipped_window_bounds` while presenting a widget. It
+intersects logical window-space bounds with the effective positioned overflow clips, explicit
+ancestor clips and the viewport. This exposes the existing scene calculation to floating
+reference adapters at the source, where the clip chain is available. Rectangular edge contact
+is retained for Motion viewport entry. Applications that need visible reference area check
+the returned rectangle's area. Portal clip resets and singular transforms follow the same
+rules as the existing scene traversal.
+
 ## State (Reactive State)
 
 Prefer `State` types to drive UI. Avoid imperatively walking child elements in event callbacks to update properties.
@@ -40,16 +87,46 @@ existing paint transform. This is a measurement root-cause fix, not a component 
 
 Intrinsic text respects Taffy's available-space mode. Min-content shapes a wrapping buffer at
 zero available width so the chosen word/glyph policy determines its smallest soft-wrap unit;
-max-content remains unconstrained and definite widths remain definite. Non-wrapping Text stays
+max-content remains unconstrained and definite widths remain definite. TextWrap::BreakWord uses
+emergency wrapping only at definite widths. Its min-content contribution measures ordinary word
+breaks from the same shaping cache, with isolated scratch rows. This preserves whole-word grid
+and flex contributions and keeps retained paint, caret and selection geometry intact. The intrinsic
+result is cached with the current measure context and retired by text/style changes. This fixes
+the earlier coupling between emergency breaks and intrinsic width without changing Taffy.
+
+Non-wrapping Text stays
 unconstrained in every intrinsic mode. Treating min-content as max-content inflated auto grid
 tracks and let long Alert descriptions escape their parent; this fixes measurement rather than
 forcing component-specific zero minimum widths or clipping overflowing text.
+
+`BuildContext::track_intrinsic_inline_sizes` opts a live widget into retained subtree width
+measurement. After layout, read its min-content and max-content border-box widths through
+`LayoutNode::intrinsic_inline_sizes`. These use an indefinite containing block independent of
+the width ultimately assigned to the widget. Disabling tracking or retiring the widget drops
+the results. A change that dirties a tracked subtree's layout invalidates both measures.
+
+The query uses the same official Taffy algorithms and native leaf measurement as a real layout.
+It uses a temporary layout result store, Taffy cache and text measurement snapshots. An
+intrinsic pass must preserve committed positions and the text rows used by presentation and
+interaction. This lets shared-column components use both width contributions without deriving
+intrinsic requirements from their previously assigned column widths.
 
 Text shaping features are gfx-owned model state. `FontFeatures` stores one value per four-byte
 OpenType tag and converts to the shaping backend only at the text-system boundary. Every Text
 shaping path (measurement, retained text, and Tileink text) must use the same `TextAttr` feature
 set. Use `FontFeatures::tabular_numbers()` for changing numeric columns; do not switch those values
 to a monospace family to stabilize width.
+
+`TextStyle::fallback_locale` sets the locale for a font family's preferred
+script matching. The nearest declaration wins through the same retained text
+style ancestry as family and weight. Without a declaration, Text uses its
+window's existing fallback locale. A locale update restores the authored buffer
+attributes before choosing physical faces again. Both displayed text and direct
+measurement use that selection. Other Text leaves keep their own scopes, and
+all scopes reuse the same database, text source, and selection ranges.
+The locale applies to the selected family's preferred fallback policy, while
+unhandled scripts still use the normal font system path. This fixes fallback
+selection for localized subtrees without recasting the window font system.
 
 Editable `Text` has explicit content authority. `mark_edited` makes the Cosmic Text buffer
 authoritative until the content property changes. It must retire any older pending
@@ -63,6 +140,26 @@ separate paint invalidation survives until a visible, non-zero-area render rebui
 Hidden or zero-area labels must not repeatedly reset shaping or invalidate Taffy's measurement
 cache merely because they have not painted yet.
 
+Password presentation is an opt-in core Text policy, `Text::obscured`. The original buffer
+remains the authoritative editable value, including UTF-8 cursors and exact line endings.
+Only obscured text allocates a derived mask buffer; ordinary labels allocate no mask buffer,
+and ordinary selection/editing allocates no second glyph buffer. Prepared flow retains copied
+visual glyph arrays only when a balance/clamp projection is needed. Content/style changes rebuild
+the mask, while cursor movement reuses it. Measurement, glyph paint, inline/range boxes, clamp
+markers, caret and pointer hits all address that same prepared display. Visual password bullets
+represent grapheme clusters, independently of the UTF-16 accessibility mask. Hit/motion mapping
+retains real UTF-8 and grapheme boundaries, with
+one hidden word per logical line. Reveal/conceal preserves the source, handle and selection.
+Selected-text/clipboard extraction is unavailable immediately while obscured, including explicit
+selection groups. The raw editing/get_buffer interface deliberately remains application-readable;
+this is a presentation policy, not encryption. A component must also mark its *semantic owner*
+protected; masking a child alone does not author accessibility for a separate root.
+This fixes the missing core source/display seam rather than overlaying bullets on original glyphs.
+The visual/accessibility distinction is independently established by official Input screenshots,
+keyboard/pointer captures and Chromium's [SecureText implementation](https://github.com/chromium/chromium/blob/main/third_party/blink/renderer/core/layout/layout_text.cc).
+A pending obscure write cannot fall back to original glyphs before preparation; the display is
+empty until its safe mask is prepared. A failed-first regression covers that between-frame policy.
+
 `Text` also owns glyph hit testing, cursor ranges, selection highlight geometry, and selected-text
 extraction. Call `text.selectable(ctx)` during event setup for a standalone read-only text surface;
 it installs pointer drag selection plus scoped `edit.copy` and `edit.select_all` commands. Editable
@@ -73,6 +170,184 @@ its paint is hidden so an Input-specific menu command can still copy after focus
 Text creates this selection state, command set, paint state, and its reactive color watcher only
 when `selectable`, `selection_handle`, or `selection_color` first opts in; ordinary labels retain no
 dormant selection allocations.
+
+`TextSelectionGroup` projects one ordered logical range onto existing `TextSelectionHandle`s.
+Members supply their actual native IDs, authored order and the separator before each text fragment;
+blockified flex items use LF, while inline continuations may use an empty separator. Literal
+boundaries participate even between empty endpoint fragments. `TextSelectionSeparator::AfterText`
+emits an atomic box's trailing break only when its preceding fragment contributes selected text;
+plain concatenation or trimming all newlines cannot preserve those different browser cases. The model
+shares the original shaped buffers, native hit transforms and leaf highlight paint. It never creates
+a shadow text buffer, focus surface, event handler or animation clock. Hosts own membership,
+selection policy and input/command routing; the model does not infer browser layout boundaries.
+
+Endpoint validation is atomic and uses live UTF-8 cursor boundaries. Member replacement preserves
+endpoints only for surviving native buffers, clears retired highlights, and leaves retained leaf
+ranges untouched. Content mutations require `reconcile()`: invalid endpoints clear instead of being
+silently moved. Range changes touch only the old/new member intervals. Selected-text Strings are
+materialized only for extraction/copy; pointer availability checks use live cursor boundaries.
+All state borrows end before leaf notifications; publication generations
+and inherited unfinished projections ensure a reentrant range/member change wins without leaving
+old disjoint highlights behind. Dropping the final group releases its paint authority and clears
+its owned ranges. This fixes shared cross-node selection ownership rather than adding per-component
+selection ranges or duplicate glyph geometry.
+
+The group's primary-pointer transaction reuses those prepared native glyph hits. The host supplies
+a real member and applies its selection policy; the model never infers HTML tags or adds another
+focus target. Shift retains the anchor, double press retains whole words, and triple press retains
+logical lines across member boundaries. Pointer release ends the gesture while preserving repeated
+clicks; cancellation also retires that sequence. Range/member publication generations and pointer
+epochs prevent reentrant callbacks from reviving an older drag. Unchanged ranges do not republish
+leaf paint. Pointer moves neither copy selected text nor invalidate shaping/layout.
+
+Selection command availability is initialized when its native handle opts in and refreshed from
+valid cursor endpoints. Newline-only content is real selectable text, including CRLF; testing
+only for nonempty line strings incorrectly disabled Select all. Copy checks no longer construct a
+selected-text String on every pointer update. These fix initialization, semantics and drag-path
+allocation at the shared native handle, not in individual components.
+
+`TextSelectionGroup::commands()` lazily creates stable native Copy / Select all actions. A host
+registers these through `BuildContext::register_fallback_command` on the actual document root;
+this adds no text focus target or raw/global keyboard handler. Command handlers retain a weak
+selection authority, and the final group drop disables retained actions and clears highlights.
+Availability derives from live UTF-8 endpoints and rendered separator semantics without creating
+selected-text Strings, shaping glyphs or changing layout. Leaf and command observers may replace
+the range or membership during publication; the newer generation wins. Reconciliation refreshes
+Select all even when the current range is absent: the previous early return correctly skipped
+leaf paint but incorrectly left empty-to-populated document commands disabled. That is a root
+state-reconciliation fix, not a polling or rendering workaround.
+
+### Native document selection
+
+Install `TextSelectionDocument::new(ctx, root)` once on the actual application root. Repeating
+the call on the same root returns the existing authority; another live root is rejected.
+The native root owns its lifetime, independently of retained application handles. Preparation
+admits ordinary Text in real authored tree order after the whole root has prepared. Creating an
+editing handle, enabling editing, or explicitly calling standalone `Text::selectable` retains a
+separate native selection authority. Text outside an opted-in document still allocates no
+selection state.
+
+Membership tracks topology, rendered visibility and inherited selection declarations. It does
+not infer HTML tags from ARIA roles. `provide_text_selection_host` records intrinsic Button,
+Link or Isolate behavior. `provide_text_selection_style` supplies independent authored Text,
+None, All and fragment-boundary fields. Style replacement preserves the intrinsic host kind.
+An explicit descendant Text overrides an ancestor None. An explicit inherited Text permits
+button text selection. An ordinary linked anchor requires Alt to initiate character selection.
+Isolated editing subtrees stay excluded. Native fragment boundaries default to LF, and explicit inline or
+AfterText declarations preserve the shared range model's separator semantics.
+
+An All declaration supplies the complete source subtree as one pointer range. The
+outermost consecutive All owns an inherited or nested All; explicit Text and None end
+that chain. Clicking or dragging onto an eligible prepared text member expands the
+endpoint to both ends of that scope. Selectable explicit Text descendants contribute
+when the outer scope is selected and still support ordinary selection from their own
+hits. None and isolated members remain excluded. The ordinary Alt gesture on a linked
+anchor keeps character selection inside a linked All scope.
+
+Atomic endpoints are indexed in the existing authored-order membership preparation.
+Policy and structure changes refresh that index, while pointer movement looks up the
+first and last live text members and uses their existing buffers. Programmatic ranges
+retain their supplied endpoints. The root cause was that the native pointer model only
+expanded hits to characters, words or lines and had no authored subtree boundary.
+[Chromium selection expansion](https://github.com/chromium/chromium/blob/main/third_party/blink/renderer/core/editing/selection_controller.cc#L92-L110)
+
+A native press can hit container padding instead of a Text node. Document preparation
+indexes each containing node's ordered descendant members and its effective pointer policy.
+On such a press, the nearest eligible prepared caret in that subtree provides the endpoint.
+Its existing line geometry, affinity and transform keep both horizontal edges correct in
+bidirectional text. All uses the actual hit owner's scope, including its padding. A None
+surface cannot borrow permission from a descendant with an explicit Text override.
+Candidate lookup happens at a non-text press. A move uses the real hit Text, a cached All
+container range, or the last member across a gap. Stable frames and pointer moves do not
+scan container contents. The root cause was requiring the native hit ID to be a Text member
+even when the container had eligible text and the caret could be resolved from its padding.
+
+When a single press lands inside an existing range through an All scope, retain the
+range until the stationary primary release. A move, cancellation or superseding
+range invalidates the pending clear. This avoids restarting an already selected range
+on mouse down. Shift permits trimming within the existing range and closes over
+an All boundary when extending past it. [Chromium pointer and Shift selection](https://github.com/chromium/chromium/blob/main/third_party/blink/renderer/core/editing/selection_controller.cc#L276-L304)
+
+Readings cache topology and declaration revisions. Stable frames do not rebuild membership,
+republish leaf selection, reconcile sources or cancel held gestures. Known source edits are
+batched separately from structural membership: `reconcile_members` updates only affected selected
+leaves in authored order, deduplicates IDs and ignores retired owners. Invalid endpoints still
+clear an invalid range. Its source-ID buffer retains capacity across frames. Pointer movement
+continues to use prepared glyph hits without shaping or materializing copied text.
+
+Hidden or unmounted members retire their highlights and preserve surviving endpoints.
+Owner teardown retires commands and pointer observers even when application handles survive;
+cleanup checks the exact lease identity. Local Text event teardown preserves document-owned paint:
+the pointer/command authority belongs to the actual root, so removing unrelated leaf handlers must
+not hide its range. A failed-first regression covers that ownership boundary. Standalone opt-in likewise transfers authority only after both authored commands install.
+A failed registration keeps the existing document range and command tier intact.
+Copy and Select all register atomically: a conflict
+in the second default must not leave the first registration behind. Failed-first regressions
+caught partial command registration, cleanup taking another document, and authored style
+replacement erasing the native host. These are root ownership fixes.
+
+Explicit `Text::selectable` retains independent selection. Read-only component text can use
+`Text::selectable_when_standalone` to use a surrounding document's policy, including
+`user-select:none`. Outside that document it retains local selection. The
+fallback publishes its local focus and pointer capabilities with its Copy and Select All
+commands. Attaching to the document withdraws those capabilities and removes just those
+authored command definitions, since even a disabled authored command could shadow the document
+fallback. Both modes share the same range, glyph geometry and paint.
+
+Rich spans with authored vertical typography compose each span's half-leading
+with the owning Text strut before taking the maximum extent above and below the
+baseline. The prepared layout shares that line box with measurement, painting,
+selection and caret geometry. Combining font ascent and descent before choosing
+the line height made a centered Badge with 14 px and 22 px text at 28 px leading
+measure 28 px. The composed line measures 31 px. The prepared row retains the
+shaped glyphs and their true overflow. Ordinary text
+uses the existing uniform baseline path.
+
+Explicit selection ink colors existing underlines within the selected span of
+each visual row. An underline may extend past the selection background while
+still belonging to that row. Glyph highlights and underline spans use the same
+horizontal edges. Paint splits the existing stroke into disjoint intervals so
+transparent selected ink and translucent brushes keep their intended coverage.
+Underlines previously recorded their original brush across the entire stroke
+after glyph selection had already applied the selected foreground.
+
+Inherited text style can supply selection background and foreground colors.
+The renderer applies them in paint after resolving the same native ancestry
+as the other text declarations. A leaf brush set by the caller has priority,
+even when its value equals the handle's original color. A background-only
+override keeps the original span ink. Clearing explicitly authored foreground
+also restores span ink. Range paint defaults do not change glyph layout,
+caret geometry, pointer membership or copying. With no visible paint range the
+default foreground does not allocate retained glyph paint or split underlines.
+Previously each selection handle started with one unconditional opaque blue
+brush, so a component could not supply inherited defaults to its authored
+children without rewriting their local settings.
+
+An inactive selection palette is optional. The native window focus event
+chooses between active and inactive colors only while recording paint. A focus
+transition keeps existing cursors, ranges and source ownership. The active
+window's focus state is copied into an isolated capture of its widget. Without
+an inactive palette, existing selection brushes paint identically on both
+sides of the transition. Previously focus loss canceled input transactions but
+had no paint authority over a retained text selection.
+
+An inherited selection-only underline is drawn beneath the glyphs only
+where real text is selected. It uses the same prepared baseline and snapped
+horizontal edges as the selection and intersects the text's content clip.
+A synthetic line-end highlight gap may carry background paint without adding
+a decoration to nonexistent text. The added stroke does not replace the
+source underline, shape again, or change what Copy returns.
+
+Independent window layout roots are physical selection boundaries. An authored All or None
+on the logical owner does not extend into its body-mounted Portal. The document still owns
+the floating text and places its fragments after the ordinary source in Copy order. Nested
+Portals precede their enclosing Portal, followed by later sibling Portals, matching the
+pinned source fixture. Attached render-only portals keep their ordinary ancestry.
+Mounted surfaces retain their insertion position when logical owners reorder.
+New physical roots append after the surviving surfaces.
+Layout-root changes invalidate the same document and local policy caches even when logical
+parents and member IDs remain stable. The root cause was reusing the logical event tree
+directly for CSS selection ancestry and for the order of copied fragments.
 
 `Input::password(true)` is an explicit single-line password policy. The retained display/shaping
 buffer and semantic value contain one bullet per Unicode scalar, while edit transactions use a
@@ -86,9 +361,12 @@ an encryption or OS-vault API. Configure it before populating a sensitive value.
 Double-press word rules return a nonempty UTF-8 range containing the hit character, or `None`
 to leave the cursor collapsed. Invalid ranges return through `pointer_pressed` and the ordinary
 input error boundary; they never select a different Unicode word as a fallback. The press commits
-its click sequence only after validation. Rules run against a text/policy snapshot outside internal
-borrows; resetting or reconfiguring the selection inside a rule retires that pending press. This
-fixes the invalid-rule and callback ownership boundaries rather than repairing the rule's output.
+its click sequence only after validation. Custom rules run against a stable line snapshot outside
+internal borrows. Replacing the rule or editing its source invalidates the answer before range
+validation/publication, including when a group owns the click sequence. Default Unicode/separator
+queries read the prepared line directly without cloning it. Resetting or reconfiguring the
+selection inside a rule also retires the pending press. This fixes callback ownership rather than
+repairing a rule's output or allowing an old answer to override newer text/policy.
 
 `State::revision()` and `StateCell::revision()` expose a source-local publication counter shared by
 clones. It advances after committing a write and **before** observer delivery or batch enqueue,
@@ -365,6 +643,89 @@ clipping and hit testing still perform full validation independently of widget d
 
 ## Layout
 
+`StyleExt::box_sizing` binds Taffy's existing border-box or content-box policy through the
+ordinary layout property path. The default is border-box. A content-box size excludes
+padding and border from the authored dimensions, constraints and flex basis. The committed
+geometry reader still exposes the actual border and padding boxes. This fills a missing
+native authoring property while keeping the stock Taffy sizing algorithm.
+
+`StyleExt::align_content` binds content-group alignment through the ordinary layout-property
+path. In block formatting, `SAFE_CENTER` centers content that fits and starts overflowing
+content at the block start. This exposes the existing Taffy block alignment separately from
+the inline distribution and item alignment settings.
+
+Assigning a static value equal to a bound layout property's current value retires the
+subscription while preserving the committed geometry. Equality suppresses invalidation and
+stable static values allocate nothing. The shared setter previously returned before retiring
+the binding, so a later change from the old source still affected visibility and box sizing.
+
+### Visibility with layout participation
+
+Use `Widget::paint_visibility(PaintVisibility::Hidden)` to suppress a box's paint and
+pointer targeting while retaining its size, placement, and overflow geometry. The default
+`Inherit` uses the physical parent's committed policy. A child with `Visible` can paint
+and receive input inside a hidden parent, including the parent's clips and transforms.
+Independent window layout roots begin a new paint-visibility ancestry. The policy retires a
+focused owner that becomes hidden and omits the hidden node from ordinary semantic navigation.
+It still traverses descendants so their explicit visibility can be respected.
+
+The policy commits during scene projection. Reactive updates schedule a redraw and recheck
+pointer boundaries without rewriting Taffy styles. Use `StyleExt::visible(false)` or
+`Display::None` to remove a box from layout.
+
+### Inline-size containment
+
+`StyleExt::contain_inline_size` opts a horizontal layout box into inline-size containment.
+Its intrinsic width comes from its own constraints, padding, border, and explicit tracks.
+Child content still participates in block sizing, positioning, overflow, and paint.
+When the parent has already assigned a width, layout uses that width directly.
+The native layout adapter runs the official Taffy algorithms with an empty child view for
+intrinsic inline measurement and restores the normal child view before real layout.
+It retains Taffy's topology and measurement caches. The first opt-in clears stock layout
+caches once so cached results cannot outlive the geometry store that produced them.
+A tree that has never opted in continues to use the stock Taffy runner.
+Both paths use the official Taffy 0.15.1 hidden out-of-flow rounding semantics.
+
+### Intrinsic block measurement
+
+`BuildContext::track_intrinsic_block_size` opts a subtree into a separate content-height query.
+It uses the owner's committed border-box width and an indefinite block constraint. The scratch
+layout uses the official Taffy algorithms with independent caches and leaf measurement contexts.
+This gives shared layout allocators a natural height even when the same subtree uses a definite
+height to resolve its descendants in the visible pass. Feeding that visible height back into the
+allocator creates a sizing cycle.
+
+The query runs after committed layout. It reuses its sample until the subtree is dirtied or its
+used width changes. `LayoutNode::intrinsic_block_size` reads the sample. Opting out or retiring
+the owner releases the cached entry. Ordinary trees keep the existing layout path.
+
+`BuildContext::track_intrinsic_block_size_at_width` supplies an independent border-box width
+for the same scratch query. This keeps the natural height at a formatting width that differs from
+the presented width, as required when table columns collapse. Receiving a new presentation width
+does not invalidate a fixed-width sample. A changed query or dirty subtree replaces the sample.
+The query leaves the committed geometry and prepared text unchanged.
+
+Some formatting contexts need an indefinite block percentage basis even when decoration or
+siblings give a box a used height. `BuildContext::set_indefinite_child_block_basis` projects
+auto height, minimum, and maximum for percentage declarations on direct in-flow children.
+The projection preserves authored styles and reads the current physical children on each layout.
+Only nodes whose effective projection changes invalidate their cached layouts.
+
+### Anonymous inline runs in block containers
+
+`BuildContext::set_block_inline_layout` opts a block container into grouping its adjacent
+in-flow inline boxes between block children. A native block otherwise gives each inline widget
+its own block row. The projection supplies anonymous Taffy rows to both committed layout and
+scratch intrinsic measurement. Hidden and absolutely positioned children stay under the native
+containing block and do not break the adjacent run. The rows inherit inline direction and
+justification and support optional wrapping and a minimum run height. They group native atomic
+widgets and text boxes. They do not implement a browser's shared text formatting context or
+per-line struts across wrapped native widgets.
+
+The rows exist only in physical layout. Node identity, child order, accessibility and input
+use the authored tree. A child style or attachment change dirties the group's physical cache.
+After rounding, coordinates are exposed relative to the authored parent. Removing the policy or
+retiring its owner releases the anonymous rows and retained layout results.
 
 ### Generated visual placement slots
 
@@ -547,9 +908,30 @@ Do not forward the viewport's PixelGrid into SvgOptions: a 24-unit, 2-unit-strok
 pixels must keep its 4/3-pixel stroke at 1x. Integer glyph fitting made it about 29% lighter than the
 browser. This is a root policy fix, not a component-specific thicker stroke or a disabled viewport
 alignment. Intentional glyph fitting remains available on native Icon and direct Tileink drawing.
+
+`Rect::pixel_snap_grid(RectPixelSnapGrid::Layout)` fits a painted rectangle and its clip on the
+layout-pixel grid before presentation transforms and target DPI. The native default remains
+`Device`. Browser-style surfaces use the layout grid because fitting a 1px border directly at
+150% rounds it to two device pixels and moves a half-pixel edge. Fit both absolute layout edges,
+with half ties toward positive infinity, then apply the original motion transform. This keeps a
+fractional presentation sample continuous and leaves input and layout geometry exact. The
+ordinary `pixel_snap` toggle and inherited scope still gate both grids. Rectangle recording uses
+one fitted plan for the scene transform, cached size and border geometry.
+
+`BuildContext::provide_svg_descendant_layout_pixel_grid` uses that same logical grid for SVG
+viewport placement. The nearest authored setting wins. The SVG's usual pixel-fitting gates
+still apply. At 2× DPI the former device placement rounded a logical y=141.28 viewport to
+physical y=283, while browser layout fitting places it at y=282. The change fits the viewport
+origin before device scaling and transforms. Local source paths, stroke widths, viewBox,
+cached SVG drawing, layout and input coordinates all keep their existing ownership.
+Native SVG scenes use a 0.05 logical-pixel curve tolerance. The general 0.25px tolerance removed
+stroke area when a curved outline was flattened at small viewport sizes. The tighter SVG bound
+fixes the outline approximation at its source and keeps the original stroke width and caps.
 SVG local caches depend on source/color, size and DPI; changing only origin fitting or ancestor
 zoom reuses the document scene. GPU regression checks analytical SVG coverage alongside fitted
 native Icon/surface edges across DPI, zoom, scroll, subtree gates and immediate/retained recording.
+The curved-stroke regression checks integrated alpha across 10px, 16px and 32px viewports, three
+DPI scales and rotated retained leaves. Rotation reuses the local curve approximation.
 
 `Widget::pixel_snap_scope(bool_or_state)` is a separate inherited presentation permission.
 Generated component render traversal and `RenderCtx::render_widget` combine gates with AND;
@@ -560,6 +942,45 @@ Manual composites use `RenderCtx::with_pixel_snap_scope` around the complete chi
 Portals start their independent window-layer traversal and do not inherit a logical ancestor's
 movement gate. Scope changes request paint, not layout; retained geometry keys distinguish fitted
 and exact scenes. Color fades and unrelated loading animations must not suspend pixel fitting.
+
+### Resting pixel fitting under continuous presentation
+
+A complete-view slide/scale uses
+`RenderCtx::with_pixel_snap_reference_between(resting_basis, current_basis, |ctx| ctx.render_widget(view))`.
+Manual adapters read `SceneCtx::presentation_transform()` before and after `transformed_child_ctx`,
+retain those exact accepted bases, and reuse them during recording. Descendant layout origins stay
+fixed; only their inherited current basis changes. Passing both frames avoids reconstructing a
+half-pixel resting origin from a conjugated/inverted moving affine. In particular a translated,
+scaled parent must retain an origin at 13.25 logical pixels at 2x DPI throughout a 0.997 scale.
+Do not compensate for this cancellation error with an epsilon or another rounding rule.
+
+`with_pixel_snap_reference(presentation, callback)` is the identity-resting-frame shorthand when
+the current absolute mapping is already known. References include the transform origin and must
+already be part of descendant world transforms. Nested scopes replace the inherited absolute
+frames and restore them when recording returns, including errors; they do not multiply them.
+Keep the reference and `pixel_snap_scope(true)` active through motion, interruption, reversal and
+identity at completion. A reference never opts an exact-data primitive into fitting.
+
+The native planner cancels that presentation from the inherited transform before combining layout
+and content origins, fits the resulting resting geometry, then reapplies presentation. Cancelling
+before composing the origin also preserves exact half-pixel ties. Fitting the moving origin caused
+whole-pixel movement steps; disabling fitting to avoid them left resting text and glyphs blurry.
+This is the root fix for both problems, with no settling toggle, clock, layout rounding or extra
+scene traversal. Local hinted geometry, SDF extents and cache keys use the resting grid; presentation
+translation/scale alone does not re-hint native icons or resize their local geometry on every frame.
+SVG only fits its viewport origin and continues to preserve authored paths/strokes.
+
+Text fits its resolved content origin using the same reference. Glyphs, underline and selection
+paint share that origin; caret/editing queries, hit testing, semantic bounds, layout and line metrics
+keep the original exact transforms. Independent window-layer portal traversal clears the reference and
+restores it on return. Finite collapsed references skip fitting; nonfinite or noncollapsed references
+without a representable inverse fail before invoking the recording callback. Rotated/nonuniform
+resting geometry and opted-out primitives retain their exact coefficients.
+
+Regression coverage includes native immediate/retained Text, SVG, Icon and Rect recordings compared
+with the same fitted resting scene projected as one affine at 1x/1.25x/1.5x/2x, including rotation,
+reversal, near-completion and identity. Planner tests also cover arbitrary transform origins,
+negative coordinates, half-pixel ties, collapsed/invalid matrices and unchanged semantic geometry.
 
 ### Ancestor view transforms
 
@@ -800,6 +1221,34 @@ pub struct MyPage {
 `#[overlay]` makes the widget render **after** normal children of the same parent, so it is not covered by siblings. Choose the parent in `hierarchy` deliberately:
 
 - **Local overlay** (badge on a button): child of the anchor widget; give the anchor `position(relative())` so absolute insets are relative to it.
+
+Use `DynChildren::foreground_scope(true)` for a composed surface that needs
+foreground descendants from several ordinary child branches.
+`Widget::scoped_foreground(true)` promotes the widget's own subtree inside
+that scope. A lifted subtree records once with its original geometry, pixel
+reference and resources. Retained recording moves only the recorded child
+order, while immediate rendering appends the recorded fragment to the scope.
+The scope's original ancestor layers still apply. Intervening native visual
+layers and nested foreground scopes keep their local ordering.
+Promotion applies to descendants within each scope. Its owner's paint stays at
+the base of the scope when a component and its drawing surface share an element
+ID. Recollecting the owner in its own scope could queue an opaque surface after
+its children and cover their paint and pointer targets.
+
+Pointer lookup probes the successfully recorded foreground targets first and
+retains their full native event paths. Use `Widget::hit_presented` when a
+manual composite implements its own child traversal. Native layout,
+accessibility order and Tab order continue to use the authored children.
+
+Library widgets can register their marked elements with
+`BuildContext::register_foreground_owner` to participate in window scopes.
+The ordinary window, each generated Portal surface, and participating
+native hard clips and effects record distinct foreground queues. Logical
+widget ownership and layout parenting still govern events and geometry.
+The window reuses the scopes' ancestry plan until the layout topology or
+registered owners change. Pointer dispatch and the inspector consume the
+foreground queues from the last successfully presented frame. A retry or
+independent screenshot cannot replace those input queues.
 
 If unrelated branches must not cover the surface, it is not a local overlay; use `#[portal]`
 instead of restructuring ownership around a distant common ancestor.
@@ -1081,6 +1530,11 @@ placement and never authored into Taffy, so the transition cannot shift content 
 target.
 A nonfinite native wheel delta is an event error even on an axis without overflow. Validated
 controller offsets need no second finite-value filter in the chrome activity predicate.
+An owner can set a local rail origin independently from rail and viewport extents. This
+positions the painted chrome, thumb and interaction targets together without changing the
+controller's physical offset or adding a second Taffy layout. A left-side gutter can anchor a
+vertical bar to its own strip and move the horizontal rail past that strip.
+
 Changing overflow activity after Taffy must update their inherited scene visibility directly rather
 than authoring `visible()`/`display` and dirtying layout after it has completed. Their next
 `before_compute_layout` explicitly synchronizes Taffy participation while preserving each child's
@@ -1124,7 +1578,7 @@ replacement for container clipping.
 The same policy clips Text-owned selection rectangles to that box; `Visible` text lets both glyphs
 and their selection highlight overflow together.
 
-The panel remains a normal Taffy child of its trigger: build, layout, anchor calculations,
+By default, the panel remains a normal Taffy child of its trigger: build, layout, anchor calculations,
 visibility, semantics, event bubbling, and drop all use that one ownership tree. The normal painter/hit-test
 pass skips it, and the window portal pass paints it after all ordinary content and hit-tests it
 first without ancestor clips. `#[portal(N)]` orders portals owned by the same logical node; higher
@@ -1260,9 +1714,57 @@ attribute and is the root fix for application-level semantic weight settings.
 
 ## External native component libraries
 
+StyleExt::layout_direction binds the existing Taffy direction on one layout node. It controls
+inline positioning and the reserved vertical gutter, while text bidi and descendant directions
+use their own native bindings. Dynamic direction changes invalidate layout on that same node.
+
 StyleExt::align_self exposes the native Taffy per-item cross-axis override. It must preserve
 parent and sibling alignment while tracking reactive replacement sources. This is required for
 native CSS-equivalent items such as a vertical separator in a centered horizontal toolbar.
+A surface can supply `BuildContext::provide_svg_descendant_style` on its actual native owner.
+The direct SVG width and height project into Taffy while the widget's authored style and state
+subscriptions remain live. A direct pointer default participates only when the SVG leaves its
+policy at `Inherit`. The optional currentColor scope includes nested SVGs and uses the nearest
+native text-color declaration. Explicit SVG colors and always-inherit mode still take precedence.
+Owner cleanup and reparenting retire the old projection. Moving an SVG out of color scope
+releases the old color subscriptions and restores its black default. Stable layout reuses the
+scope match. Updating just color does not write Taffy style. This fixes the need for callers to
+mutate each supplied child or wrap it in a library-owned SVG adapter.
+
+`LayoutTree::is_svg` reads native SVG identity through actual root aliases. Visibility and
+asset availability are separate. Registration is part of leaf construction, and ordinary
+removal and candidate rollback retire the same identity record. Component selectors can
+inspect their authored children without a duplicate icon registration or a paint probe.
+
+`provide_svg_child_placement` supplies direct-child fallback dimensions, a default grid
+row span and a physical painted offset. Explicit SVG sizing and row declarations keep
+their original bindings. The offset composes in parent coordinates with the authored
+transform and participates in native bounds, hit testing and paint. It never contributes
+to Taffy measurements. A stable match uses the existing SVG scope revisions. These
+defaults let structural grid components style arbitrary SVG children at their real root.
+
+`provide_svg_descendant_size(owner, Option<[width, height]>)` supplies fallback dimensions to
+all SVG descendants, including aliased and nested roots. The nearest provider wins. Authored
+per-axis dimensions (including zero and reactive sources), direct-child placement and forced size
+retain priority. Clearing a provider or reparenting restores the applicable outer defaults; invalid
+sizes reject replacement atomically. The shared SVG scope caches ancestry by tree/registry revision,
+so stable frames add no tree walk. This fixes missing descendant styling without mutating caller
+widgets or introducing a component-specific wrapper.
+
+`provide_svg_descendant_defaults(owner, SvgDescendantDefaults)` additionally supplies optional
+fallback flex-shrink and pointer policies throughout a native SVG subtree. Each nonempty field
+resolves from its nearest provider; a provider with only one field does not mask outer fields.
+All sizes and shrink factors must be finite and nonnegative, and invalid replacement is atomic.
+Explicit SVG dimensions, explicit `flex_shrink` (even 1.0), explicit pointer policies, and direct-child
+rules retain precedence. The flex declaration marker belongs to the shared native Style and is set
+by StyleExt, so generated component-root aliases and concrete SVGs take the identical path. A
+failed-first alias regression protects this boundary; no SVG-only setter override is retained. `Svg::inherit_flex_shrink` withdraws that SVG's explicit declaration and
+unsubscribes its old source without writing into the caller's state. The existing descendant-size
+API updates only the size field. Owner removal/reparenting restore native or outer defaults.
+This fixes missing descendant selector semantics at the SVG leaf, without mutating authored
+children or retaining per-component SVG wrappers. The existing ancestry revision cache is shared;
+equal provider updates do not invalidate layout, hit testing or paint.
+
 The renderer Git dependency on Tileink is pinned so an external native library can resolve it
 without a specific sibling checkout. Local source work must use an explicit Cargo patch.
 
@@ -1271,6 +1773,22 @@ shaped baseline and its span follows glyph advances, including RTL and wrapped l
 use the current text brush, respect TextOverflow clipping and remain in the same retained scene.
 Toggling decoration marks paint dirty only: it never changes measurement, reshapes text, or adds
 line space. This supplies native link decoration without drawing a guessed line under a widget box.
+
+`BuildContext::provide_text_underline` adds a separate, owner-scoped line decoration to in-flow
+Text. Unlike text color inheritance, every origin keeps its own paint and can contribute a line
+alongside a descendant's local underline. Setting a leaf's local underline to None removes only
+that leaf's declaration. Absolute positioning and `set_text_decoration_boundary` stop outer
+lines at the boundary. Declarations on the boundary still apply inside it. The explicit boundary
+represents atomic inline content in native layout.
+
+A scoped underline uses the same shaped baselines, clipping and clamp marker as a local one.
+Updates invalidate decoration paint without changing Taffy measurements or the text source.
+Identical local and scoped strokes are painted once so fractional coverage stays stable.
+Text retains only its current sources. Scope changes, reparenting and changes to normal flow
+update those subscriptions. Candidate rollback restores the normal-flow revision alongside
+the topology revision. Stable frames reuse the match. A window with no underline sources
+performs no underline ancestry traversal. This removes the need for components to wire a
+decoration signal into each authored Text child.
 
 ### Independent text editing surfaces
 
@@ -1469,13 +1987,74 @@ requests once. These are ownership/scheduling invariants, not component-specific
 ### Native inheritable text declarations
 
 `BuildContext::provide_text_style(owner, source)` accepts a TextStyle value, state or owned derived
-source and provides optional native Text defaults
-at an existing local owner. A nested provider overrides individual Some fields; missing declarations
-continue through outer native layout ancestors. The source can change without replacing descendants.
+source and provides optional application-authored Text declarations at an existing local owner.
+`provide_base_text_style` supplies the owner's theme foundation; `provide_default_text_style`
+supplies its component recipe independently. At each owner, authored Some fields overlay the
+component defaults, which overlay the base Some fields. Missing properties continue through
+outer native layout ancestors. A local default still wins over an inherited parent declaration.
+Explicit Text setters retain highest per-field priority. Registration order does not change this
+cascade. Each source can change without replacing descendants. Theme foundations must use the
+base layer: registering a theme on a component's aliased root must not replace that component's
+recipe. This fixes same-owner declaration ownership rather than depending on registration order. This fixes family-only root
+customization erasing a component's unrelated size, line height and weight: callers need not repeat
+or copy the component recipe to change one property.
 The registry owns any derived producer while Text caches retain only its current value and native
 subscriptions. Rebinding/unmount releases captured producer resources even when Text is retained.
-Rebinding replaces its source, with one teardown registration per owner. Failed construction rolls
+Rebinding replaces only the selected authored/default source and releases only that producer.
+Both sources share one teardown registration per owner. Failed construction rolls
 back that registry entry. Invalid initial metrics reject replacement before changing live ownership.
+
+### Composed default text recipes
+
+A component and its wrappers can point to the same actual native root. The component updates
+its default text recipe through `provide_default_text_style`. Each wrapper reserves a
+`BuildContext::text_style_overlay(&root)` slot and owns its `TextStyleOverlay` handle. At each
+owner the sparse fields apply in this order: base, component defaults, registered overlays,
+then authored declarations. An explicit Text field remains the final override. Rebinding or
+clearing a slot preserves its order and the other sources on that owner.
+A selector that discovers a target through the current layout tree can reserve the same lease via
+`BuildContext::text_style_overlay_at(id)`. This keeps independently owned selector recipes from
+replacing the target's own default or authored declarations. Use an ID from the current context
+and hold the lease only while the selector matches. It shares normal validation, precedence,
+candidate rollback and native owner retirement.
+
+This fixes independent recipes replacing each other when a render adapter and its wrapped
+control share an owner. Text, currentColor and complete-style readings use the same ordered
+source list. `TextStyleOverlay::underlying_color` reads lower layers on that owner and the
+ordinary inherited sources. A color transition can use that input without reading its own
+animated declaration. The interface uses the existing native Motion and style cache protocols.
+
+The owner retains overlay sources and their derived producers. Dropping a handle retires its
+slot. Removing a native owner, abandoning a candidate, or closing its window releases all of
+that owner's slots even if another component retains their handles. Initial validation rejects
+an invalid replacement before publishing it. Stable frames reuse the existing read cache.
+
+### Window/body text scope and physical text roots
+
+Window/body text is explicit: `provide_window_base_text_style` installs the theme foundation,
+and `provide_window_text_style` overlays app-authored fields. Local owner declarations always
+take priority per field. Neither API guesses a body from the highest layout widget, and
+`provide_base_text_style(owner, ...)` remains local. Nested surface themes must not change the
+window's text. Window layers own reactive producers until replacement or window teardown.
+
+`set_text_style_inheritance(&widget, TextStyleInheritance::Window)` keeps that widget's own
+declarations and then continues directly to the window/body scope. This fixes real document-body
+portals inheriting a logical Card's font, weight, alignment or color. It changes only inherited
+text ancestry, not layout, visibility, hit testing, bubbling, ownership or drop. Generic native
+rendering portals retain `NativeAncestors`. An Ancestors-only reading excludes the owner's
+declarations but still honors its physical parent choice. Text leaves, full-style readings and
+currentColor readings all use the same source list; there is no per-component text cascade.
+An application using physical roots must install its intended body declarations explicitly;
+a popup never invents a font size, family or foreground as a compensation.
+
+Policy changes invalidate the shared registry revision. Stable frames still reuse source lists
+and subscriptions. Clearing a root restores native ancestry. A single owner teardown lease
+covers declarations and ancestry policy through any reset/rebind sequence, and candidate
+rollback removes both. Window declarations cannot be published during a dynamic candidate
+transaction: they have no candidate-local owner and could otherwise escape failed construction.
+Invalid initial values reject before replacing a layer. Reactive invalid winners reject preparation
+and recover through the existing pending-source protocol. This is an opt-in text-scope root-cause
+fix, not a change to generic Portal layout or an official Taffy/Cosmic fork.
 
 Text records authored setters independently of current values, so an explicit 16px value still wins
 against a 14px inherited declaration. `inherit_text_style()` retires authored per-property state
@@ -1483,6 +2062,41 @@ subscriptions and resumes ancestor defaults; it preserves content authority, sel
 Inherited font/line sizes must be finite and positive and tracking finite. A reactive invalid winning
 declaration rejects preparation and remains pending until corrected; explicit child declarations shield
 their fields. No previous valid value is silently rendered as a fallback for an invalid inherited value.
+
+`TextStyle::line_height` preserves its declaration as `TextLineHeight::Pixels`,
+`Multiple` or `Normal`. Pixels remain exact logical lengths; `f32::into()` denotes that same
+pixel policy. A unitless Multiple inherits unchanged and resolves against the actual Text leaf's
+effective font size, including a live explicit font-size binding. Computing that ratio into pixels
+at a component/ancestor froze leading when a caller changed only font size. This fixes declaration
+ownership at the native cascade, with no per-component offsets or Taffy changes.
+
+The cached rule is applied even when ancestor declarations are unchanged. Stable frames neither
+walk ancestry nor reshape text; unchanged values and color-only changes preserve measurement.
+Normal reuses the existing native font-metric path. Explicit Text line-height setters shield
+all three inherited policies; `inherit_text_style` retires old bindings and resumes the rule.
+Scope removal/reparenting restores the ordinary 24px leaf default. A finite ratio and font size
+whose product overflows or underflows to zero reject preparation until corrected. Declaration
+readers expose the uncomputed policy rather than resolving it using the reader owner's font size.
+
+`TextSpanStyle::line_height` uses the same Pixels/Multiple/Normal declaration. A missing
+inline declaration inherits the owner's rule and computes unitless leading at that span's font
+size. Normal uses the shared font-metric policy after span family/weight/stretch/style overrides.
+A rule change must invalidate rich formatting even when its owner's computed pixel height is
+unchanged; an explicit child pixel setter shields the ancestor rule, and clearing it restores
+inheritance. Known local invalid products reject RichText construction; inherited/runtime products
+and missing normal metrics reject preparation before replacing characters or selection.
+
+Logical content and typography prepare independently. `editing_handle()` still materializes
+pending characters before fonts/layout exist; its rich attributes are resolved in ordinary
+preparation. Explicit edits retain buffer authority through that delayed formatting. Font-only
+updates apply validated attributes to the existing lines without reconstructing property strings
+or edited characters. Stable/color-only frames neither prepare runs nor reshape glyphs.
+
+Selection publication follows consumption of prepared input flags. A callback can publish a newer
+source value or edit, and those new flags/authority remain pending for their own preparation.
+Clearing flags after those callbacks lost a newer replacement; the focused regression covers
+both the retained source and the actual buffered characters. This is an ownership fix, not a
+second text buffer or a callback retry loop.
 
 Ancestor sources are cached by tree topology and registry revision. Source identity comparisons avoid
 replacing subscriptions when unrelated dynamic children change. Values use native property-owned
@@ -1549,6 +2163,31 @@ Automation counts delayed reservations as non-idle without requesting continuous
 This is the actual timer scheduling seam used by hover delay/rest/close logic; no dummy animations,
 worker threads or per-frame timer polling are needed.
 
+
+### Owner-scoped descendant preferred size
+
+Use `LayoutTree::set_owned_child_sizes` when a containing recipe supplies the preferred
+dimensions of particular descendant nodes, such as an important size rule for a direct status
+graphic. Resolve the component's structural selector before passing its matching live elements.
+The projection changes width and height together and preserves authored reactive dimensions,
+min/max/flex constraints and independent alignment declarations. Withdrawing an owner immediately
+reveals the latest underlying size, even if it changed during the override.
+
+Finite nonnegative logical sizes are validated before replacing any rule. Moving a target out
+of the owner's subtree or retiring either endpoint automatically releases the declaration.
+Construction candidates use the same isolation as alignment. This fixes the underlying limit
+of direct-SVG-wide rules, which cannot select one status graphic among arbitrary siblings,
+without changing Taffy or reassigning a child's authored size sources.
+
+### Owner-scoped inflexible children
+
+LayoutTree::set_owned_inflexible_children applies the containing recipe's flex-none
+rule to its resolved descendant IDs. It projects zero grow, zero shrink and auto basis
+together. Preferred size, min/max, cross-axis alignment and the caller's authored flex
+bindings remain available. Removing the declaration reveals the latest flex values.
+The atomic child-style registry handles invalid targets, reparenting, retirement and
+construction isolation. This lets a slot-based recipe control its direct flex items even
+when callers mount custom native roots. Taffy still calculates their normal flex layout.
 
 ### Native text-color readings and SVG currentColor
 
@@ -1954,3 +2593,171 @@ end alignment. It preserves external widget identity and current bindings, witho
 Taffy or saving and restoring stale authored values in individual components. Regressions cover
 live binding restoration, unrelated fields, layered ownership, invalid atomic replacements,
 reparenting, teardown, foreign windows and candidate rollback/isolation.
+### Reading inherited text declarations
+
+`BuildContext::text_style_reader(owner, TextStyleScope)` observes the same real native ancestry
+as Text, resolving each optional field independently. Missing declarations remain `None`; the
+reader does not insert leaf font defaults or shape, walk or mutate Text descendants. Consumers
+prepare the reader before using its reactive source. `Ancestors` excludes the owner's declaration
+so a computed local default cannot feed back into its own inherited input; `SelfAndAncestors`
+includes it. This fixes external component recipes that unconditionally replaced an inherited
+alignment while applying their unscoped direction default.
+
+The complete-style and currentColor readers share one ancestry/subscription protocol. Stable
+frames reuse sources and subscriptions. Source replacement, reparenting and owner/window removal
+retire prior observations; copied stale callbacks cannot request a frame after retirement.
+Complete-style readings validate the resolved fields before publication, preserve the last valid
+value on error and can retry after the source is corrected. A correction back to the last valid
+value still requests a recovery frame, without republishing unchanged geometry. Color readings
+still ignore unused
+font metrics. Publications release source/cache borrows before notifying dependants and settle
+reentrant source changes with a bounded feedback error. This is native cascade resolution, not a
+component-specific offset or a separate layout/font engine.
+### Logical inline text alignment
+
+TextStyle.align_direction and Text::align_direction optionally declare the inline edges used by
+logical Start/End alignment. Start remains logical through nested styles; resolve it only at the
+actual Text leaf. A nested LTR declaration therefore reverses an inherited RTL Start without
+replacing explicit Left, Right or Center. An omitted alignment uses logical start when an edge
+direction exists. With no edge declaration, the prior paragraph-auto/default and paragraph-End
+semantics remain intact, including buffer-authored Text. The direction is an alignment input;
+it does not force a bidi base direction, alter text source or patch the official text shaper.
+
+The field inherits and retires through the ordinary native text-style protocol. A local Text
+setter shields it independently until inherit_text_style clears authored declarations. Updates
+must preserve plain/rich content and buffer-owned edits/selection. Text's size-sensitive glyph
+cache uses the resolved physical/paragraph alignment, so logical right alignment invalidates on
+width changes and logical left alignment keeps its existing fast path. This fixes frozen RTL
+physical fallbacks at the native alignment boundary, without component offsets or Taffy changes.
+
+### Intrinsic layout for SVG and raster content
+
+Validated SVG documents and raster content participate in native leaf measurement. The layout
+tree owns a private tagged context. Text retains its shared shaped buffer and line limit.
+Replaced content stores its natural dimensions. The official Taffy measurement/cache path
+handles both.
+No SVG path parsing, text shaping, ancestry walk or document allocation is added to stable frames.
+
+`Rect::image_content(true)` measures its authored image brush as replaced leaf content.
+It gets the dimensions from the shared decoding cache when the image changes. Image changes
+with the same natural dimensions leave layout intact. A non-image brush or disabling the
+setting withdraws the measurement. Definite axes and authored aspect ratios retain precedence.
+Ordinary rectangle background brushes have no intrinsic layout contribution.
+
+This fixes the root cause of images shrinking during concurrent presence of a fallback in a
+flex row. A surface that only painted an absolute image child contributed an empty minimum.
+The same measured leaf now owns the image contribution and keeps it as long as Motion
+retains the surface.
+
+A document-size change installs its new context once and invalidates layout; equal-size source
+changes invalidate paint only. The SVG's natural aspect ratio participates only while a host
+layout axis remains automatic and no caller aspect ratio is present. Explicit paired axes and
+scoped size pairs retain their authored proportions. Returning from a scoped fallback to auto
+restores document measurement, including non-square and fractional viewports. The source body's
+width/height describe its parsed viewport; native host layout declarations remain independent
+from DOM presentation attributes. This boundary must be kept explicit in browser comparisons.
+
+This fixes the root cause of Default EmptyMedia SVGs collapsing to zero, rather than assigning
+a component-specific fallback size. Committing a validated document also requests a native
+redraw: dirty paint flags alone do not wake an idle window. Parse failures commit nothing and
+do not request a frame. Native node/candidate retirement clears either context through the same
+existing Taffy ownership path.
+
+The failed-first regressions cover absent content, changed and invalid documents, live host axes,
+scoped fallback withdrawal, same-size paint updates, stable layout caches, min/max constraints,
+zero width and one automatic axis. SVG viewport sizing follows the general relationship between
+intrinsic dimensions and the host in [SVG 2](https://www.w3.org/TR/SVG2/coords.html#IntrinsicSizing).
+No Taffy or Cosmic fork, font metric compensation, or component geometry adjustment is involved.
+
+Verification for the 11dd5559 checkpoint: 1,774 SDK library/integration Release tests in 38 suites
+(three existing ignores), four documentation tests (one existing ignore), formatting and strict
+all-target Release Clippy. The native Empty regression independently failed on the preceding
+f9120a83 Git dependency before adopting this SDK change.
+
+A subsequent failed-first regression covers finite positive viewport dimensions whose f32 quotient
+becomes infinity or zero. Such an unrepresentable natural ratio is not projected into Taffy;
+the valid intrinsic dimensions remain available. Clamping the ratio would invent proportions.
+This fixes numeric-domain ownership at the SVG boundary without changing Taffy or caller ratios.
+
+Final verification including numeric-domain regression: 1,775 library/integration Release tests
+in 38 suites (three original ignores), four documentation tests (one original ignore), formatting
+and strict all-target Release Clippy all pass.
+
+
+## Requested text weight and physical font face
+
+Native text declarations retain the requested family and weight. Fontdb's normal query selects
+the available family/style/stretch/nearest weight. For a static font whose selected face has a
+different weight, preparation passes that face's actual weight to Cosmic shaping; it does not
+change Text properties, inherited declarations or computed-style readings. This fixes Cosmic's
+default-family fallback skipping a loaded named static family at a missing exact weight (for
+example, Consolas/600 incorrectly shaping Segoe UI instead of a Consolas face). There are no
+font-name exceptions, synthetic registry faces, dependency forks, or geometry compensations.
+
+Variable fonts retain their requested weight so the shaper can use the wght axis. A missing
+family or unreadable/invalid selected font retains ordinary fallback behavior. Resolution is
+part of typography preparation, not stable-frame rendering: it adds no per-frame font scan or
+watcher. Exact-weight selections do not reopen font data.
+
+Rich spans first inherit the authored defaults, then resolve each physical face independently.
+A default static-family 600 resolved to 700 must not make a span switching to a variable family
+inherit 700 instead of its authored 600. Ordinary property text, explicit plain buffer replacement
+and password masks share the resolver. Standalone measurement resolves against its supplied
+font system too. The synchronous set_buffer API reuses only the last prepared face weight when
+font inputs are unchanged; dirty font declarations retain the existing preparation path. It must
+not mark all typography dirty merely to resolve a weight: doing so erases manual spans added
+after the replacement. mark_edited retains buffer content authority. Characters, span metadata,
+selection and logical declarations are preserved. This adds one optional weight per Text, with no
+per-frame work or new font registry.
+Normal line metrics already use Fontdb's selected face and now agree with the actual glyph family.
+
+The native buffer exposes resolved shaping attributes; use Text::get_font_weight or TextStyleReading
+for declarations. This is a general font-selection root-cause fix over the official Cosmic API.
+It does not add optical sizing/opsz support, and that separate browser-fidelity gap remains open.
+
+
+### Independent physical layout roots
+
+BuildContext::set_window_layout_root(surface, true) opts an actual surface into viewport layout
+without changing logical Taffy ownership. It leaves the parent's physical flow/hidden walk, not its
+event/lifetime/visibility ancestry. Native scene traversal enters matching window coordinates
+before the surface's own presentation, including aliases, Motion and dynamic hosts. Custom manual
+scene adapters use SceneCtx::layout_child_ctx. Generic #[portal] remains attached-layout by default.
+Source popup positioning and physical-DOM accessibility still need separate integration evidence;
+this seam alone does not prove complete document.body Portal fidelity. See
+[the layout-root contract](window-layout-roots.md) for projection, scene, invalidation, candidate,
+retirement and integration requirements.
+
+### Owner-scoped child widths
+
+Use StyleExt::default_width for a component's default sizing and StyleExt::width
+for an explicit inline choice. Both may be live bindings. Clear the explicit
+binding with StyleExt::clear_width to reveal the current default.
+LayoutTree::set_owned_child_widths applies normal selector widths to chosen
+descendants while preserving their height and other properties. Normal rules
+yield to explicit widths, including explicit auto and active Motion width.
+Existing fixed child size declarations retain priority over both. Each call
+replaces that owner's size declarations, including a previous fixed-size rule.
+
+This keeps container selector projection in the native layout transaction.
+The previous fixed-size API projects both dimensions and cannot express the
+width-only cascade that retained Field children require. Rules preserve the
+latest underlying declarations while active and retire with reparenting,
+candidate rollback, or unmount. The official Taffy engine receives the resolved
+style through the existing layout update path.
+
+### Owner-scoped child horizontal margins
+
+Use `LayoutTree::set_owned_child_horizontal_margins` for container selector rules
+that target specific descendants, including authored wrappers with no component
+registration. The pair declares physical left and right sides independently.
+Negative lengths and percentages are valid. Explicit widget margins, including zero
+and auto, and active Motion margins take precedence on their own side. Clearing a
+side's explicit binding lets the parent rule apply again. Unspecified sides and
+vertical margins keep their original bindings.
+
+An owner replaces its declarations in one validated operation. Overlapping
+declarations preserve owner order per side. Reparenting, unmount, and failed
+construction retire the old rules through the shared child-style transaction.
+Component libraries resolve authored inline direction and source child membership
+before submitting the physical declarations to Taffy.

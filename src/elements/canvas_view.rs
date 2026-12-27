@@ -2,14 +2,18 @@ use crate::build::{Recording, RecordingResultExt, RecordingStop};
 use std::rc::Rc;
 
 use crate::{
+    Brush,
     build::{BuildContext, RenderCtx, SceneInfo, Widget},
     elements::{base::ElementBase, scene_cache::CachedScene},
     ids::ElementId,
     interaction::spatial_index::ClipRegion,
     layout::{Style, StyleExt},
-    rendering::backend::{Canvas, TextContext, TextFontSystem},
+    rendering::{
+        backend::{Canvas, TextContext, TextFontSystem},
+        image_registry::ImageRegistry,
+    },
     scene::scene_ctx::SceneCtx,
-    utils::{flags::flag::Flag, scene::update_scene, state::handle_arg},
+    utils::{brush::sync_image_brush, flags::flag::Flag, scene::update_scene, state::handle_arg},
     var::{VarArg, Variable},
 };
 
@@ -37,6 +41,7 @@ type CanvasPainter = dyn Fn(
 #[derive(Clone)]
 pub struct CanvasScene {
     painter: Rc<CanvasPainter>,
+    images: Rc<[Brush]>,
 }
 
 impl CanvasScene {
@@ -60,7 +65,28 @@ impl CanvasScene {
     ) -> Self {
         Self {
             painter: Rc::new(painter),
+            images: Rc::from([]),
         }
+    }
+
+    /// Retain the image brushes referenced by this scene and prepare their resources before
+    /// appending the recording. Cached recordings also register these images on a fresh renderer.
+    pub fn with_image_brushes(mut self, brushes: impl IntoIterator<Item = Brush>) -> Self {
+        self.images = brushes
+            .into_iter()
+            .filter(|brush| matches!(brush, Brush::Image(_)))
+            .collect();
+        self
+    }
+
+    pub(super) fn sync_images(
+        &self,
+        renderer: &mut dyn ImageRegistry,
+    ) -> crate::errors::Result<()> {
+        for image in &*self.images {
+            sync_image_brush(renderer, image)?;
+        }
+        Ok(())
     }
 
     pub(super) fn paint(
@@ -75,6 +101,7 @@ impl CanvasScene {
 
     pub(super) fn same_painter(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.painter, &other.painter)
+            && (Rc::ptr_eq(&self.images, &other.images) || self.images == other.images)
     }
 }
 
@@ -191,64 +218,77 @@ impl Widget for CanvasView {
     }
 
     fn render(&mut self, ctx: &mut RenderCtx<'_>) -> Recording {
-        if self.get_base().is_common_dirty(Self::LAYOUT_DIRTY) {
-            return Recording::Break(RecordingStop::Retry(
-                crate::errors::FrameRetryReason::WidgetSceneNotUpdated {
-                    widget: "CanvasView",
-                    id: self.id(),
-                },
-            ));
-        }
-        if !self.is_visible()
-            || !self
-                .get_base()
-                .has_presentation_area(self.id())
-                .recording()?
-        {
-            return Recording::Continue(());
-        }
+        let clips = self.get_base().positioning_clips.clone();
+        ctx.with_positioning_clips(clips.as_deref(), |ctx| {
+            if self.get_base().is_common_dirty(Self::LAYOUT_DIRTY) {
+                return Recording::Break(RecordingStop::Retry(
+                    crate::errors::FrameRetryReason::WidgetSceneNotUpdated {
+                        widget: "CanvasView",
+                        id: self.id(),
+                    },
+                ));
+            }
+            if !self.is_visible()
+                || !self.get_base().is_paint_visible()
+                || !self
+                    .get_base()
+                    .has_presentation_area(self.id())
+                    .recording()?
+            {
+                return Recording::Continue(());
+            }
 
-        let scale_factor = ctx.target_canvas.scale_factor();
-        let rebuild = !self.cached_scene.is_ready_for(scale_factor)
-            || self
-                .props
-                .base
-                .is_common_dirty(Self::UNINITIALIZED | Self::SIZE_DIRTY)
-            || self.props.base.is_dirty(Self::SCENE_DIRTY);
-        if rebuild {
-            let (width, height) = self.props.base.get_size();
-            let metrics = CanvasMetrics {
-                width,
-                height,
-                scale_factor,
-            };
-            self.cached_scene
-                .rebuild_with_size(width, height, scale_factor, |canvas| {
-                    self.props
-                        .scene
-                        .get()
-                        .paint(canvas, metrics, ctx.font_system, ctx.text_context)
-                })
-                .recording()?;
-            self.props
-                .base
-                .remove_common_dirty(Self::UNINITIALIZED | Self::SIZE_DIRTY);
-            self.props.base.remove_dirty(Self::SCENE_DIRTY);
-        }
-
-        self.cached_scene
-            .prepared(ctx.target_canvas.scale_factor())
-            .recording()?
-            .append_to_transform(
-                ctx,
-                self.id(),
+            let scale_factor = ctx.target_canvas.scale_factor();
+            let rebuild = !self.cached_scene.is_ready_for(scale_factor)
+                || self
+                    .props
+                    .base
+                    .is_common_dirty(Self::UNINITIALIZED | Self::SIZE_DIRTY)
+                || self.props.base.is_dirty(Self::SCENE_DIRTY);
+            if rebuild || ctx.renderer_resources_are_fresh() {
+                self.props
+                    .scene
+                    .get()
+                    .sync_images(ctx.renderer)
+                    .recording()?;
+            }
+            if rebuild {
+                let (width, height) = self.props.base.get_size();
+                let metrics = CanvasMetrics {
+                    width,
+                    height,
+                    scale_factor,
+                };
+                self.cached_scene
+                    .rebuild_with_size(width, height, scale_factor, |canvas| {
+                        self.props.scene.get().paint(
+                            canvas,
+                            metrics,
+                            ctx.font_system,
+                            ctx.text_context,
+                        )
+                    })
+                    .recording()?;
                 self.props
                     .base
-                    .paint_transform_in_scope(self.id(), ctx)
-                    .recording()?,
-            )
-            .recording()?;
-        Recording::Continue(())
+                    .remove_common_dirty(Self::UNINITIALIZED | Self::SIZE_DIRTY);
+                self.props.base.remove_dirty(Self::SCENE_DIRTY);
+            }
+
+            self.cached_scene
+                .prepared(ctx.target_canvas.scale_factor())
+                .recording()?
+                .append_to_transform(
+                    ctx,
+                    self.id(),
+                    self.props
+                        .base
+                        .paint_transform_in_scope(self.id(), ctx)
+                        .recording()?,
+                )
+                .recording()?;
+            Recording::Continue(())
+        })
     }
 
     fn drop_widget(&mut self, ctx: &mut BuildContext) -> crate::errors::Result<()> {
@@ -351,6 +391,50 @@ mod tests {
             )
             .unwrap();
         assert_eq!(canvas.draw_count(), 1);
+    }
+
+    #[test]
+    fn canvas_image_brushes_publish_pixels_to_each_rendering_destination() {
+        use crate::{
+            lib::tileink::{Image, ImageKey},
+            utils::brush::ImageBrush,
+        };
+        use std::collections::HashMap;
+
+        #[derive(Default)]
+        struct Registry(HashMap<ImageKey, Rc<Image>>);
+        impl ImageRegistry for Registry {
+            fn contains_image(&self, key: ImageKey) -> bool {
+                self.0.contains_key(&key)
+            }
+
+            fn insert_image(&mut self, key: ImageKey, image: Rc<Image>) -> bool {
+                self.0.insert(key, image).is_none()
+            }
+        }
+        let image = ImageBrush::from_rgba8(1, 1, vec![40, 70, 90, 255]).unwrap();
+        let source = CanvasScene::default();
+        let scene = source.clone().with_image_brushes([
+            Brush::Solid(crate::Color::TRANSPARENT),
+            Brush::Image(image.clone()),
+        ]);
+        assert_eq!(scene.images.len(), 1);
+        assert!(!source.same_painter(&scene));
+        assert!(scene.same_painter(&scene.clone()));
+        let mut window = Registry::default();
+        scene.sync_images(&mut window).unwrap();
+        let mut capture = Registry::default();
+        scene.sync_images(&mut capture).unwrap();
+        let key = image.key();
+        assert!(Rc::ptr_eq(&window.0[&key], &capture.0[&key]));
+
+        let replacement = image.replacing_rgba8(1, 1, vec![80, 70, 90, 255]).unwrap();
+        let next = scene
+            .clone()
+            .with_image_brushes([Brush::Image(replacement)]);
+        assert!(!next.same_painter(&scene));
+        next.sync_images(&mut window).unwrap();
+        assert!(!Rc::ptr_eq(&window.0[&key], &capture.0[&key]));
     }
 
     #[test]

@@ -6,3 +6,5 @@
 
 pub use cursor_icon::CursorIcon;
 pub use dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize, Position, Size};
+
+pub mod file_dialog;

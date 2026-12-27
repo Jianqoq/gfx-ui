@@ -223,6 +223,7 @@ mod tests {
             idle: true,
             roots: vec![AutomationNodeId(1)],
             nodes: vec![button_node(1)],
+            ..Default::default()
         };
         assert_eq!(
             resolve_automation_node(&one, &save).unwrap().id,
@@ -237,6 +238,7 @@ mod tests {
             idle: true,
             roots: vec![AutomationNodeId(1), AutomationNodeId(2)],
             nodes: vec![button_node(1), button_node(2)],
+            ..Default::default()
         };
         assert!(matches!(
             resolve_automation_node(&duplicate, &save),
@@ -250,6 +252,7 @@ mod tests {
             idle: true,
             roots: vec![AutomationNodeId(2), AutomationNodeId(1)],
             nodes: vec![button_node(1), button_node(2)],
+            ..Default::default()
         };
         let buttons = AutomationSelector::by_role(SemanticRole::Button);
         let query = AutomationSnapshotQuery::new(&snapshot);
@@ -282,11 +285,13 @@ mod tests {
             idle: true,
             roots: vec![AutomationNodeId(1)],
             nodes: vec![button_node(1)],
+            ..Default::default()
         };
         let duplicate = AutomationSnapshot {
             idle: true,
             roots: vec![AutomationNodeId(1), AutomationNodeId(2)],
             nodes: vec![button_node(1), button_node(2)],
+            ..Default::default()
         };
         let save = AutomationSelector::by_id("save");
         assert_eq!(

@@ -15,8 +15,10 @@ use crate::elements::build::WidgetTraceCollect;
 use crate::elements::build::{BuildContext, Widget, WidgetInit};
 use crate::frame::FrameAttempt;
 use crate::ids::ElementId;
-use crate::interaction::keyboard::input::KeyInput;
 use crate::interaction::mouse_handler::{MouseButton, MouseEvent};
+use crate::interaction::{
+    PointerDevice, flags::KeyboardActivationPolicy, keyboard::input::KeyInput,
+};
 use crate::layout::LayoutTree;
 use crate::motion::binding::manager::{MotionManager, MotionSchedule};
 use crate::rendering::{
@@ -29,7 +31,7 @@ use crate::scene::scene::{
 };
 use crate::text_sys::family::Family;
 use crate::text_sys::font_defaults::{
-    configure_default_families, require_default_font, validate_default_font,
+    configure_default_families, require_default_font, validate_default_font, with_text_locale,
 };
 use crate::utils::async_executor::AsyncExecutor;
 use crate::window::platform_window::PlatformWindow;
@@ -79,11 +81,12 @@ pub struct UIBuilder {
     default_font: Family,
 }
 
-pub(crate) struct WindowRenderConfig {
+pub(crate) struct WindowRenderConfig<'a> {
     pub(crate) render_config: crate::rendering::config::RenderConfig,
     pub(crate) show_profile: bool,
     pub(crate) retained: bool,
     pub(crate) default_font: Option<Family>,
+    pub(crate) text_locale: Option<&'a str>,
 }
 
 impl UIBuilder {
@@ -103,6 +106,7 @@ impl UIBuilder {
                 show_profile,
                 retained: true,
                 default_font,
+                text_locale: None,
             },
         )
     }
@@ -111,7 +115,7 @@ impl UIBuilder {
         window: Arc<PlatformWindow>,
         sizes: SurfaceSizes,
         fonts: &[cosmic_text::fontdb::Source],
-        config: WindowRenderConfig,
+        config: WindowRenderConfig<'_>,
     ) -> anyhow::Result<Box<Self>> {
         Self::new_configured(window, sizes, fonts, config).map(Box::new)
     }
@@ -120,19 +124,37 @@ impl UIBuilder {
         window: Arc<PlatformWindow>,
         sizes: SurfaceSizes,
         fonts: &[cosmic_text::fontdb::Source],
-        config: WindowRenderConfig,
+        config: WindowRenderConfig<'_>,
     ) -> anyhow::Result<Self> {
         let WindowRenderConfig {
             render_config,
             show_profile,
             retained,
             default_font,
+            text_locale,
         } = config;
         let mut tree = LayoutTree::new();
         tree.disable_rounding();
         let resolved_default_font = require_default_font(default_font)?;
-        let mut font_system = cosmic_text::FontSystem::new_with_fonts(fonts.iter().cloned());
-        configure_default_families(&mut font_system);
+        let optical = match resolved_default_font {
+            Family::Optical(family) => Some(family),
+            _ => None,
+        };
+        let private_families = optical
+            .into_iter()
+            .flat_map(|family| family.faces().iter().map(|font| font.name()))
+            .collect::<Vec<_>>();
+        let mut font_system = with_text_locale(
+            cosmic_text::FontSystem::new_with_fonts(
+                fonts
+                    .iter()
+                    .cloned()
+                    .chain(optical.into_iter().flat_map(|family| family.sources())),
+            ),
+            text_locale,
+            &private_families,
+        );
+        configure_default_families(&mut font_system, &private_families);
         validate_default_font(&font_system, resolved_default_font)?;
         let renderer = Renderer::new(
             window.clone(),
@@ -209,6 +231,37 @@ impl UIBuilder {
     }
 }
 
+fn scroll_navigation(
+    input: &KeyInput,
+    modifiers: ModifiersState,
+) -> Option<crate::interaction::component_event::ScrollNavigation> {
+    use crate::interaction::component_event::ScrollNavigation::*;
+    if input.state != ElementState::Pressed
+        || modifiers
+            .intersects(ModifiersState::ALT | ModifiersState::SUPER | ModifiersState::ALT_GRAPH)
+    {
+        return None;
+    }
+    let navigation = match input.logical_key {
+        Key::Named(NamedKey::ArrowLeft) => Left,
+        Key::Named(NamedKey::ArrowRight) => Right,
+        Key::Named(NamedKey::ArrowUp) => Up,
+        Key::Named(NamedKey::ArrowDown) => Down,
+        Key::Named(NamedKey::PageUp) => PageUp,
+        Key::Named(NamedKey::PageDown) => PageDown,
+        Key::Named(NamedKey::Space) if modifiers.shift_key() => SpacePageUp,
+        Key::Named(NamedKey::Space) => SpacePageDown,
+        Key::Named(NamedKey::Home) => Home,
+        Key::Named(NamedKey::End) => End,
+        _ => return None,
+    };
+    // Control keeps its shortcut meaning except for unshifted Home and End.
+    if modifiers.control_key() && (modifiers.shift_key() || !matches!(navigation, Home | End)) {
+        return None;
+    }
+    Some(navigation)
+}
+
 impl<W: Widget> UI<W> {
     pub(crate) fn enable_devtools(&mut self, session: crate::devtools::DevtoolsSession) {
         self.devtools = Some(crate::devtools::DevtoolsTargetState::new(
@@ -247,6 +300,7 @@ impl<W: Widget> UI<W> {
         let mut motion_manager = MotionManager::default();
         let mut scene = Scene::default();
         scene.pixel_align = self.scene.pixel_align;
+        scene.window_focused = self.scene.window_focused;
         let mut caret_blink_timer = None;
         let redraw_signal = Rc::new(Cell::new(false));
         let root = {
@@ -376,6 +430,14 @@ impl<W: Widget> UI<W> {
         self.scene.is_dragging()
     }
 
+    fn retire_unavailable_focus(&mut self, async_executor: &AsyncExecutor) -> anyhow::Result<bool> {
+        let Some(event) = self.scene.take_unavailable_focus_event(&self.tree) else {
+            return Ok(false);
+        };
+        handle_event(self, &event, async_executor)?;
+        Ok(true)
+    }
+
     /// Resolve the raw-input owner captured at the start of this input transaction.
     ///
     /// If retained focus became hidden, disabled, or otherwise unavailable, dispatch its normal
@@ -385,8 +447,7 @@ impl<W: Widget> UI<W> {
         &mut self,
         async_executor: &AsyncExecutor,
     ) -> anyhow::Result<Option<ElementId>> {
-        if let Some(event) = self.scene.take_unavailable_focus_event(&self.tree) {
-            handle_event(self, &event, async_executor)?;
+        if self.retire_unavailable_focus(async_executor)? {
             return Ok(None);
         }
         Ok(self.scene.focused_component)
@@ -398,7 +459,13 @@ impl<W: Widget> UI<W> {
         modifiers: ModifiersState,
         async_executor: &AsyncExecutor,
     ) -> anyhow::Result<()> {
-        let focused = self.raw_input_target(async_executor)?;
+        let (focused, focus_event) = self
+            .scene
+            .prepare_keyboard_focus(&self.tree, &key_event, modifiers);
+        let modality_update = matches!(focus_event, SceneEvent::Focused(_));
+        if !matches!(focus_event, SceneEvent::None) {
+            handle_event(self, &focus_event, async_executor)?;
+        }
         if let Some(observers) = &self.scene.keyboard_observers {
             let result = observers.notify(
                 crate::interaction::WindowKeyEvent::Input {
@@ -409,6 +476,11 @@ impl<W: Widget> UI<W> {
                 |owner| self.tree.has_node(owner),
             );
             cancel_interaction_requests_on_error(&mut self.scene, result)?;
+        }
+        // A visible-modality callback may move or disable focus. Retire unavailable focus,
+        // but never deliver this starting key or its activation to the callback's new owner.
+        if modality_update && self.raw_input_target(async_executor)? != focused {
+            return Ok(());
         }
         if consume_active_shortcut(&mut self.active_command_shortcuts, &key_event) {
             return Ok(());
@@ -460,28 +532,90 @@ impl<W: Widget> UI<W> {
         }
         // Capture the event target before raw handlers run. This prevents a callback that changes
         // focus from retargeting Enter/Space activation to an unrelated control.
-        let activation_target = match keyboard_activation_action(&key_event) {
-            KeyboardActivationAction::Immediate => focused
-                .and_then(|id| {
-                    self.scene
-                        .keyboard_activation_for(id, &key_event.logical_key)
-                })
-                .map(|event| event.id),
+        let is_space = key_event.logical_key == Key::Named(NamedKey::Space);
+        let is_enter_repeat =
+            key_event.repeat && key_event.logical_key == Key::Named(NamedKey::Enter);
+        let policy = focused
+            .filter(|_| is_space || is_enter_repeat)
+            .map(|id| self.scene.keyboard_activation_policy(id))
+            .unwrap_or_default();
+        let action = keyboard_activation_action(&key_event, policy);
+        // A button owns Space from the initial press through repeats and release, even if
+        // this particular repeat does not acquire a new activation capture.
+        let space_owned_by_activation = is_space
+            && key_event.state == ElementState::Pressed
+            && focused.is_some_and(|id| {
+                self.scene
+                    .keyboard_activation_for(id, &key_event.logical_key)
+                    .is_some()
+            });
+        let mut captured_space = false;
+        let activation_target = match action {
+            KeyboardActivationAction::Immediate | KeyboardActivationAction::ReleaseFocusedSpace => {
+                if is_space {
+                    // This event owns activation and retires any earlier capture.
+                    self.scene.cancel_keyboard_press();
+                }
+                focused
+                    .and_then(|id| {
+                        self.scene
+                            .keyboard_activation_for(id, &key_event.logical_key)
+                    })
+                    .map(|event| event.id)
+            }
             KeyboardActivationAction::CaptureSpace => {
-                self.scene.capture_space_activation_for(focused);
+                captured_space = self
+                    .scene
+                    .capture_space_activation_for(focused, key_event.repeat);
                 None
             }
             KeyboardActivationAction::ReleaseSpace => self.scene.take_space_activation_target(),
+            KeyboardActivationAction::DiscardSpace => {
+                self.scene.cancel_keyboard_press();
+                None
+            }
             KeyboardActivationAction::None => None,
         };
-        self.dispatch_key_handlers(focused, &key_event, modifiers, async_executor)?;
+        let (allows_scroll, activation_prevented) =
+            self.dispatch_key_handlers(focused, &key_event, modifiers, async_executor)?;
+        if captured_space && activation_prevented {
+            self.scene.cancel_keyboard_press();
+        }
         drain_interaction_requests(self, async_executor)?;
-        if let Some(target) = activation_target
-            && let Some(activated) = self
-                .scene
-                .keyboard_activation_for(target, &key_event.logical_key)
+        if allows_scroll
+            && (!is_space || (!space_owned_by_activation && !activation_prevented))
+            && !self.event_hooks.on_scroll_key.is_empty()
+            && let Some(direction) = scroll_navigation(&key_event, modifiers)
+            && let Some(focused) = focused
+            && self.raw_input_target(async_executor)? == Some(focused)
+            && !self.scene.focused_element_captures_keys(focused)
+            && !self.scene.focus_is_text_input(&self.tree, Some(focused))
         {
-            handle_event(self, &SceneEvent::Activated(activated), async_executor)?;
+            use crate::interaction::component_event::ScrollKey;
+            let result = self.handle_scroll_key(
+                ScrollKey {
+                    focused,
+                    navigation: direction,
+                    modifiers,
+                },
+                async_executor,
+            );
+            cancel_interaction_requests_on_error(&mut self.scene, result)?;
+            drain_interaction_requests(self, async_executor)?;
+        }
+        if !activation_prevented && let Some(target) = activation_target {
+            let policy = if is_space || is_enter_repeat {
+                self.scene.keyboard_activation_policy(target)
+            } else {
+                KeyboardActivationPolicy::default()
+            };
+            if keyboard_activation_action(&key_event, policy) == action
+                && let Some(activated) = self
+                    .scene
+                    .keyboard_activation_for(target, &key_event.logical_key)
+            {
+                handle_event(self, &SceneEvent::Activated(activated), async_executor)?;
+            }
         }
         Ok(())
     }
@@ -492,20 +626,39 @@ impl<W: Widget> UI<W> {
         key_event: &KeyInput,
         modifiers: ModifiersState,
         async_executor: &AsyncExecutor,
-    ) -> anyhow::Result<()> {
-        let Some(focused) = focused else {
-            return Ok(());
+    ) -> anyhow::Result<(bool, bool)> {
+        let Some(owner) = focused else {
+            return Ok((true, false));
         };
-        let Some(funcs) = self.event_hooks.on_keyboard_input.get(&focused).cloned() else {
-            return Ok(());
-        };
-        let result = funcs.callbacks().try_for_each(|func| {
-            func(
-                &mut self.event_context(key_event.clone(), (0.0, 0.0), async_executor),
-                modifiers,
-            )
-        });
-        cancel_interaction_requests_on_error(&mut self.scene, result)
+        let default = self.event_hooks.keyboard_default(owner).cloned();
+        let mut allows_scroll = true;
+        let mut activation_prevented = false;
+        if let Some(funcs) = self.event_hooks.on_keyboard_input.get(&owner).cloned() {
+            let result: anyhow::Result<()> = funcs.callbacks().try_for_each(|func| {
+                let mut event = self.event_context(key_event.clone(), (0.0, 0.0), async_executor);
+                event.keyboard_activation_prevented = activation_prevented;
+                allows_scroll &= func(&mut event, modifiers)?;
+                activation_prevented |= event.keyboard_activation_prevented;
+                Ok(())
+            });
+            cancel_interaction_requests_on_error(&mut self.scene, result)?;
+        }
+        // A raw handler registered after the component may cancel the keyboard default.
+        // Reconcile ownership against the captured default before calling it.
+        if !activation_prevented
+            && let Some(default) = default
+            && self.tree.has_node(owner)
+            && self
+                .event_hooks
+                .keyboard_default(owner)
+                .is_some_and(|current| Rc::ptr_eq(current, &default))
+        {
+            let mut event = self.event_context(key_event.clone(), (0.0, 0.0), async_executor);
+            let result = default(&mut event, modifiers);
+            activation_prevented = event.keyboard_activation_prevented;
+            cancel_interaction_requests_on_error(&mut self.scene, result)?;
+        }
+        Ok((allows_scroll, activation_prevented))
     }
 
     pub fn handle_ime_input(
@@ -531,13 +684,19 @@ impl<W: Widget> UI<W> {
         event: MouseEvent,
         async_executor: &AsyncExecutor,
     ) -> crate::errors::Result<SceneEvent> {
-        self.handle_mouse_event_with_modifiers(event, ModifiersState::empty(), async_executor)
+        self.handle_mouse_event_from_device(
+            event,
+            ModifiersState::empty(),
+            PointerDevice::Mouse,
+            async_executor,
+        )
     }
 
-    pub(crate) fn handle_mouse_event_with_modifiers(
+    pub(crate) fn handle_mouse_event_from_device(
         &mut self,
         event: MouseEvent,
         modifiers: ModifiersState,
+        device: PointerDevice,
         async_executor: &AsyncExecutor,
     ) -> crate::errors::Result<SceneEvent> {
         let moved = matches!(event, MouseEvent::Move);
@@ -545,12 +704,14 @@ impl<W: Widget> UI<W> {
             self.scene.handle_mouse_event_with_root_and_modifiers(
                 event,
                 modifiers,
+                device,
                 &self.tree,
                 &self.window,
                 root.as_ref(),
             )
         } else {
-            self.scene.observe_pointer_buttons_without_hit(&event);
+            self.scene
+                .observe_pointer_buttons_without_hit(&event, modifiers, device);
             Ok(SceneEvent::None)
         };
         let geometry_resolved = result.is_ok();
@@ -570,18 +731,16 @@ impl<W: Widget> UI<W> {
         if moved && geometry_resolved {
             errors.record(
                 self.scene.pointer_observers.notify(
-                    crate::interaction::WindowPointer::new(
-                        self.scene.pointer_position(),
-                        self.scene.pointer_target(),
-                        &self.tree,
-                        self.scene.held_pointer_buttons(),
-                    )
-                    .with_click_suppression(&self.scene.primary_click_suppressed),
+                    self.scene
+                        .current_pointer(&self.tree)
+                        .with_click_suppression(&self.scene.primary_click_suppressed)
+                        .with_touch_interruption(self.scene.pointer_touch_interrupted()),
                     |owner| self.scene.command_owner_is_available(&self.tree, owner),
                 ),
             );
             // Motion hover must see drag locks acquired by this same pointer move.
             self.scene.reconcile_motion_hover(&self.tree);
+            errors.record(self.scene.notify_pointer_hits(&self.tree, None));
         }
         errors.finish()?;
         Ok(event)
@@ -599,8 +758,11 @@ impl<W: Widget> UI<W> {
         &mut self,
         async_executor: &AsyncExecutor,
     ) -> crate::errors::Result<SceneEvent> {
+        let mut errors = crate::errors::TeardownErrors::default();
+        errors.record(self.scene.cancel_primary_touch(&self.tree));
         let event = self.scene.cancel_pointer_transactions();
-        handle_cancellation(self, &event, async_executor)?;
+        errors.record(handle_cancellation(self, &event, async_executor));
+        errors.finish()?;
         Ok(event)
     }
     pub(crate) fn cancel_input_transactions(
@@ -608,8 +770,10 @@ impl<W: Widget> UI<W> {
         async_executor: &AsyncExecutor,
     ) -> crate::errors::Result<SceneEvent> {
         commands::cancel_active_shortcuts(&mut self.active_command_shortcuts);
-        let event = self.scene.cancel_input_transactions();
         let mut errors = crate::errors::TeardownErrors::default();
+        errors.record(self.scene.cancel_primary_touch(&self.tree));
+        errors.record(self.scene.cancel_touch_sequence(&self.tree, None));
+        let event = self.scene.cancel_input_transactions();
         errors.record(handle_cancellation(self, &event, async_executor));
         errors.record(self.notify_keyboard_cancelled());
         errors.finish()?;
@@ -701,6 +865,9 @@ impl<W: Widget> UI<W> {
         match attempt {
             FrameAttempt::Retry(crate::errors::FrameRetryReason::InteractionDispatchRequired) => {
                 drain_interaction_requests(self, async_executor)?;
+                // Model changes can invalidate committed focus without generating input.
+                // Flush normal blur after queued requests settle and before recording.
+                self.retire_unavailable_focus(async_executor)?;
                 // No GPU work or screenshot readback has happened yet. Retry inside the current
                 // stabilization transaction so focus callbacks are reflected by its first output.
                 Ok(FrameAttempt::Retry(
@@ -711,15 +878,17 @@ impl<W: Widget> UI<W> {
             FrameAttempt::Deferred(reason) => Ok(FrameAttempt::Deferred(reason)),
             FrameAttempt::Complete(output) => {
                 drain_interaction_requests(self, async_executor)?;
-                if let Some(root) = self.root_widget.as_deref()
+                if let Some(refresh) = self.scene.pending_pointer_hover_refresh()
+                    && let Some(root) = self.root_widget.as_deref()
                     && !self.tree.is_dirty(root.id())?
                 {
-                    let hover = self.scene.refresh_pointer_hover_after_input(
-                        &self.tree,
-                        &self.window,
-                        root,
-                    )?;
-                    handle_event(self, &hover, async_executor)?;
+                    let hover = self
+                        .scene
+                        .refresh_pointer_hover(&self.tree, &self.window, root)?;
+                    let mut errors = crate::errors::TeardownErrors::default();
+                    errors.record(handle_event(self, &hover, async_executor));
+                    errors.record(self.scene.notify_pointer_hits(&self.tree, Some(refresh)));
+                    errors.finish()?;
                 }
                 Ok(FrameAttempt::Complete(output))
             }
@@ -755,8 +924,7 @@ impl<W: Widget + WidgetTraceCollect> UI<W> {
         else {
             return Ok(false);
         };
-        let portal_owners_present = self.scene.has_portal_owners();
-        devtools.pointer_moved(root, &self.tree, portal_owners_present, position)
+        devtools.pointer_moved(root, &self.tree, &self.scene, position)
     }
 
     pub(crate) fn devtools_primary_pressed(
@@ -767,8 +935,7 @@ impl<W: Widget + WidgetTraceCollect> UI<W> {
         else {
             return Ok(false);
         };
-        let portal_owners_present = self.scene.has_portal_owners();
-        devtools.primary_pressed(root, &self.tree, portal_owners_present, position)
+        devtools.primary_pressed(root, &self.tree, &self.scene, position)
     }
 
     pub(crate) fn devtools_primary_released(&mut self) -> bool {
@@ -891,19 +1058,37 @@ enum KeyboardActivationAction {
     Immediate,
     CaptureSpace,
     ReleaseSpace,
+    ReleaseFocusedSpace,
+    DiscardSpace,
 }
 
-fn keyboard_activation_action(input: &KeyInput) -> KeyboardActivationAction {
-    if input.repeat {
-        return KeyboardActivationAction::None;
-    }
+fn keyboard_activation_action(
+    input: &KeyInput,
+    policy: KeyboardActivationPolicy,
+) -> KeyboardActivationAction {
     match (&input.logical_key, input.state) {
-        (Key::Named(NamedKey::Enter), ElementState::Pressed) => KeyboardActivationAction::Immediate,
-        (Key::Named(NamedKey::Space), ElementState::Pressed) => {
+        (Key::Named(NamedKey::Enter), ElementState::Pressed)
+            if !input.repeat || policy.enter_repeats =>
+        {
+            KeyboardActivationAction::Immediate
+        }
+        (Key::Named(NamedKey::Space), ElementState::Pressed) if policy.space_on_press => {
+            KeyboardActivationAction::Immediate
+        }
+        (Key::Named(NamedKey::Space), ElementState::Pressed)
+            if !policy.space_on_focused_release
+                && (!input.repeat || policy.space_capture_repeats) =>
+        {
             KeyboardActivationAction::CaptureSpace
         }
-        (Key::Named(NamedKey::Space), ElementState::Released) => {
-            KeyboardActivationAction::ReleaseSpace
+        (Key::Named(NamedKey::Space), ElementState::Released) if !input.repeat => {
+            if policy.space_on_press {
+                KeyboardActivationAction::DiscardSpace
+            } else if policy.space_on_focused_release {
+                KeyboardActivationAction::ReleaseFocusedSpace
+            } else {
+                KeyboardActivationAction::ReleaseSpace
+            }
         }
         _ => KeyboardActivationAction::None,
     }
@@ -969,38 +1154,150 @@ impl<W: Widget> UI<W> {
 #[cfg(test)]
 mod input_semantics_tests {
     use super::{
-        KeyboardActivationAction, ModalEscapeAction, is_focus_navigation_key,
-        keyboard_activation_action, modal_escape_action,
+        KeyboardActivationAction, KeyboardActivationPolicy, ModalEscapeAction,
+        is_focus_navigation_key, keyboard_activation_action, modal_escape_action,
+        scroll_navigation,
     };
     use crate::input::{Key, KeyInput, ModifiersState, NamedKey};
 
     #[test]
     fn enter_activates_on_press_and_space_activates_on_release() {
+        let policy = KeyboardActivationPolicy::default();
         assert_eq!(
-            keyboard_activation_action(&KeyInput::pressed(Key::Named(NamedKey::Enter))),
+            keyboard_activation_action(&KeyInput::pressed(Key::Named(NamedKey::Enter)), policy),
             KeyboardActivationAction::Immediate
         );
         assert_eq!(
-            keyboard_activation_action(&KeyInput::released(Key::Named(NamedKey::Enter))),
+            keyboard_activation_action(&KeyInput::released(Key::Named(NamedKey::Enter)), policy),
             KeyboardActivationAction::None
         );
         assert_eq!(
-            keyboard_activation_action(&KeyInput::pressed(Key::Named(NamedKey::Space))),
+            keyboard_activation_action(&KeyInput::pressed(Key::Named(NamedKey::Space)), policy),
             KeyboardActivationAction::CaptureSpace
         );
         assert_eq!(
-            keyboard_activation_action(&KeyInput::released(Key::Named(NamedKey::Space))),
+            keyboard_activation_action(&KeyInput::released(Key::Named(NamedKey::Space)), policy),
             KeyboardActivationAction::ReleaseSpace
         );
     }
 
     #[test]
-    fn repeated_keys_do_not_repeat_semantic_activation() {
+    fn enter_repeats_only_for_opted_in_controls() {
+        let policy = KeyboardActivationPolicy {
+            enter_repeats: true,
+            ..Default::default()
+        };
+        let enter = KeyInput::pressed(Key::Named(NamedKey::Enter));
+        let repeat = enter.clone().repeat(true);
+        assert_eq!(
+            keyboard_activation_action(&repeat, KeyboardActivationPolicy::default()),
+            KeyboardActivationAction::None
+        );
+        assert_eq!(
+            keyboard_activation_action(&repeat, policy),
+            KeyboardActivationAction::Immediate
+        );
+        assert_eq!(
+            keyboard_activation_action(&enter.released_version(), policy),
+            KeyboardActivationAction::None
+        );
         assert_eq!(
             keyboard_activation_action(
-                &KeyInput::pressed(Key::Named(NamedKey::Enter)).repeat(true)
+                &KeyInput::pressed(Key::Named(NamedKey::Space)).repeat(true),
+                policy
             ),
             KeyboardActivationAction::None
+        );
+    }
+
+    #[test]
+    fn opted_in_space_activates_on_press_and_repeat() {
+        let policy = KeyboardActivationPolicy {
+            space_on_press: true,
+            ..Default::default()
+        };
+        let space = KeyInput::pressed(Key::Named(NamedKey::Space));
+        assert_eq!(
+            keyboard_activation_action(&space, policy),
+            KeyboardActivationAction::Immediate
+        );
+        assert_eq!(
+            keyboard_activation_action(&space.clone().repeat(true), policy),
+            KeyboardActivationAction::Immediate
+        );
+        assert_eq!(
+            keyboard_activation_action(
+                &space.clone().repeat(true),
+                KeyboardActivationPolicy::default()
+            ),
+            KeyboardActivationAction::None
+        );
+        assert_eq!(
+            keyboard_activation_action(&space.released_version(), policy),
+            KeyboardActivationAction::DiscardSpace
+        );
+        assert_eq!(
+            keyboard_activation_action(
+                &KeyInput::pressed(Key::Named(NamedKey::Enter)).repeat(true),
+                policy
+            ),
+            KeyboardActivationAction::None
+        );
+    }
+
+    #[test]
+    fn custom_release_has_no_press_capture_and_composite_press_takes_precedence() {
+        let focused_release = KeyboardActivationPolicy {
+            space_on_focused_release: true,
+            space_capture_repeats: true,
+            ..Default::default()
+        };
+        let space = KeyInput::pressed(Key::Named(NamedKey::Space));
+        assert_eq!(
+            keyboard_activation_action(&space, focused_release),
+            KeyboardActivationAction::None
+        );
+        assert_eq!(
+            keyboard_activation_action(&space.clone().repeat(true), focused_release),
+            KeyboardActivationAction::None
+        );
+        assert_eq!(
+            keyboard_activation_action(&space.released_version(), focused_release),
+            KeyboardActivationAction::ReleaseFocusedSpace
+        );
+
+        let composite = KeyboardActivationPolicy {
+            space_on_press: true,
+            ..focused_release
+        };
+        assert_eq!(
+            keyboard_activation_action(&space, composite),
+            KeyboardActivationAction::Immediate
+        );
+        assert_eq!(
+            keyboard_activation_action(&space.released_version(), composite),
+            KeyboardActivationAction::DiscardSpace
+        );
+    }
+
+    #[test]
+    fn release_activated_controls_can_opt_in_to_repeated_space_capture() {
+        let policy = KeyboardActivationPolicy {
+            space_capture_repeats: true,
+            ..Default::default()
+        };
+        let repeated = KeyInput::pressed(Key::Named(NamedKey::Space)).repeat(true);
+        assert_eq!(
+            keyboard_activation_action(&repeated, policy),
+            KeyboardActivationAction::CaptureSpace
+        );
+        assert_eq!(
+            keyboard_activation_action(&repeated, KeyboardActivationPolicy::default()),
+            KeyboardActivationAction::None
+        );
+        assert_eq!(
+            keyboard_activation_action(&repeated.released_version(), policy),
+            KeyboardActivationAction::ReleaseSpace
         );
     }
 
@@ -1036,6 +1333,109 @@ mod input_semantics_tests {
             ),
             ModalEscapeAction::Pass
         );
+    }
+
+    #[test]
+    fn scroll_navigation_matches_physical_keys_and_keeps_shortcuts() {
+        use crate::interaction::component_event::ScrollNavigation::*;
+        let left = KeyInput::pressed(Key::Named(NamedKey::ArrowLeft));
+        let right = KeyInput::pressed(Key::Named(NamedKey::ArrowRight)).repeat(true);
+        assert_eq!(
+            scroll_navigation(&left, ModifiersState::empty()),
+            Some(Left)
+        );
+        assert_eq!(
+            scroll_navigation(&right, ModifiersState::SHIFT),
+            Some(Right)
+        );
+        for modifier in [
+            ModifiersState::CONTROL,
+            ModifiersState::ALT,
+            ModifiersState::SUPER,
+            ModifiersState::ALT_GRAPH,
+        ] {
+            assert_eq!(scroll_navigation(&right, modifier), None);
+        }
+        for (key, navigation) in [
+            (NamedKey::ArrowUp, Up),
+            (NamedKey::ArrowDown, Down),
+            (NamedKey::PageUp, PageUp),
+            (NamedKey::PageDown, PageDown),
+            (NamedKey::Home, Home),
+            (NamedKey::End, End),
+        ] {
+            assert_eq!(
+                scroll_navigation(&KeyInput::pressed(Key::Named(key)), ModifiersState::empty()),
+                Some(navigation)
+            );
+        }
+        for key in [
+            KeyInput::released(Key::Named(NamedKey::ArrowRight)),
+            KeyInput::pressed(Key::Named(NamedKey::Enter)),
+            KeyInput::pressed(Key::Named(NamedKey::Tab)),
+        ] {
+            assert_eq!(scroll_navigation(&key, ModifiersState::empty()), None);
+        }
+    }
+
+    #[test]
+    fn scroll_navigation_routes_space_as_a_page_and_keeps_modified_shortcuts() {
+        use crate::interaction::component_event::ScrollNavigation::{SpacePageDown, SpacePageUp};
+
+        let key = Key::Named(NamedKey::Space);
+        for repeat in [false, true] {
+            let press = KeyInput::pressed(key.clone()).repeat(repeat);
+            assert_eq!(
+                scroll_navigation(&press, ModifiersState::empty()),
+                Some(SpacePageDown)
+            );
+            assert_eq!(
+                scroll_navigation(&press, ModifiersState::SHIFT),
+                Some(SpacePageUp)
+            );
+            for modifier in [
+                ModifiersState::CONTROL,
+                ModifiersState::ALT,
+                ModifiersState::SUPER,
+                ModifiersState::ALT_GRAPH,
+            ] {
+                assert_eq!(scroll_navigation(&press, modifier), None);
+                assert_eq!(
+                    scroll_navigation(&press, modifier | ModifiersState::SHIFT),
+                    None
+                );
+            }
+        }
+        assert_eq!(
+            scroll_navigation(&KeyInput::released(key), ModifiersState::SHIFT),
+            None
+        );
+    }
+
+    #[test]
+    fn scroll_navigation_routes_control_home_and_end_without_other_shortcuts() {
+        use crate::interaction::component_event::ScrollNavigation::{End, Home};
+
+        for (key, navigation) in [(NamedKey::Home, Home), (NamedKey::End, End)] {
+            let input = KeyInput::pressed(Key::Named(key));
+            assert_eq!(
+                scroll_navigation(&input, ModifiersState::CONTROL),
+                Some(navigation)
+            );
+            for modifier in [
+                ModifiersState::SHIFT,
+                ModifiersState::ALT,
+                ModifiersState::SUPER,
+                ModifiersState::ALT_GRAPH,
+            ] {
+                assert_eq!(
+                    scroll_navigation(&input, ModifiersState::CONTROL | modifier),
+                    None
+                );
+            }
+            let released = KeyInput::released(Key::Named(key));
+            assert_eq!(scroll_navigation(&released, ModifiersState::CONTROL), None);
+        }
     }
 
     #[test]

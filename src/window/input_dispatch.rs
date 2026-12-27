@@ -3,8 +3,10 @@ use crate::{
     command::{CommandId, CommandSource},
     input::{Ime, ModifiersState},
     interaction::{
+        PointerDevice,
         keyboard::input::KeyInput,
         mouse_handler::{MouseButton, MouseEvent},
+        touch::TouchInput,
     },
     scene::scene::SceneEvent,
     ui::UI,
@@ -55,7 +57,25 @@ pub(crate) fn mouse<W: Widget>(
     modifiers: ModifiersState,
     async_executor: &AsyncExecutor,
 ) -> crate::errors::Result<SceneEvent> {
-    let event = ui.handle_mouse_event_with_modifiers(event, modifiers, async_executor)?;
+    mouse_from_device(
+        ui,
+        window,
+        event,
+        modifiers,
+        PointerDevice::Mouse,
+        async_executor,
+    )
+}
+
+fn mouse_from_device<W: Widget>(
+    ui: &mut UI<W>,
+    window: &PlatformWindow,
+    event: MouseEvent,
+    modifiers: ModifiersState,
+    device: PointerDevice,
+    async_executor: &AsyncExecutor,
+) -> crate::errors::Result<SceneEvent> {
+    let event = ui.handle_mouse_event_from_device(event, modifiers, device, async_executor)?;
     request_redraw_if_needed(ui, window);
     Ok(event)
 }
@@ -125,17 +145,65 @@ pub(crate) fn move_mouse<W: Widget>(
     )
 }
 
+pub(crate) fn primary_touch<W: Widget>(
+    ui: &mut UI<W>,
+    window: &PlatformWindow,
+    input: TouchInput,
+) -> crate::errors::Result<()> {
+    let cancelled = (input.phase == crate::interaction::TouchPhase::Cancelled).then_some(input.id);
+    let mut errors = crate::errors::TeardownErrors::default();
+    errors.record(
+        ui.scene
+            .primary_touch_at(&ui.tree, ui.root_widget.as_deref(), input),
+    );
+    if let Some(id) = cancelled {
+        errors.record(ui.scene.cancel_touch_sequence(&ui.tree, Some(id)));
+    }
+    request_redraw_if_needed(ui, window);
+    errors.finish()
+}
+
+pub(crate) fn touch_frame<W: Widget>(
+    ui: &mut UI<W>,
+    window: &PlatformWindow,
+    frame: crate::interaction::touch::TouchFrame,
+    modifiers: ModifiersState,
+) -> crate::errors::Result<()> {
+    let result = ui
+        .scene
+        .touch_frame_at(&ui.tree, ui.root_widget.as_deref(), frame, modifiers);
+    request_redraw_if_needed(ui, window);
+    result
+}
+
 pub(crate) fn pointer_move<W: PointerWidget>(
     ui: &mut UI<W>,
     window: &PlatformWindow,
     position: (f32, f32),
     async_executor: &AsyncExecutor,
 ) -> crate::errors::Result<bool> {
+    pointer_move_from_device(ui, window, position, PointerDevice::Mouse, async_executor)
+}
+
+pub(crate) fn pointer_move_from_device<W: PointerWidget>(
+    ui: &mut UI<W>,
+    window: &PlatformWindow,
+    position: (f32, f32),
+    device: PointerDevice,
+    async_executor: &AsyncExecutor,
+) -> crate::errors::Result<bool> {
     ui.set_mouse_position(position);
     if ui.devtools_pointer_moved(position)? {
         return Ok(true);
     }
-    move_mouse(ui, window, position, async_executor)?;
+    mouse_from_device(
+        ui,
+        window,
+        MouseEvent::Move,
+        ModifiersState::empty(),
+        device,
+        async_executor,
+    )?;
     Ok(false)
 }
 
@@ -145,17 +213,19 @@ pub(crate) fn pointer_down<W: PointerWidget>(
     position: (f32, f32),
     button: MouseButton,
     modifiers: ModifiersState,
+    device: PointerDevice,
     async_executor: &AsyncExecutor,
 ) -> crate::errors::Result<bool> {
     ui.set_mouse_position(position);
     if button == MouseButton::Left && ui.devtools_primary_pressed(position)? {
         return Ok(true);
     }
-    mouse(
+    mouse_from_device(
         ui,
         window,
         MouseEvent::Down { button },
         modifiers,
+        device,
         async_executor,
     )?;
     Ok(false)
@@ -167,6 +237,7 @@ pub(crate) fn pointer_up<W: PointerWidget>(
     position: (f32, f32),
     button: MouseButton,
     modifiers: ModifiersState,
+    device: PointerDevice,
     async_executor: &AsyncExecutor,
 ) -> crate::errors::Result<bool> {
     ui.set_mouse_position(position);
@@ -174,11 +245,12 @@ pub(crate) fn pointer_up<W: PointerWidget>(
         return Ok(true);
     }
     ui.scene.cancel_native_window_drag_request();
-    mouse(
+    mouse_from_device(
         ui,
         window,
         MouseEvent::Up { button },
         modifiers,
+        device,
         async_executor,
     )?;
     Ok(false)

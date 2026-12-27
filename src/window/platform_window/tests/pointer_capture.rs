@@ -52,13 +52,55 @@ fn native_pointer_leave_is_tracked_again_and_preserves_real_coordinates() {
             DispatchMessageW(&message);
         }
         let queued: Vec<_> = std::iter::from_fn(|| events.try_window_event()).collect();
-        assert!(queued.iter().any(|e| matches!(e.event, PlatformEvent::CursorMoved{x,y} if x == f64::from(position.x) && y == f64::from(position.y))));
+        assert!(queued.iter().any(|e| matches!(e.event, PlatformEvent::CursorMoved{x,y,device:None} if x == f64::from(position.x) && y == f64::from(position.y))));
         assert!(
             !queued
                 .iter()
                 .any(|e| matches!(e.event, PlatformEvent::NativeFailure(_)))
         );
     }
+}
+
+#[test]
+fn queued_native_cursor_moves_keep_the_message_device() {
+    use crate::interaction::PointerDevice;
+    use windows::Win32::UI::WindowsAndMessaging::{SetMessageExtraInfo, WM_MOUSEMOVE};
+
+    let events = NativeEventLoop::<()>::new().unwrap();
+    let window = super::deferred_redraw::window(&events);
+    let expected = [Some(PointerDevice::Touch), Some(PointerDevice::Pen), None];
+    for (index, extra) in [0xff51_5784_u32, 0xff51_5703, 0].into_iter().enumerate() {
+        unsafe {
+            let prior = SetMessageExtraInfo(LPARAM(extra as i32 as isize));
+            SendMessageW(
+                window.hwnd(),
+                WM_MOUSEMOVE,
+                Some(WPARAM(0)),
+                Some(LPARAM(pack_point(POINT {
+                    x: 10 + index as i32,
+                    y: 10,
+                }))),
+            );
+            SetMessageExtraInfo(prior);
+        }
+    }
+
+    // Native metadata is no longer live when the UI drains the motions. Each queued event
+    // must retain its own device, even when a different input source follows immediately.
+    let actual: Vec<_> = std::iter::from_fn(|| events.try_window_event())
+        .filter_map(|entry| match entry.event {
+            PlatformEvent::CursorMoved { x, y: 10., device } => Some((x, device)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        actual,
+        expected
+            .into_iter()
+            .enumerate()
+            .map(|(i, device)| (10. + i as f64, device))
+            .collect::<Vec<_>>()
+    );
 }
 
 #[test]

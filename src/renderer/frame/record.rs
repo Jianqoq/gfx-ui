@@ -13,6 +13,7 @@ use crate::{
 
 pub(crate) struct RecordedFrame {
     pub(super) overlay_bounds: Option<backend::kurbo::Rect>,
+    pub(super) foregrounds: Option<std::rc::Rc<crate::core::foreground::ForegroundHits>>,
 }
 
 struct RecordingTarget<'a> {
@@ -184,8 +185,19 @@ fn record_widgets<W: Widget>(
         fresh_renderer_resources,
     } = resources;
     let mut overlay_bounds: Option<backend::kurbo::Rect> = None;
+    let foreground_frame = frame
+        .scene
+        .foreground_owners
+        .plan(frame.tree)
+        .map(crate::core::foreground::ForegroundFrame::new);
+    let drag_preview_source = frame.scene.drag_preview_source();
+    let portal_owners_present = frame.scene.has_portal_owners();
+    frame.scene.fractional_layout_batch.begin_frame();
     let mut ctx = RenderCtx {
+        declared_clip_anchor: None,
+        text_glyph_fill: None,
         pixel_snap_allowed: true,
+        pixel_snap_reference: None,
         target_canvas: canvas,
         window_size: (logical.0 as f32, logical.1 as f32),
         font_system: frame.font_system,
@@ -194,15 +206,29 @@ fn record_widgets<W: Widget>(
         renderer,
         fresh_renderer_resources,
         show_caret: frame.show_caret,
+        window_focused: frame.scene.window_focused,
         window: frame.window,
         redraw_signal: frame.redraw_signal,
         retained_frame,
-        drag_preview_source: frame.scene.drag_preview_source(),
-        portal_owners_present: frame.scene.has_portal_owners(),
+        deferred_layout: None,
+        layout_paint_context: Some(crate::core::layout_paint::LayoutPaintContext {
+            batch: &mut frame.scene.fractional_layout_batch,
+            tree: frame.tree,
+            flags: &frame.scene.flags,
+        }),
+        foreground: None,
+        foreground_frame,
+        drag_preview_source,
+        portal_owners_present,
         rendering_drag_preview: false,
         drag_preview_companion_transform: backend::kurbo::Affine::IDENTITY,
     };
-    ctx.render_widget_tree(root)?;
+    let root_paint = ctx.render_widget_tree(root);
+    let root_paint = ctx.finish_layout_paint(root_paint);
+    if let Some(scope) = ctx.layout_paint_context.as_mut() {
+        scope.batch.end_frame(root_paint.is_continue());
+    }
+    root_paint?;
     if let Some(bounds) = frame
         .devtools
         .as_deref()
@@ -234,5 +260,14 @@ fn record_widgets<W: Widget>(
     if let Some(bounds) = overlay_bounds {
         ctx.invalidate_rect(bounds);
     }
-    Recording::Continue(RecordedFrame { overlay_bounds })
+    let foregrounds = ctx
+        .foreground_frame
+        .take()
+        .map(crate::core::foreground::ForegroundFrame::into_hits)
+        .filter(|hits| !hits.is_empty())
+        .map(std::rc::Rc::new);
+    Recording::Continue(RecordedFrame {
+        overlay_bounds,
+        foregrounds,
+    })
 }

@@ -5,12 +5,14 @@ use crate::{
     interaction::flags::Interaction,
     layout::LayoutTree,
     semantics::{
-        AutomationBounds, AutomationNode, AutomationNodeId, AutomationSnapshot, SemanticNodeRef,
-        SemanticRole, SemanticsHandle,
+        AssociatedLabelPolicy, AutomationBounds, AutomationNode, AutomationNodeId,
+        AutomationSnapshot, SemanticNodeRef, SemanticRole, SemanticsHandle,
     },
 };
 
-use super::Scene;
+use super::{Scene, presentation::SemanticPresence};
+
+mod text_references;
 
 pub(super) struct SemanticRecord {
     metadata: Option<SemanticsHandle>,
@@ -49,6 +51,10 @@ impl Scene {
             .accessibility_activation_focus
     }
 
+    pub(crate) fn published_semantic_role(&self, id: ElementId) -> Option<SemanticRole> {
+        Some(self.semantic_records.get(&id)?.metadata.as_ref()?.role())
+    }
+
     pub(crate) fn focus_is_text_input(
         &self,
         tree: &LayoutTree,
@@ -56,17 +62,10 @@ impl Scene {
     ) -> bool {
         let mut current = focused;
         while let Some(id) = current {
-            if self
-                .semantic_records
-                .get(&id)
-                .and_then(|record| record.metadata.as_ref())
-                .is_some_and(|metadata| {
-                    matches!(
-                        metadata.read().role,
-                        SemanticRole::TextField | SemanticRole::EditableComboBox
-                    )
-                })
-            {
+            if matches!(
+                self.published_semantic_role(id),
+                Some(SemanticRole::TextField | SemanticRole::EditableComboBox)
+            ) {
                 return true;
             }
             current = tree.parent(id).ok().flatten();
@@ -79,48 +78,80 @@ impl Scene {
         tree: &LayoutTree,
         root: ElementId,
     ) -> crate::errors::Result<AutomationSnapshot> {
-        let root = self.active_semantic_scope_root(tree).unwrap_or(root);
+        let modal = self.active_semantic_scope_root(tree);
+        let root = modal.unwrap_or(root);
         if !tree.has_node(root) {
             return Ok(AutomationSnapshot::default());
         }
-        if self.is_presentation_only(tree, root) {
+        if self.semantic_presence(tree, root) == SemanticPresence::Hidden {
             return Ok(AutomationSnapshot::default());
         }
 
         let mut snapshot = AutomationSnapshot::default();
-        // A subtree/modal snapshot may start below a disabled structural ancestor.
-        let ancestors_enabled = tree
-            .node(root)?
-            .ancestors()
-            .skip(1)
-            .all(|node| self.interaction_enabled(node.id()));
-        let ancestors_semantically_disabled = tree.node(root)?.ancestors().skip(1).any(|node| {
-            self.semantic_records
-                .get(&node.id())
-                .and_then(|record| record.metadata.as_ref())
-                .is_some_and(|metadata| metadata.read().disabled.is_some_and(|value| value.read()))
-        });
-        let mut pending = vec![(
-            root,
-            None::<SemanticNodeRef>,
-            None::<usize>,
-            ancestors_enabled,
-            ancestors_semantically_disabled,
-        )];
+        // Root cause: a single modal seed dropped visible global portals from accessibility.
+        // Add only explicitly declared independent branches; never reopen background traversal.
+        let branches = modal
+            .map(|modal| self.modal_branch_roots(tree, modal))
+            .unwrap_or_default();
+        let mut pending = Vec::with_capacity(1 + branches.len());
+        for seed in std::iter::once(root).chain(branches).rev() {
+            // A subtree/modal snapshot may start below a disabled structural ancestor.
+            let ancestors_enabled = tree
+                .node(seed)?
+                .ancestors()
+                .skip(1)
+                .all(|node| self.interaction_enabled(node.id()));
+            let ancestors_semantically_disabled =
+                tree.node(seed)?.ancestors().skip(1).any(|node| {
+                    self.semantic_records
+                        .get(&node.id())
+                        .and_then(|record| record.metadata.as_ref())
+                        .is_some_and(|metadata| {
+                            metadata.read().disabled.is_some_and(|value| value.read())
+                        })
+                });
+            pending.push((
+                seed,
+                None::<SemanticNodeRef>,
+                None::<usize>,
+                ancestors_enabled,
+                ancestors_semantically_disabled,
+                false,
+            ));
+        }
         let mut seen = FxHashSet::default();
-        while let Some((id, logical, semantic_parent, ancestors_enabled, semantic_disabled)) =
-            pending.pop()
+        let mut associated_labels = Vec::new();
+        let mut table_parts = FxHashMap::default();
+        let mut hidden_frontier = FxHashSet::default();
+        while let Some((
+            id,
+            logical,
+            semantic_parent,
+            ancestors_enabled,
+            semantic_disabled,
+            text_for_name,
+        )) = pending.pop()
         {
             if !seen.insert(id) {
                 continue;
             }
-            if self.is_presentation_only(tree, id) {
+            let presence = self.semantic_presence(tree, id);
+            if presence == SemanticPresence::Hidden {
                 continue;
             }
             let flags = self.flags.get(&id);
-            let painted = flags.is_some_and(|flags| flags.visible.is_visible());
-            if logical.is_none() && !painted {
+            let layout_visible = flags.is_some_and(|flags| flags.visible.is_visible());
+            if logical.is_none() && !layout_visible {
+                hidden_frontier.insert(id);
                 continue;
+            }
+            let physical = logical.is_none();
+            let paint_visible = self.is_paint_visible(id);
+            let painted = layout_visible && paint_visible;
+            if physical && !paint_visible {
+                // Referenced hidden titles can still name controls. Keep traversing for
+                // descendants with an explicit visible override.
+                hidden_frontier.insert(id);
             }
             let record = self.semantic_records.get(&id);
             let metadata = if let Some(reference) = logical {
@@ -137,13 +168,22 @@ impl Scene {
             if metadata.excluded {
                 continue;
             }
+            let passive_exit = presence == SemanticPresence::PassiveRoot;
+            let metadata = if passive_exit {
+                let Some(metadata) = metadata.into_passive_exit_root().filter(|_| painted) else {
+                    continue;
+                };
+                metadata
+            } else {
+                metadata
+            };
             let logical_children = metadata
                 .logical_children
                 .as_ref()
                 .map(|children| children.read());
             // Logical rows keep their source metadata, never stale hit bounds or actions from a
             // previous popup frame. Normal visually hidden subtrees remain absent by default.
-            let interaction = if painted {
+            let interaction = if painted && !passive_exit {
                 flags.unwrap().interaction_flags.get()
             } else {
                 Interaction::NONE
@@ -154,9 +194,54 @@ impl Scene {
             child_semantically_disabled |=
                 metadata.disabled.as_ref().is_some_and(|value| value.read());
             let semantically_enabled = enabled && !child_semantically_disabled;
-            if metadata.is_explicit() || interaction.exposes_semantics() {
+            let protected = metadata.protected.as_ref().map(|value| value.read());
+            let name = metadata.name.as_ref().map(|name| name.read());
+            // Text drawing has no default semantic node. Read retained logical captions only
+            // inside a declared naming scope, and omit protected or detached descendants.
+            let in_text_scope = physical && painted && protected != Some(true);
+            let text_label = if in_text_scope
+                && text_for_name
+                && !metadata.exclude_from_descendant_text
+                && metadata.role == SemanticRole::Generic
+                && !interaction.exposes_semantics()
+                && metadata.value.is_none()
+                && name.is_none()
+            {
+                tree.accessible_text(id)
+            } else {
+                None
+            };
+            // A content-derived prefix is part of the composed name. Continue
+            // collecting eligible descendants unless the owner has an explicit name.
+            let child_text_for_name = if physical && !paint_visible {
+                text_for_name
+            } else {
+                in_text_scope
+                    && (metadata.name_from_content
+                        || name.as_deref().is_none_or(|name| name.trim().is_empty()))
+                    && (text_for_name || metadata.name_from_descendant_text)
+            };
+            if (!physical || paint_visible)
+                && (metadata.is_explicit()
+                    || interaction.exposes_semantics()
+                    || text_label.is_some())
+            {
+                let role = if text_label.is_some() {
+                    SemanticRole::Label
+                } else {
+                    resolved_role(metadata.role, interaction)
+                };
+                let name = name.or(text_label);
                 let index = snapshot.nodes.len();
                 let node_id = AutomationNodeId(id.as_u64());
+                if painted
+                    && let Some(part) = metadata
+                        .table_part
+                        .as_ref()
+                        .and_then(|source| source.read())
+                {
+                    table_parts.insert(node_id, part);
+                }
                 let parent = semantic_parent.map(|index| snapshot.nodes[index].id);
                 let focusable = enabled && interaction.contains(Interaction::FOCUSABLE)
                     || semantically_enabled
@@ -171,6 +256,24 @@ impl Scene {
                     && invokable
                     && metadata.expansion_action
                     && metadata.expanded.is_some();
+                if metadata.name_from_content {
+                    snapshot.name_sources.from_contents.insert(node_id);
+                }
+                let label_policy = metadata.associated_label_policy;
+                if let Some(targets) = metadata.associated_labels
+                    && match label_policy {
+                        AssociatedLabelPolicy::AfterResolvedReferences => true,
+                        AssociatedLabelPolicy::GeneratedReference => metadata.labelled_by.is_none(),
+                        AssociatedLabelPolicy::NativeFallback => {
+                            name.as_deref().is_none_or(|name| name.trim().is_empty())
+                        }
+                    }
+                {
+                    let targets = targets.read();
+                    if !targets.is_empty() {
+                        associated_labels.push((index, targets, label_policy));
+                    }
+                }
                 snapshot.nodes.push(AutomationNode {
                     visible: painted,
                     id: node_id,
@@ -219,23 +322,38 @@ impl Scene {
                     read_only: metadata.read_only.map(|value| value.read()),
                     required: metadata.required.map(|value| value.read()),
                     multiline: metadata.multiline.map(|value| value.read()),
+                    protected,
                     current_page: metadata.current_page.map(|value| value.read()),
                     clips_children: metadata.clips_children,
                     modal: metadata.modal,
                     automation_id: metadata.automation_id,
-                    role: resolved_role(metadata.role, interaction),
+                    role,
+                    role_description: metadata
+                        .role_description
+                        .map(|description| description.read())
+                        .filter(|description| !description.trim().is_empty()),
                     heading_level: metadata.heading_level.map(std::num::NonZeroUsize::get),
                     orientation: metadata.orientation,
-                    name: metadata.name.map(|name| name.read()),
+                    name,
                     url: metadata.url.map(|url| url.read()),
-                    value: metadata.value.map(|value| value.read()),
+                    value: metadata.value.map(|value| {
+                        crate::semantics::protected_value(value.read(), protected == Some(true))
+                    }),
+                    placeholder: metadata
+                        .placeholder
+                        .map(|text| text.read())
+                        .filter(|hint| !hint.is_empty()),
+                    value_text: metadata
+                        .value_text
+                        .filter(|_| protected != Some(true))
+                        .map(|text| text.read()),
                     numeric_range: metadata.numeric_range,
                     value_settable: painted && semantically_enabled && metadata.value_settable,
                     bounds: record
                         .filter(|_| painted)
                         .map(|record| record.bounds)
                         .unwrap_or_default(),
-                    focused: self.focused_component == Some(id),
+                    focused: !passive_exit && self.focused_component == Some(id),
                     disabled: !semantically_enabled,
                     focusable,
                     invokable,
@@ -275,6 +393,7 @@ impl Scene {
                             child_parent,
                             enabled,
                             child_semantically_disabled,
+                            false,
                         ));
                     }
                 }
@@ -286,6 +405,7 @@ impl Scene {
                         child_parent,
                         enabled,
                         child_semantically_disabled,
+                        child_text_for_name && !tree.is_window_layout_root(child),
                     )
                 }));
             }
@@ -308,34 +428,17 @@ impl Scene {
                 }
             }
         }
-        // Native relationships must never point outside the actually published semantic domain.
-        if snapshot.nodes.iter().any(|n| {
-            !n.controls.is_empty()
-                || !n.labelled_by.is_empty()
-                || !n.described_by.is_empty()
-                || n.error_message.is_some()
-        }) {
-            let present: FxHashSet<_> = snapshot.nodes.iter().map(|n| n.id).collect();
-            for node in &mut snapshot.nodes {
-                filter_relations(&mut node.controls, node.id, &present);
-                filter_relations(&mut node.labelled_by, node.id, &present);
-                filter_relations(&mut node.described_by, node.id, &present);
-                node.error_message = node
-                    .error_message
-                    .filter(|id| *id != node.id && present.contains(id));
-            }
-        }
+        text_references::resolve(
+            self,
+            tree,
+            &hidden_frontier,
+            &mut snapshot,
+            associated_labels,
+        );
+        snapshot.tables =
+            crate::semantics::AutomationTables::resolve(&snapshot.nodes, &table_parts);
         Ok(snapshot)
     }
-}
-
-fn filter_relations(
-    targets: &mut Vec<AutomationNodeId>,
-    owner: AutomationNodeId,
-    present: &FxHashSet<AutomationNodeId>,
-) {
-    let mut seen = FxHashSet::default();
-    targets.retain(|id| *id != owner && present.contains(id) && seen.insert(*id));
 }
 
 fn active_descendant_is_owned(
@@ -425,6 +528,77 @@ mod tests {
             Rc::new(Cell::new(interaction)),
             visible(true),
         );
+    }
+
+    #[test]
+    fn associated_labels_preserve_native_and_generated_reference_precedence() {
+        let mut tree = LayoutTree::new();
+        let root = tree.new_leaf(Default::default()).unwrap();
+        let switch = tree.new_leaf(Default::default()).unwrap();
+        let label = tree.new_leaf(Default::default()).unwrap();
+        let reference = tree.new_leaf(Default::default()).unwrap();
+        tree.set_children(root, &[switch, label, reference])
+            .unwrap();
+        let mut scene = Scene::default();
+        for id in [root, switch, label, reference] {
+            register(&mut scene, id, Interaction::NONE);
+        }
+        let control = SemanticsHandle::default();
+        control.set_role(SemanticRole::Switch);
+        control.set_name("Explicit name");
+        control.set_associated_labels([label]);
+        control.set_associated_labels_fallback(true);
+        scene.update_semantics(switch, Some(control.clone()), AutomationBounds::default());
+        for (id, name) in [(label, "Visible label"), (reference, "Explicit reference")] {
+            let metadata = SemanticsHandle::default();
+            metadata.set_role(SemanticRole::Label);
+            metadata.set_name(name);
+            scene.update_semantics(id, Some(metadata), AutomationBounds::default());
+        }
+
+        let snapshot = || scene.automation_snapshot(&tree, root).unwrap();
+        let switch_id = AutomationNodeId(switch.as_u64());
+        let label_id = AutomationNodeId(label.as_u64());
+        let reference_id = AutomationNodeId(reference.as_u64());
+
+        let first = snapshot();
+        let node = first.node(switch_id).unwrap();
+        assert_eq!(node.name.as_deref(), Some("Explicit name"));
+        assert!(node.labelled_by.is_empty());
+
+        control.set_labelled_by([reference]);
+        assert_eq!(
+            snapshot().node(switch_id).unwrap().labelled_by,
+            [reference_id]
+        );
+
+        control.set_labelled_by([switch]);
+        assert!(snapshot().node(switch_id).unwrap().labelled_by.is_empty());
+        control.set_name("  ");
+        assert_eq!(snapshot().node(switch_id).unwrap().labelled_by, [label_id]);
+
+        control.set_name("Explicit name");
+        control.set_associated_labels_fallback(false);
+        assert_eq!(snapshot().node(switch_id).unwrap().labelled_by, [label_id]);
+        control.set_labelled_by([reference]);
+        assert_eq!(
+            snapshot().node(switch_id).unwrap().labelled_by,
+            [reference_id]
+        );
+
+        // Resolve generated fallback eligibility from declaration presence before removing
+        // missing targets. An authored empty relation also suppresses the generated reference.
+        control.set_associated_label_policy(AssociatedLabelPolicy::GeneratedReference);
+        assert_eq!(
+            snapshot().node(switch_id).unwrap().labelled_by,
+            [reference_id]
+        );
+        control.set_labelled_by([root]);
+        assert!(snapshot().node(switch_id).unwrap().labelled_by.is_empty());
+        control.set_labelled_by([]);
+        assert!(snapshot().node(switch_id).unwrap().labelled_by.is_empty());
+        control.clear_labelled_by();
+        assert_eq!(snapshot().node(switch_id).unwrap().labelled_by, [label_id]);
     }
 
     #[test]
@@ -734,6 +908,133 @@ mod tests {
                 .unwrap()
                 .nodes
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn hidden_name_sources_are_limited_to_the_active_modal_and_presented_domain() {
+        let mut tree = LayoutTree::new();
+        let root = tree.new_leaf(Default::default()).unwrap();
+        let background = tree.new_leaf(Default::default()).unwrap();
+        let dialog = tree.new_leaf(Default::default()).unwrap();
+        let confirm = tree.new_leaf(Default::default()).unwrap();
+        let label = tree.new_leaf(Default::default()).unwrap();
+        let unrelated = tree.new_leaf(Default::default()).unwrap();
+        let retained = tree.new_leaf(Default::default()).unwrap();
+        tree.set_children(root, &[background, dialog]).unwrap();
+        tree.set_children(dialog, &[confirm, label, unrelated, retained])
+            .unwrap();
+        let mut scene = Scene::default();
+        for id in [root, dialog] {
+            register(&mut scene, id, Interaction::NONE);
+        }
+        register(&mut scene, confirm, Interaction::FOCUSABLE);
+        scene.set_focus_root(root);
+        for (id, text) in [
+            (background, "Other scope"),
+            (label, "Modal text"),
+            (unrelated, "Unrelated"),
+            (retained, "Retained presentation"),
+        ] {
+            scene.update(
+                id,
+                Rc::new(Cell::new(NO_BUBBLE)),
+                Rc::new(Cell::new(Interaction::NONE)),
+                visible(false),
+            );
+            let metadata = SemanticsHandle::default();
+            metadata.set_role(SemanticRole::Label);
+            metadata.set_name(text);
+            scene.update_semantics(id, Some(metadata), AutomationBounds::default());
+        }
+        let control = SemanticsHandle::default();
+        control.set_automation_id("confirm");
+        control.set_labelled_by([background, label, retained]);
+        control.set_described_by([background, retained]);
+        control.set_controls([label]);
+        control.set_error_message(label);
+        scene.update_semantics(confirm, Some(control), AutomationBounds::default());
+        assert!(scene.activate_focus_scope(&tree, dialog, Some(confirm), true));
+        scene.set_presentation_only(
+            &tree,
+            retained,
+            Some(super::super::RetainedPresentation::PaintOnly),
+        );
+
+        let snapshot = scene.automation_snapshot(&tree, root).unwrap();
+        let control = snapshot.unique_node_by_automation_id("confirm").unwrap();
+        assert!(control.labelled_by.is_empty());
+        assert!(control.described_by.is_empty());
+        assert!(control.controls.is_empty());
+        assert!(control.error_message.is_none());
+        let hidden = &snapshot.name_sources.related_text;
+        let label_id = AutomationNodeId(label.as_u64());
+        assert_eq!(hidden.hidden.len(), 1);
+        assert_eq!(hidden.hidden[&label_id], "Modal text");
+        assert_eq!(hidden.labels[&control.id], [label_id]);
+        assert!(hidden.descriptions.is_empty());
+        assert!(snapshot.node(label_id).is_none());
+    }
+
+    #[test]
+    fn passive_exit_roots_respect_outer_retention_and_never_preserve_control_metadata() {
+        use super::super::RetainedPresentation::{PaintOnly, PassiveSemanticRoot};
+
+        let mut tree = LayoutTree::new();
+        let root = tree.new_leaf(Default::default()).unwrap();
+        let parent = tree.new_leaf(Default::default()).unwrap();
+        let image = tree.new_leaf(Default::default()).unwrap();
+        let button = tree.new_leaf(Default::default()).unwrap();
+        tree.set_children(root, &[parent, button]).unwrap();
+        tree.set_children(parent, &[image]).unwrap();
+        let mut scene = Scene::default();
+        for id in [root, parent, image, button] {
+            register(
+                &mut scene,
+                id,
+                Interaction::CLICKABLE | Interaction::FOCUSABLE,
+            );
+        }
+        let control = SemanticsHandle::default();
+        control.set_role(SemanticRole::Button);
+        scene.update_semantics(button, Some(control), AutomationBounds::default());
+        let metadata = SemanticsHandle::default();
+        metadata.set_role(SemanticRole::Image);
+        metadata.set_name("Photo");
+        metadata.set_value_settable(true);
+        metadata.set_index_scrollable(true);
+        scene.update_semantics(image, Some(metadata.clone()), AutomationBounds::default());
+        scene.set_presentation_only(&tree, image, Some(PassiveSemanticRoot));
+        scene.set_presentation_only(&tree, button, Some(PassiveSemanticRoot));
+        let snapshot = scene.automation_snapshot(&tree, root).unwrap();
+        let image_id = AutomationNodeId(image.as_u64());
+        let retained = snapshot.node(image_id).unwrap();
+        assert!(!retained.value_settable && !retained.index_scrollable);
+        assert!(snapshot.node(AutomationNodeId(button.as_u64())).is_none());
+
+        metadata.set_excluded(true);
+        assert!(
+            scene
+                .automation_snapshot(&tree, root)
+                .unwrap()
+                .node(image_id)
+                .is_none()
+        );
+        metadata.set_excluded(false);
+        scene.set_presentation_only(&tree, parent, Some(PaintOnly));
+        assert!(
+            scene
+                .automation_snapshot(&tree, image)
+                .unwrap()
+                .nodes
+                .is_empty()
+        );
+        assert!(
+            scene
+                .automation_snapshot(&tree, root)
+                .unwrap()
+                .node(image_id)
+                .is_none()
         );
     }
 

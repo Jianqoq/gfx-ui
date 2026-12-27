@@ -42,6 +42,16 @@ mod native_history;
     all(target_os = "macos", feature = "native-window-tests")
 ))]
 mod opacity_tests;
+#[cfg(any(
+    all(test, windows),
+    all(target_os = "macos", feature = "native-window-tests")
+))]
+mod peer_order_tests;
+#[cfg(any(
+    all(test, windows),
+    all(target_os = "macos", feature = "native-window-tests")
+))]
+mod pixel_reference_tests;
 pub(crate) mod renderer;
 #[cfg(any(
     all(test, windows),
@@ -62,6 +72,16 @@ mod tests;
     all(target_os = "macos", feature = "native-window-tests")
 ))]
 mod text_content_box_tests;
+#[cfg(any(
+    all(test, windows),
+    all(target_os = "macos", feature = "native-window-tests")
+))]
+mod text_glyph_fill_tests;
+#[cfg(any(
+    all(test, windows),
+    all(target_os = "macos", feature = "native-window-tests")
+))]
+mod text_selection_paint_tests;
 #[cfg(any(
     all(test, windows),
     all(target_os = "macos", feature = "native-window-tests")

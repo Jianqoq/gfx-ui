@@ -52,9 +52,22 @@ impl LayoutTree {
         }
         Ok(())
     }
-    /// Publish numeric order and generated slots together, without two placement traversals.
+    /// Publish the authored Taffy style and native layout declarations together.
     pub fn set_widget_style(&mut self, id: ElementId, style: &Style) -> anyhow::Result<()> {
-        self.set_taffy_style(id, style.to_taffy_style())?;
+        self.set_projected_widget_style(id, style, |_| {})
+    }
+
+    pub(crate) fn set_projected_widget_style(
+        &mut self,
+        id: ElementId,
+        style: &Style,
+        project: impl FnOnce(&mut taffy::Style),
+    ) -> anyhow::Result<()> {
+        let mut layout = style.to_taffy_style();
+        project(&mut layout);
+        self.set_taffy_style_with_priorities(id, layout, style.explicit_layout())?;
+        self.projection
+            .set_contained(id.0, style.contain_inline_size.get());
         self.set_placement(
             id,
             Placement {
@@ -119,6 +132,7 @@ impl LayoutTree {
             // ElementId is repr(transparent) over NodeId. Taffy still owns the only ancestry tree.
             let visual = unsafe { std::mem::transmute::<&[ElementId], &[taffy::NodeId]>(visual) };
             self.tree.set_children(parent.0, visual)?;
+            self.window_roots.topology_changed();
         }
         if projected.is_some() {
             let retained = self.authored_children.entry(parent).or_default();

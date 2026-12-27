@@ -27,6 +27,26 @@ pub struct NumberTrack {
     pub(crate) call_back: Box<dyn Fn(f32)>,
 }
 
+pub(super) struct NumberFrame {
+    pub value: f32,
+    pub velocity: Option<NumberVelocity>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct NumberVelocity {
+    ease: Ease,
+    progress: f64,
+    scale: f64,
+}
+
+impl NumberVelocity {
+    pub(super) fn units_per_second(self) -> Option<f64> {
+        let slope = self.ease.cubic_bezier_slope(self.progress).ok()??;
+        let velocity = self.scale * slope;
+        velocity.is_finite().then_some(velocity)
+    }
+}
+
 impl NumberTrack {
     pub fn new(keyframes: impl IntoIterator<Item = Keyframe>, call_back: Box<dyn Fn(f32)>) -> Self {
         let keyframes = normalized_property_keyframes(keyframes)
@@ -43,6 +63,15 @@ impl NumberTrack {
     }
 
     pub(crate) fn sample(&self, progress: f64, ease: Ease) -> anyhow::Result<f32> {
+        Ok(self.sample_frame(progress, ease, None)?.value)
+    }
+
+    pub(super) fn sample_frame(
+        &self,
+        progress: f64,
+        ease: Ease,
+        progress_per_second: Option<f64>,
+    ) -> anyhow::Result<NumberFrame> {
         let span = self.range.sample(progress)?;
         let start = self.keyframes[span.from].value.get();
         let end = self.keyframes[span.to].value.get();
@@ -61,7 +90,18 @@ impl NumberTrack {
             output.is_finite(),
             "property animation output exceeds native f32 range"
         );
-        Ok(output)
+        let velocity = progress_per_second.map(|rate| {
+            let width = self.keyframes[span.to].time - self.keyframes[span.from].time;
+            NumberVelocity {
+                ease,
+                progress: span.progress,
+                scale: (f64::from(end) - f64::from(start)) * rate / width,
+            }
+        });
+        Ok(NumberFrame {
+            value: output,
+            velocity,
+        })
     }
 
     pub fn update(&mut self, progress: f64) -> anyhow::Result<()> {

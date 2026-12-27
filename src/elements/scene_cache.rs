@@ -138,6 +138,14 @@ impl CachedScene {
 }
 
 impl PreparedScene<'_> {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.scene.is_none()
+    }
+
+    pub(crate) fn canvas(&self) -> Option<&Rc<Canvas>> {
+        self.scene
+    }
+
     /// Reuses the cached local scene under an arbitrary affine. Retained mode records the matrix
     /// as node state; immediate mode uses Tileink's GPU-transformed append path as the semantic
     /// reference, so widgets do not need separate rotation/scale implementations.

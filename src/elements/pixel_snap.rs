@@ -8,6 +8,9 @@ use crate::{
 };
 use tileink::{PixelGrid, uniform_axis_scale};
 
+mod reference;
+pub(crate) use reference::PixelSnapReference;
+
 /// Fixed policies allocate nothing; only explicit reactive bindings retain subscription state.
 #[derive(Clone)]
 pub(super) enum PixelSnapPolicy {
@@ -97,31 +100,23 @@ impl ElementBase {
         id: ElementId,
         ctx: &crate::core::RenderCtx<'_>,
     ) -> crate::errors::Result<Affine> {
-        Ok(self
-            .paint_plan_in_scope(
-                id,
-                ctx.target_canvas.scale_factor(),
-                ctx.pixel_snap_allowed(),
-            )?
-            .transform)
+        Ok(self.paint_plan_for_context(id, ctx)?.transform)
     }
 
-    /// Record content-local primitives from a resolved local origin. Fit that origin,
-    /// not the border box, exactly as an independently positioned child would be fitted.
-    pub(super) fn paint_transform_from_origin_in_scope(
+    /// Fit the resolved content origin, as for an independently positioned child.
+    pub(super) fn content_paint_plan(
         &self,
         id: ElementId,
         origin: crate::rendering::backend::kurbo::Point,
         ctx: &crate::core::RenderCtx<'_>,
-    ) -> crate::errors::Result<Affine> {
-        Ok(self
-            .paint_plan_from_origin(
-                id,
-                origin,
-                ctx.target_canvas.scale_factor(),
-                ctx.pixel_snap_allowed(),
-            )?
-            .transform)
+    ) -> crate::errors::Result<PixelSnapPlan> {
+        self.paint_plan_from_origin(
+            id,
+            origin,
+            ctx.target_canvas.scale_factor(),
+            ctx.pixel_snap_allowed(),
+            ctx.pixel_snap_reference.as_ref(),
+        )
     }
 
     pub(super) fn paint_plan_in_scope(
@@ -135,6 +130,92 @@ impl ElementBase {
             crate::rendering::backend::kurbo::Point::ORIGIN,
             dpi,
             allowed,
+            None,
+        )
+    }
+
+    pub(super) fn paint_plan_for_context(
+        &self,
+        id: ElementId,
+        ctx: &crate::core::RenderCtx<'_>,
+    ) -> crate::errors::Result<PixelSnapPlan> {
+        self.paint_plan_from_origin(
+            id,
+            crate::rendering::backend::kurbo::Point::ORIGIN,
+            ctx.target_canvas.scale_factor(),
+            ctx.pixel_snap_allowed(),
+            ctx.pixel_snap_reference.as_ref(),
+        )
+    }
+
+    /// Fit in layout space before projecting the box through presentation and the device scale.
+    pub(super) fn layout_pixel_plan(
+        &self,
+        id: ElementId,
+        allowed: bool,
+    ) -> crate::errors::Result<PixelSnapPlan> {
+        let exact = self.validated_world_transform(id)?;
+        if !allowed || !self.pixel_snap_scope_enabled() || !self.pixel_snap_enabled() {
+            return Ok(plan(exact, 1., false));
+        }
+        let (x, y) = (f64::from(self.global_x), f64::from(self.global_y));
+        let (left, top) = self.snapped_layout_origin();
+        let transform =
+            self.inherited_transform() * Affine::translate((left, top)) * self.local_transform();
+        if !transform.as_coeffs().iter().all(|value| value.is_finite()) {
+            return Err(crate::errors::AppError::InvalidTransform { id });
+        }
+        Ok(PixelSnapPlan {
+            transform,
+            grid: PixelGrid::new(1.),
+            unit: Some(1.),
+            origin_correction: (x - left, y - top),
+            layout_device_grid: None,
+            resting_origin: (x, y),
+        })
+    }
+
+    pub(super) fn layout_then_device_pixel_plan(
+        &self,
+        id: ElementId,
+        dpi: f32,
+        allowed: bool,
+        reference: Option<&PixelSnapReference>,
+    ) -> crate::errors::Result<PixelSnapPlan> {
+        let layout = self.layout_pixel_plan(id, allowed)?;
+        if layout.grid.is_none() {
+            return Ok(layout);
+        }
+        let mut device = reference.map_or_else(
+            || plan(layout.transform, dpi, true),
+            |reference| {
+                reference.plan(
+                    layout.transform,
+                    self.inherited_transform(),
+                    dpi,
+                    true,
+                    |ancestor| {
+                        ancestor
+                            * Affine::translate(self.snapped_layout_origin())
+                            * self.local_transform()
+                    },
+                )
+            },
+        );
+        if device.grid.is_none() {
+            return Ok(layout);
+        }
+        device.layout_device_grid = Some(LayoutDeviceGrid {
+            correction: layout.origin_correction,
+            dpi: f64::from(dpi),
+        });
+        Ok(device)
+    }
+
+    fn snapped_layout_origin(&self) -> (f64, f64) {
+        (
+            (f64::from(self.global_x) + 0.5).floor(),
+            (f64::from(self.global_y) + 0.5).floor(),
         )
     }
 
@@ -144,11 +225,29 @@ impl ElementBase {
         origin: crate::rendering::backend::kurbo::Point,
         dpi: f32,
         allowed: bool,
+        reference: Option<&PixelSnapReference>,
     ) -> crate::errors::Result<PixelSnapPlan> {
-        Ok(plan(
-            self.validated_world_transform(id)? * Affine::translate(origin.to_vec2()),
-            dpi,
-            allowed && self.pixel_snap_scope_enabled() && self.pixel_snap_enabled(),
+        let transform = self.validated_world_transform(id)? * Affine::translate(origin.to_vec2());
+        let enabled = allowed && self.pixel_snap_scope_enabled() && self.pixel_snap_enabled();
+        Ok(reference.filter(|_| enabled).map_or_else(
+            || plan(transform, dpi, enabled),
+            |reference| {
+                reference.plan(
+                    transform,
+                    self.inherited_transform(),
+                    dpi,
+                    enabled,
+                    |ancestor| {
+                        ancestor
+                            * Affine::translate((
+                                f64::from(self.global_x),
+                                f64::from(self.global_y),
+                            ))
+                            * self.local_transform()
+                            * Affine::translate(origin.to_vec2())
+                    },
+                )
+            },
         ))
     }
 }
@@ -159,6 +258,31 @@ pub(super) struct PixelSnapPlan {
     pub grid: Option<PixelGrid>,
     unit: Option<f64>,
     origin_correction: (f64, f64),
+    layout_device_grid: Option<LayoutDeviceGrid>,
+    resting_origin: (f64, f64),
+}
+
+#[derive(Clone, Copy, Debug)]
+struct LayoutDeviceGrid {
+    correction: (f64, f64),
+    dpi: f64,
+}
+
+/// The phases of both grids, relative to the already fitted scene origin.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct LayoutBaselineGrid {
+    dpi: f64,
+    layout_phase: f64,
+    device_phase: f64,
+    device_anchor: f64,
+}
+
+impl LayoutBaselineGrid {
+    pub(super) fn line_y(self, baseline: f32) -> f64 {
+        let layout_line = (self.layout_phase + f64::from(baseline) + 0.5).floor();
+        let device_line = (layout_line * self.dpi + self.device_phase + 0.5).floor();
+        (self.device_anchor + device_line) / self.dpi
+    }
 }
 
 pub(super) fn plan(transform: Affine, dpi: f32, enabled: bool) -> PixelSnapPlan {
@@ -197,10 +321,47 @@ pub(super) fn plan(transform: Affine, dpi: f32, enabled: bool) -> PixelSnapPlan 
         grid,
         unit,
         origin_correction,
+        layout_device_grid: None,
+        resting_origin: (original_coeffs[4], original_coeffs[5]),
     }
 }
 
+#[cfg(test)]
+mod reference_tests;
+
 impl PixelSnapPlan {
+    /// Fit each complete resting line baseline through the logical and device grids.
+    pub(super) fn layout_baseline_grid(self, dpi: f32) -> Option<LayoutBaselineGrid> {
+        let dpi = f64::from(dpi);
+        if self.unit != Some(dpi.recip()) {
+            return None;
+        }
+        let y = self.resting_origin.1;
+        let logical = y.floor();
+        let device = logical * dpi;
+        let integer_device = device.floor();
+        Some(LayoutBaselineGrid {
+            dpi,
+            layout_phase: y - logical,
+            device_phase: device - integer_device,
+            device_anchor: integer_device - (y * dpi).round(),
+        })
+    }
+
+    /// Preserve the horizontal glyph phase inside an integer-translated bitmap scene.
+    /// At non-unit resting scale the atlas is transformed anyway, so retain its local phase.
+    pub(super) fn glyph_x_phase(self, dpi: f32) -> f64 {
+        let dpi = f64::from(dpi);
+        if self.unit != Some(dpi.recip()) {
+            return 0.0;
+        }
+        // Resolve ties in device space before subtracting the fitted origin. This keeps
+        // equal phases stable across integer translations and continuous presentation.
+        let x = self.resting_origin.0 * dpi;
+        let phase = (x.fract() * 4.0 + 0.5).floor() * 0.25;
+        (phase + (x.trunc() - x.round())) / dpi
+    }
+
     /// Fits positive extents without turning a zero/invalid surface into a visible one.
     pub fn extent(self, value: f32) -> f32 {
         self.unit
@@ -211,6 +372,24 @@ impl PixelSnapPlan {
             })
     }
     pub fn size(self, (width, height): (f32, f32)) -> (f32, f32) {
+        if let (Some(layout), Some(unit)) = (self.layout_device_grid, self.unit) {
+            // Fit the absolute backing edge before subtracting its origin. Dividing a
+            // local extent by a rounded pixel unit can miss an exact half-pixel tie.
+            let edge = |value: f32, correction: f64, origin: f64| {
+                if !value.is_finite() || value <= 0.0 {
+                    return value;
+                }
+                let extent = (f64::from(value) + correction).round().max(0.0);
+                let left = origin * layout.dpi;
+                let right = extent.mul_add(unit.recip(), left).round();
+                let fitted = ((right - left.round()).max(0.0) * unit) as f32;
+                if fitted.is_finite() { fitted } else { value }
+            };
+            return (
+                edge(width, layout.correction.0, self.resting_origin.0),
+                edge(height, layout.correction.1, self.resting_origin.1),
+            );
+        }
         let edge = |value: f32, correction: f64| {
             self.unit
                 .filter(|_| value.is_finite() && value > 0.0)
@@ -232,6 +411,76 @@ impl PixelSnapPlan {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn layout_then_device_grid_fits_both_edges_in_order() {
+        use crate::{build::Widget, elements::Rect, testing::with_build_context};
+
+        with_build_context(|ctx| {
+            let mut rect = Rect::build(ctx).unwrap();
+            rect.pixel_snap(true);
+            let id = rect.id();
+            let base = rect.get_base_mut();
+            base.global_x = 25.375;
+            base.global_y = 159.5;
+            let size = (236.75, 46.375);
+            for (dpi, origin, extent) in [
+                (1.25, (31., 200.), (297., 58.)),
+                (1.5, (38., 240.), (355., 69.)),
+                (2., (50., 320.), (474., 92.)),
+            ] {
+                let fitted = base
+                    .layout_then_device_pixel_plan(id, dpi, true, None)
+                    .unwrap();
+                let translation = fitted.transform.translation();
+                let (width, height) = fitted.size(size);
+                for (value, expected) in [
+                    (translation.x * f64::from(dpi), origin.0),
+                    (translation.y * f64::from(dpi), origin.1),
+                    (f64::from(width) * f64::from(dpi), extent.0),
+                    (f64::from(height) * f64::from(dpi), extent.1),
+                ] {
+                    assert!(
+                        (value - expected).abs() < 0.0001,
+                        "{dpi}x: {value} vs {expected}"
+                    );
+                }
+            }
+            let gated = base
+                .layout_then_device_pixel_plan(id, 1.25, false, None)
+                .unwrap();
+            assert_eq!(gated.transform, Affine::translate((25.375, 159.5)));
+            assert_eq!(gated.size(size), size);
+        });
+    }
+
+    #[test]
+    fn rectangle_layout_grid_fits_absolute_edges_before_fractional_motion() {
+        use crate::{build::Widget, elements::Rect, testing::with_build_context};
+
+        with_build_context(|ctx| {
+            let mut rect = Rect::build(ctx).unwrap();
+            rect.pixel_snap(true);
+            rect.get_base_mut().global_x = -2.5;
+            rect.get_base_mut().global_y = 145.25;
+            let id = rect.id();
+            for motion in [0., 0.25, 0.5, 0.75] {
+                rect.translate(Affine::translate((motion, 0.)));
+                let base = rect.get_base();
+                let fitted = base.layout_pixel_plan(id, true).unwrap();
+                assert_eq!(fitted.transform, Affine::translate((-2. + motion, 145.)));
+                assert_eq!(fitted.size((32.4, 18.4)), (32., 19.));
+                assert_eq!(fitted.extent(1.), 1.);
+
+                let gated = base.layout_pixel_plan(id, false).unwrap();
+                assert_eq!(gated.transform, Affine::translate((-2.5 + motion, 145.25)));
+                assert_eq!(gated.size((32.4, 18.4)), (32.4, 18.4));
+            }
+            let device = rect.get_base().paint_plan(id, 1.5).unwrap();
+            assert_ne!(device.extent(1.), 1.);
+        });
+    }
+
     #[test]
     fn ui_defaults_cover_later_widgets_and_leave_data_canvases_exact() {
         use crate::{build::Widget, elements::*, testing::with_build_context};

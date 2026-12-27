@@ -27,19 +27,27 @@ pub mod utils;
 pub mod var;
 pub(crate) mod window;
 pub mod text {
-    pub use crate::text_sys::align::TextAlign;
-    pub use crate::text_sys::decoration::{InvalidTextUnderline, TextUnderline};
+    pub use crate::elements::text::{TextInlineObject, TextInlinePlacement, TextWrapExclusion};
+    pub use crate::text_sys::align::{TextAlign, TextAlignDirection, TextDirection};
+    pub use crate::text_sys::decoration::{
+        InvalidTextUnderline, TextUnderline, TextUnderlinePaint,
+    };
     pub use crate::text_sys::ellipsize::TextEllipsize;
-    pub use crate::text_sys::family::Family;
+    pub use crate::text_sys::family::{Family, OpticalFont, OpticalFontFamily};
     pub use crate::text_sys::features::{FontFeature, FontFeatureTag, FontFeatures};
+    pub use crate::text_sys::glyph_fill::TextGlyphFill;
     pub use crate::text_sys::overflow::TextOverflow;
     pub use crate::text_sys::rich::{RichText, TextSpan, TextSpanStyle};
     pub use crate::text_sys::span_paint::{TextSpanPaint, TextSpanPaints};
     pub use crate::text_sys::stretch::TextStretch;
-    pub use crate::text_sys::style::{TextColorReading, TextColorScope, TextStyle};
+    pub use crate::text_sys::style::{
+        TextBaselineFit, TextColorReading, TextColorScope, TextLineHeight, TextSelectionColors,
+        TextStyle, TextStyleInheritance, TextStyleOverlay, TextStyleReading, TextStyleScope,
+    };
     pub use crate::text_sys::weight::TextWeight;
-    pub use crate::text_sys::wrap::TextWrap;
+    pub use crate::text_sys::wrap::{TextWrap, TextWrapStyle};
     pub use tileink::{text_hit, text_layout_runs};
+    pub use unicode_script::Script as FontScript;
 }
 
 pub mod ui {
@@ -49,6 +57,12 @@ pub mod ui {
 }
 
 pub mod build {
+    #[doc(hidden)]
+    pub use crate::elements::build::{
+        HitPeers, HitRootPeers, JoinedPeers, RenderPeers, RenderRootPeers, RootPeer, RootPeerOrder,
+        RootPeerOrders, RootPeers, hit_opaque, render_opaque,
+    };
+
     pub use crate::core::RenderCtx;
     pub use crate::elements::base::ElementBase;
     pub use crate::elements::base::InteractionHandle;
@@ -71,7 +85,9 @@ pub mod build {
     pub use crate::elements::build::WidgetTraceStructure;
     #[doc(hidden)]
     pub use crate::elements::build::WidgetTraceTarget;
-    pub use crate::elements::build::{MotionValues, Widget};
+    pub use crate::elements::build::{
+        EventHandler, MotionValues, Widget, WidgetEventBindings, WidgetEventWriter,
+    };
     pub use crate::frame::FrameCallbackTrigger;
     pub use crate::interaction::PointerObserver;
     pub use crate::rendering::recording::{
@@ -135,7 +151,9 @@ pub mod props {
     pub use crate::elements::rect::LiquidGlass;
     pub use crate::elements::rect::RectProps;
     pub use crate::elements::rect::draw_rect_props;
-    pub use crate::elements::rect::{RectShadow, RectShadowKind, RectShadowLayer};
+    pub use crate::elements::rect::{
+        RectOutlineLayer, RectShadow, RectShadowKind, RectShadowLayer,
+    };
 }
 
 pub mod prelude {

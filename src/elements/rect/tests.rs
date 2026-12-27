@@ -8,6 +8,51 @@ use super::{
 };
 
 #[test]
+fn image_content_measures_the_bound_image_and_withdraws_its_natural_size() {
+    use crate::{
+        Color,
+        prelude::px,
+        testing::{settled_semantic_snapshot, with_build_context},
+        utils::brush::{Brush, ImageBrush},
+        var::State,
+    };
+
+    let image = |width, height| {
+        Brush::Image(
+            ImageBrush::from_rgba8(width, height, vec![255; (width * height * 4) as usize])
+                .unwrap(),
+        )
+    };
+    with_build_context(|ctx| {
+        let paint = State::new(image(8, 4));
+        let mut rect = Rect::build(ctx).unwrap();
+        rect.width(taffy::Dimension::auto())
+            .height(px(24.0))
+            .color(&paint);
+        let measure = |rect: &mut Rect, ctx: &mut crate::build::BuildContext<'_>| {
+            settled_semantic_snapshot(rect, ctx, (120.0, 120.0)).unwrap();
+            let layout = ctx.tree.layout(rect.id()).unwrap().size;
+            let ratio = ctx.tree.node(rect.id()).unwrap().style().aspect_ratio;
+            (layout.width, layout.height, ratio)
+        };
+        assert_eq!(measure(&mut rect, ctx).2, None);
+        rect.image_content(true);
+        assert_eq!(measure(&mut rect, ctx), (48.0, 24.0, Some(2.0)));
+        paint.set(image(4, 8));
+        assert_eq!(measure(&mut rect, ctx), (12.0, 24.0, Some(0.5)));
+        rect.aspect_ratio(Some(1.0));
+        assert_eq!(measure(&mut rect, ctx), (24.0, 24.0, Some(1.0)));
+        rect.aspect_ratio(None).width(px(30.0));
+        assert_eq!(measure(&mut rect, ctx), (30.0, 24.0, None));
+        rect.width(taffy::Dimension::auto()).image_content(false);
+        assert_eq!(measure(&mut rect, ctx).2, None);
+        rect.image_content(true);
+        paint.set(Brush::Solid(Color::BLACK));
+        assert_eq!(measure(&mut rect, ctx).2, None);
+    });
+}
+
+#[test]
 fn partial_pill_overrides_resolve_remaining_corners_at_the_actual_paint_size() {
     crate::testing::with_build_context(|ctx| {
         let mut rect = Rect::build(ctx).unwrap();
@@ -23,6 +68,49 @@ fn partial_pill_overrides_resolve_remaining_corners_at_the_actual_paint_size() {
         assert_eq!(resolved.top_left, 1.0);
         assert_eq!(resolved.top_right, 5.5);
         assert_eq!(resolved.bottom_left, 5.5);
+    });
+}
+
+#[test]
+fn resolved_radius_reads_live_authored_and_pill_geometry_without_changing_style() {
+    use crate::{prelude::px, var::StateCell};
+    crate::testing::with_build_context(|ctx| {
+        let corners = StateCell::new(BorderRadius {
+            top_left: 20.,
+            top_right: 10.,
+            ..BorderRadius::default()
+        });
+        let mut rect = Rect::build(ctx).unwrap();
+        rect.width(px(24.)).height(px(40.));
+        rect.border_radius(&corners);
+        crate::testing::settled_semantic_snapshot(rect.as_mut(), ctx, (80., 80.)).unwrap();
+        assert_eq!(
+            rect.resolved_border_radius().unwrap(),
+            BorderRadius {
+                top_left: 16.,
+                top_right: 8.,
+                ..BorderRadius::default()
+            }
+        );
+
+        let trimmed = BorderRadius {
+            top_left: 9.,
+            top_right: 2.,
+            bottom_left: 4.,
+            bottom_right: 6.,
+        };
+        corners.set(trimmed);
+        crate::testing::settled_semantic_snapshot(rect.as_mut(), ctx, (80., 80.)).unwrap();
+        assert_eq!(rect.resolved_border_radius().unwrap(), trimmed);
+
+        rect.pill_border_radius();
+        rect.height(px(12.));
+        crate::testing::settled_semantic_snapshot(rect.as_mut(), ctx, (80., 80.)).unwrap();
+        assert_eq!(
+            rect.resolved_border_radius().unwrap(),
+            BorderRadius::all(6.)
+        );
+        assert_eq!(corners.get_val(), trimmed);
     });
 }
 
@@ -682,6 +770,33 @@ fn backdrop_blur_rejects_invalid_sigma_even_while_hidden_and_recovers() {
 }
 
 #[test]
+fn backdrop_saturation_is_reactive_paint_and_retires_its_binding() {
+    crate::testing::with_build_context(|ctx| {
+        let mut rect = Rect::build(ctx).unwrap();
+        let source = StateCell::new(1.5);
+        rect.backdrop_saturation(&source);
+        rect.props.base.remove_common_dirty(Rect::LAYOUT_DIRTY);
+        rect.props
+            .base
+            .remove_dirty(Rect::BACKDROP_DIRTY | Rect::GEOMETRY_VALIDATION_DIRTY);
+        source.set(0.0);
+        assert_eq!(rect.get_backdrop_saturation(), Some(0.0));
+        assert!(rect.props.base.is_dirty(Rect::BACKDROP_DIRTY));
+        assert!(!rect.props.base.is_common_dirty(Rect::LAYOUT_DIRTY));
+        for invalid in [-1.0, f32::NAN, f32::INFINITY] {
+            source.set(invalid);
+            assert!(rect.before_compute_layout(ctx, true).is_err());
+        }
+        rect.clear_backdrop_saturation();
+        ctx.redraw_signal.set(false);
+        source.set(2.0);
+        assert!(!ctx.redraw_signal.get());
+        assert_eq!(rect.get_backdrop_saturation(), None);
+        rect.before_compute_layout(ctx, true).unwrap();
+    });
+}
+
+#[test]
 fn border_style_is_paint_only_and_rebinding_retires_the_previous_source() {
     use crate::props::BorderStyle;
     crate::testing::with_build_context(|ctx| {
@@ -703,4 +818,67 @@ fn border_style_is_paint_only_and_rebinding_retires_the_previous_source() {
         assert_eq!(r.get_border_style(), BorderStyle::Solid);
         assert_eq!(ctx.tree.structure_generation(), generation);
     });
+}
+
+// CSS permits an individual corner beyond half a side when adjacent sums still fit.
+// Independently clamping it changes both the silhouette and pointer/clip geometry.
+#[test]
+fn css_corner_normalization_preserves_non_overlapping_large_single_corners() {
+    let authored = BorderRadius::top_left(6.0);
+    assert_eq!(
+        resolved_border_radius(authored, BorderRadiusMode::Fixed, 8.0, 8.0).unwrap(),
+        authored
+    );
+    let shape =
+        crate::interaction::hit_test::rect::Rect::try_new(0., 0., 8., 8., authored).unwrap();
+    assert!(!shape.contains_point(2., 1.));
+    assert!(
+        !shape.contains_point(5., 0.01),
+        "the arc extends beyond the rectangle's midpoint"
+    );
+    assert!(shape.contains_point(6., 0.1));
+    assert!(shape.contains_point(4., 4.));
+    assert!(shape.contains_point(0.1, 7.9));
+}
+
+#[test]
+fn css_corner_normalization_scales_every_corner_by_the_same_adjacent_edge_constraint() {
+    let authored = BorderRadius {
+        top_left: 12.,
+        top_right: 8.,
+        bottom_left: 2.,
+        bottom_right: 6.,
+    };
+    let actual = resolved_border_radius(authored, BorderRadiusMode::Fixed, 12., 10.).unwrap();
+    for (actual, expected) in [
+        (actual.top_left, 7.2),
+        (actual.top_right, 4.8),
+        (actual.bottom_left, 1.2),
+        (actual.bottom_right, 3.6),
+    ] {
+        assert!((actual - expected).abs() < 0.000_001);
+    }
+}
+
+#[test]
+fn css_corner_normalization_remains_finite_for_empty_tiny_and_extreme_boxes() {
+    for extent in [0., f32::from_bits(1), 1e-30, 8., f32::MAX] {
+        let actual = resolved_border_radius(
+            BorderRadius::top_left(f32::MAX),
+            BorderRadiusMode::Fixed,
+            extent,
+            extent,
+        )
+        .unwrap();
+        assert_eq!(actual, BorderRadius::top_left(extent));
+        assert!(
+            resolved_border_radius(
+                BorderRadius::all(f32::NAN),
+                BorderRadiusMode::Fixed,
+                extent,
+                extent,
+            )
+            .is_err()
+        );
+    }
 }

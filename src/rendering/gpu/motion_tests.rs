@@ -41,6 +41,7 @@ struct Fixture {
 pub(super) fn verify(gpu: &mut Gpu, window: &PlatformWindow) {
     verify_samples(gpu, window);
     overflow::verify(gpu, window);
+    overflow::verify_dynamic_group(gpu, window);
     presence::verify(gpu, window);
     sequence::verify(gpu, window);
     collapse::verify(gpu, window);
@@ -168,18 +169,26 @@ impl Frames {
         let mut recorder = RetainedFrameRecorder::new((160, 80), self.dpi);
         let redraw = Cell::new(false);
         let mut ctx = RenderCtx {
+            declared_clip_anchor: None,
+            text_glyph_fill: None,
             pixel_snap_allowed: true,
+            pixel_snap_reference: None,
             window,
             font_system: build.font_system,
             swash_cache: &mut self.swash,
             text_context: &mut self.text,
             show_caret: false,
+            window_focused: true,
             window_size: (160.0, 80.0),
             target_canvas: &mut canvas,
             renderer: &mut self.renderer,
             fresh_renderer_resources: false,
             redraw_signal: &redraw,
             retained_frame: Some(&mut recorder),
+            deferred_layout: None,
+            layout_paint_context: None,
+            foreground: None,
+            foreground_frame: None,
             drag_preview_source: preview,
             portal_owners_present: false,
             rendering_drag_preview: false,

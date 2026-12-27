@@ -468,11 +468,23 @@ mod tests {
     fn shared_cut_command_deletes_only_the_selection() {
         let (mut font_system, mut buffer) = make_editor("hello");
         let mut editor = Editor::new(&mut buffer);
-        editor.set_cursor(cursor(0, 4));
-        editor.set_selection(Selection::Normal(cursor(0, 1)));
+        editor.set_cursor(cursor(0, 1));
+        editor.set_selection(Selection::Normal(cursor(0, 4)));
 
-        let (start, end) =
-            apply_text_edit_command(&mut editor, &mut font_system, TextEditCommand::Cut).unwrap();
+        // Exercise a backward selection without taking ownership of the desktop clipboard.
+        let mut copied = None;
+        let (start, end) = apply_text_edit_command_with_clipboard(
+            &mut editor,
+            &mut font_system,
+            TextEditCommand::Cut,
+            || panic!("Cut must not read the clipboard"),
+            |text| {
+                copied = Some(text);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(copied.as_deref(), Some("ell"));
 
         drop(editor);
         assert_eq!(buffer.lines[0].text(), "ho");

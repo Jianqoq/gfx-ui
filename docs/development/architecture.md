@@ -254,9 +254,16 @@ No worker owns widget state or acquires/presents a surface texture.
 Its fields are private; `from_physical`/`from_native` return `Result`, and consumers use
 `physical()`, `logical()`, and `scale_factor()`. Empty native clients remain empty and cannot enter
 GPU configuration. Layout, input, native accessibility, and internal painters consume this same
-contract without inventing a 1× scale or a one-pixel surface. Native geometry/DPI lookup errors
+contract without inventing a 1脳 scale or a one-pixel surface. Native geometry/DPI lookup errors
 propagate through frame, event, or automation results. This fixes the invalid-state boundary,
 rather than repairing contradictory dimensions independently at each consumer.
+
+Win32 custom title bars compute their top inset within the native client area. The
+[client-rectangle callback](https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-nccalcsize)
+caps the inset at the bottom edge so minimization preserves an empty client. A one-pixel
+inset previously inverted the empty rectangle and caused the native size notification to
+reject the resulting negative height. Restore publishes the positive client extent and
+requests a redraw through the ordinary window event path.
 
 Native resize returns `Result<NativeResize>`: `Applied` carries the actual client extent, while
 Win32 `Pending` carries the identity of a queued owner-thread sizing transaction. Native end and
@@ -494,6 +501,44 @@ errors with a retry action. A write publishes to theme subscribers only after st
 Failed writes report the error and preserve the previously persisted theme, never a volatile
 replacement. External-store snapshots cache actual reads for React's stable snapshot contract.
 
+## Fractional layout layer paint
+
+A layout-fitted rectangle may opt into sampling its bounded surface at the fractional backing
+position of its layer. The renderer floors the translated layer origin on the logical grid, backs
+the source raster to an integer device origin, then restores the device phase by sampling its
+isolated premultiplied pixels. This preserves layout-fitted geometry while reproducing the
+compositing edge of a separately rasterized surface.
+
+The integral phase is direct paint. Only translated, bounded background and border paint enters
+the filter; shadow, ring, outline and backdrop surfaces use the regular path. The filter region
+covers source and destination plus one sampling pixel. Child paint, clip geometry, and pointer
+targeting still use the original rectangle. Retained revisions cover the filter region and phase
+so continuous motion and changes back to direct paint clear stale edges.
+
+The same fractional layer primitive accepts paint bounds and a target-space sample origin
+independently. The owner provides the origin of the resolved layer. Changing which draws share
+a layer can change that origin without moving any widget. Its members are composited into one
+premultiplied image before sampling. In particular, separately filtering translucent members
+changes the coverage where they overlap. The callback offsets source paint only, while outside
+clips and layout stay in the original coordinate space.
+
+An opt-in batch consumes paint fragments from the same clip and compositing scope. Tileink
+supplies their paint extent at the original logical precision, after recorded local clips and
+effects. Visible hit regions can move the raster origin, including for otherwise transparent
+controls, while the offscreen raster allocation follows paint. Paint can enter an earlier
+sampled layer only if the merged area stays bounded and intervening coverage allows the move.
+Destination-dependent effects are barriers. Integral device scales replay the original order
+directly. Outside a batch, ordinary widget recording performs no paint-bounds queries.
+
+An ordinary window records a deferred section only after a surface requests a related
+sample. Cached leaves keep their original scene identity through replay. The window's
+pointer inheritance and positioning clips bound hit coverage, including transparent
+surfaces. The layer's unused-area budget is proportional to the backing scale squared.
+An independently sampled leaf keeps its own origin, and explicit compositing
+boundaries and direct Canvas writes preserve their original order. At the end of recording,
+only sampled layer identities seen across the complete frame stay cached. Section boundaries
+therefore don't invalidate otherwise stable retained filter descriptors.
+
 ## Retained Rendering
 
 Native target replacement validates its next history identity before allocating, resizing a
@@ -535,9 +580,9 @@ routine; it never temporarily changes the window mode or FPS/profile settings. T
 rules fix the invalid resource combinations at their source rather than recovering from missing
 resources during submission.
 
-The native renderer supplies incremental work/transfer/output statistics but has no stage-timing
-producer. The diagnostic panel reports that limitation explicitly; there is no sampling clock,
-timestamp readback state, empty polling method, or placeholder stage table. Native shader/cache
+The native diagnostic panel uses Tileink's single most recent submitted frame profile. It reads
+incremental work, transfers and CPU stage durations from that same frame without timestamp
+readbacks. Ordinary windows leave history collection disabled. Native shader/cache
 ownership remains in Tileink; the UI has no constant-zero pipeline epoch or empty cache-save call.
 Metal's required native close runs before renderer fields are released. These changes remove the
 obsolete backend adapter paths rather than simulating supported profiling through default data.
@@ -642,18 +687,24 @@ context inside the callback merely to measure visible glyph bounds: that duplica
 rasterization and can use different font IDs or raster options. The retained Canvas keeps only
 positioned glyph keys, not borrowed resources; ordinary frame reuse and layer transforms do not
 rerun the callback. Plain `CanvasScene::new` remains suitable for scenes without text services.
+Recordings that refer to image brushes retain those sources with `CanvasScene::with_image_brushes`.
+The Canvas widgets register resources with the current destination before rebuilding a scene and
+when a fresh destination reuses its recorded image keys. This gives captured and resize frames
+the same decoded pixels as normal window frames without running the painter again.
 
 Intrinsic text measurement lives in `layout::measure::TextMeasureContext` and returns Taffy's
 `Size` directly. The layout tree stores that concrete context and retires its shared text buffer
 with the node or candidate transaction. A one-variant measurement enum and utils adapter added
 no runtime alternatives; removing them puts the actual layout responsibility in one module.
 
-Size-only `Text` rebuilds borrow the authoritative reactive string directly. After an editable
-buffer mutation, the buffer remains authoritative across later size-only rebuilds even after its
-one-shot dirty flag is consumed; only a subsequent content-property change returns authority to
-the property. Reconstruct text from Cosmic Text's line buffer only while it is authoritative,
-because rebuilding that contiguous string for every visible label turns a viewport resize into
-per-label allocation churn. Tileink layout must consume that same retained Cosmic Text buffer;
+Text separates changed characters from typography. A new content property materializes its exact
+logical source, while font/leading/alignment updates apply attributes to the retained lines without
+re-copying property strings or reconstructing edited characters. Editing handles may materialize
+characters before a font context exists; ordinary preparation resolves rich span metrics later.
+After an edit, the buffer remains authoritative across later rebuilds even after its one-shot dirty
+flag is consumed; only a subsequent content-property change returns authority to the property.
+Text extraction may reconstruct a contiguous string, but typography and viewport resize do not.
+This avoids per-label allocation churn without maintaining another text buffer. Tileink layout must consume that same retained Cosmic Text buffer;
 allocating and shaping a second buffer during paint duplicates the dominant part of text
 recording. A size-only change may preserve the recorded text Canvas only when the buffer contains
 exactly one unwrapped, left-aligned, visibly overflowing, solid-colored logical line: synchronize
@@ -701,11 +752,23 @@ work domain from actual descendant paint and caches one source surface without a
 mask. Explicit clipping remains the responsibility of `Clippable`. Path-masked Tileink opacity
 continues to serve callers that intentionally author a mask.
 
+`Widget::bind_subtree_opacity` applies the same retained effect to an authored native root,
+including its internal content and externally declared children. It accepts a reactive paint
+source so a component can pass an existing Motion output without creating an animation controller
+or layout node. Generated aliases and direct rendering keep a single scope on the physical owner.
+The effect remains inside ordinary explicit clips, and independent portals use their existing
+window pass. The source subscription only invalidates rendering; an unbound or fully opaque
+root has no retained opacity layer. Renderer acceptance covers live alpha, overlapping authored
+and dynamic descendants, overflow, reparenting when alpha returns to one, and sibling isolation.
+
 At full alpha an ordinary Rect opacity scope is pass-through. At lower alpha it uses its stable
 retained layer identity; returning to full alpha reparents cached descendants before the obsolete
 layer is removed. Ordinary Rect layer revisions depend on alpha alone, while a delegated backdrop
-also includes its radius, sampling extent, transform and blur. Backdrop sampling keeps its own
-authored boundary and does not crop foreground overflow. Callout keeps its opacity-group identity
+also includes its radius, sampling extent, transform, blur, and saturation. Rect's saturation
+uses the renderer's backdrop filter chain after Gaussian blur in one sample. The working region
+preserves the Gaussian halo across passes. The authored region clips the composited backdrop.
+Unity saturation and zero blur are pass-through. Foreground overflow stays sharp and preserves
+its color. Callout keeps its opacity-group identity
 at full alpha and revisions depend only on alpha. Child painting and transforms carry their own
 retained revisions; changing layout must not reintroduce a layout-sized opacity mask.
 
@@ -872,6 +935,26 @@ all these labels; tabular digits keep numeric advances stable in proportional UI
 The time-label layout cache includes this family so font changes remeasure text without
 reloading market data or calculating indicators.
 
+### Native generic font selection
+
+Window and headless construction use the same generic-family policy before creating Text.
+Keep an existing resolvable sans-serif, serif or monospace mapping unchanged. Repair an
+unavailable mapping with the corresponding official fontdb default only when that family
+is actually loaded. Embedded-only sans/mono databases can then use an available proportional/
+monospaced family, with lexical family ordering independent of filesystem enumeration.
+FaceInfo has no serif classification: leave an unavailable serif mapping unavailable rather
+than aliasing an unrelated proportional font. Default-window-family validation still rejects
+a missing family and names available resources.
+
+The former initialization overwrote all mappings and pointed both serif and sans-serif at
+the first proportional face. On the Windows reference machine that selected Agency FB,
+where Chromium selected Times New Roman, producing a 21px title-width error. Preserve known
+mappings and repair missing families independently; no component spacing, glyph coverage,
+weight adjustment or upstream dependency fork is involved. Headless tests previously bypassed
+this policy entirely and reported three unresolved generics while real windows resolved them.
+Sharing the initializer fixes that second root cause. Controlled-database regressions and the
+native/browser actual-font and screenshot-ink comparison cover these boundaries.
+
 ### Native font coverage ownership
 
 The pinned Tileink text adapter uses DirectWrite for ordinary Windows glyph masks while the SDK
@@ -908,8 +991,12 @@ mask policy it still failed on the softened half-pixel copy. Both checks now pas
 light and dark backgrounds, with identical fitted glyph pixels and unchanged fractional layout bounds.
 Separate resource checks preserve explicit non-default masks/compositing through both retained contexts.
 No extra glyph smoothing, emboldening, font-family substitution or component offset is introduced.
-Presentation components should gate pixel fitting during fractional motion and restore it when settled,
-using the existing pixel_snap_scope policy rather than rebuilding or reshaping text every frame.
+Presentation components keep their pixel-fitting permission constant through fractional motion and
+completion. Complete-view movement uses `RenderCtx::with_pixel_snap_reference_between` with the
+accepted resting/current `SceneCtx::presentation_transform` bases to fit resting geometry before
+projection. Keeping both frames avoids half-pixel cancellation errors under transformed parents. Neither disabling
+fitting during motion nor restoring it at settle is a valid substitute: one leaves resting ink soft,
+the other moves it at completion. See the resting-fitting contract in `state-layout-theme.md`.
 
 
 ### Rectangle shadow stacks
@@ -929,14 +1016,51 @@ Storage is one optional owner, allocated only for a configured shadow. The ordin
 borrows stack data and brushes without a per-frame Vec allocation or brush clone. Lists add no
 layout, hit-test or independent retained nodes. Publications invalidate paint and validation,
 not Taffy layout. Shadow paint retains its spread, offset, Gaussian support and antialias fringe.
+The outer shadow casts from the border box. Its unshifted knockout uses one logical pixel of inset
+when an opaque solid background is painted, including padding-clipped backgrounds behind a
+transparent border. Translucent or absent backgrounds use the full border box. The inset follows
+projection and DPI and leaves the original caster geometry untouched. This fixes the missing
+shadow beneath a transparent border at the renderer boundary.
+[Chromium's border clip](https://chromium.googlesource.com/chromium/src/+/main/third_party/blink/renderer/core/paint/box_painter_base.cc#170).
 The stable subtree `OpacityGroup` derives its work domain from all descendant paint, including
 those shadows; it has no surface-shadow-sized mask. The native GPU acceptance checks independent
 red/blue compositing order, the outer
 knockout and single-layer-only regions at 1x/1.25x/2x DPI. Semantic tests cover empty and invalid
 lists, replacement between scalar/list modes, cloned read ownership and actual teardown.
 
+Cached shadow filter/mask domains follow the same physical affine as their draw and clip records,
+including the first retained scale and later reversals. Tileink keeps immutable authored effect
+geometry for these updates and discards it on re-recording. Compact offscreen rendering rebases
+the complete draw/path transform as `T(-surface_origin) * presentation`; it preserves local SDF,
+shadow, brush and glyph payloads and recomputes inverse sampling and scan allocation. This fixes
+clipped or position-dependent half-open popover shadows at the renderer boundary, without changing
+shadow parameters, layout padding or Motion. General-affine mapping of descriptor-internal
+procedural filter fields is not added; those retain their existing physical-space contract.
+See Tileink's `docs/native/scene-effect-placement.md` for that boundary and its regressions.
+
 
 Private retained-frame acceptance constructors compile under the same platform gates as their
 callers: tests on Windows, or the opt-in native-window harness on macOS. Enabling the harness
 feature in an ordinary Windows library build must not retain a dead acceptance-only constructor.
 The strict all-target Clippy run with dx12/native-window-tests exposed and guards this gate.
+
+### Independent rectangle outlines
+
+Rect::outlines accepts a static or live front-to-back list of RectOutlineLayer strokes.
+Widths are nonnegative; signed offsets displace the centerline from the border box.
+Optional explicit centerline radii and a minimum radius resolve against the actual projected,
+fitted surface. Contracted zero-area centerlines skip paint. Every authored geometry field is
+validated before painting, including transparent and zero-width layers; corrected live values
+recover on the next preparation.
+
+Outlines paint after the surface's own background/border, so a stroke crossing the edge retains
+its interior half. They coexist with outside-only rings, shadows and ordinary subtree opacity.
+Storage is absent until configured. Recording borrows the list/brushes, adds no layout or input
+nodes, and changes invalidate paint/validation without dirtying Taffy layout. Image brushes
+synchronize on publication or fresh renderer resources. Replacement, clear and teardown retire
+the prior source; clearing independently schedules removal.
+
+This fills the missing foreground-outline primitive rather than using a component's shadow slot
+for a browser auto-outline. The component owns browser-specific color, widths and minimum-radius
+policy; the renderer owns only general geometry/paint. Rect outline tests cover property lifetime,
+layout independence, invalid-value recovery, projection/radius fitting and collapsed geometry.

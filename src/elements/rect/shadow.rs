@@ -18,7 +18,7 @@ pub enum RectShadowKind {
     /// Fast analytic drop shadow, including the caster's interior.
     #[default]
     Drop,
-    /// Gaussian outer box shadow, knocked out by the unshifted border box.
+    /// Gaussian outer box shadow with a background-aware knockout.
     Outer,
 }
 
@@ -64,7 +64,7 @@ impl RectShadow {
         }
     }
 
-    /// Use CSS outer-shadow semantics: Gaussian blur and an unshifted border-box knockout.
+    /// Use CSS outer-shadow semantics with Gaussian blur and an unshifted knockout.
     /// A zero sigma preserves a hard shadow; it does not disable this mode.
     pub fn outer(mut self) -> Self {
         self.kind = RectShadowKind::Outer;
@@ -135,14 +135,18 @@ pub(crate) fn draw_rect_shadow(
     let Some(shadows) = &props.shadows else {
         return Ok(());
     };
-    shadows
-        .try_for_each_paint(|shadow, color| draw_layer(props, shadow, color, (x, y, w, h), scene))
+    let opaque_background = !props.liquid_glass_enabled
+        && matches!(&*props.paint_color(), Brush::Solid(color) if color.a == u8::MAX);
+    shadows.try_for_each_paint(|shadow, color| {
+        draw_layer(props, shadow, color, (x, y, w, h), opaque_background, scene)
+    })
 }
 fn draw_layer(
     props: &RectProps,
     mut shadow: RectShadow,
     color: &Brush,
     bounds: (f32, f32, f32, f32),
+    opaque_background: bool,
     scene: &mut Canvas,
 ) -> anyhow::Result<()> {
     let (x, y, w, h) = bounds;
@@ -208,14 +212,24 @@ fn draw_layer(
             super::corners::Corners::new(base, scale, f64::from(w), f64::from(h))?
                 .spread(f64::from(shadow.spread))
         };
+        let source = KurboRect::new(
+            f64::from(x),
+            f64::from(y),
+            f64::from(x + w),
+            f64::from(y + h),
+        );
+        let uses_inset = opaque_background
+            && (shadow.offset_x != 0.0
+                || shadow.offset_y != 0.0
+                || shadow.spread != 0.0
+                || shadow.std_dev > 0.0);
+        let knockout = if uses_inset {
+            outer::inset_knockout(source, source_corners, scale)
+        } else {
+            Some((source, source_corners))
+        };
         outer::draw(
-            KurboRect::new(
-                f64::from(x),
-                f64::from(y),
-                f64::from(x + w),
-                f64::from(y + h),
-            ),
-            source_corners,
+            knockout,
             KurboRect::new(
                 f64::from(shadow_x),
                 f64::from(shadow_y),
@@ -408,15 +422,18 @@ mod tests {
         };
         let shadow = RectShadow::new(0.0, 2.0, 4.0).spread(2.0);
 
-        assert_eq!(
-            super::resolved_shadow_border_radius(&props, shadow, 100.0, 20.0, 104.0, 24.0).unwrap(),
-            BorderRadius {
-                top_left: 4.0,
-                top_right: 6.0,
-                bottom_left: 10.0,
-                bottom_right: 12.0,
-            }
-        );
+        let actual =
+            super::resolved_shadow_border_radius(&props, shadow, 100.0, 20.0, 104.0, 24.0).unwrap();
+        // The right-edge sum 44px constrains every source radius by 20/44, then the
+        // default shadow adds its 2px spread. No corner is independently half-clamped.
+        for (actual, expected) in [
+            (actual.top_left, 32.0 / 11.0),
+            (actual.top_right, 42.0 / 11.0),
+            (actual.bottom_left, 62.0 / 11.0),
+            (actual.bottom_right, 222.0 / 11.0),
+        ] {
+            assert!((actual - expected).abs() < 0.000_002);
+        }
     }
     // CSS outer shadows must remain real shadows at blur zero, and a small corner must
     // expand continuously from a square corner instead of gaining a full spread radius.

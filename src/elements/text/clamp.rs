@@ -1,16 +1,19 @@
 //! Block line clamping is a paint projection of complete prepared source, not re-ellipsizing
 //! each paragraph or filling the last row with text pulled from its following soft wrap.
-use super::TextAttr;
+use super::{
+    flow::Config,
+    paint::{MarkerPaint, MarkerPosition},
+    visual_clusters,
+};
 use crate::rendering::backend::{
-    TextContext, TextLayout,
+    TextContext,
     kurbo::{Point, Rect},
 };
 use crate::text::TextUnderline;
 use cosmic_text::{
-    Attrs, Buffer, Cursor, FontSystem, LayoutGlyph, LayoutRun, Metrics, Shaping, Wrap,
+    Attrs, Buffer, Cursor, FontSystem, LayoutGlyph, LayoutLine, LayoutRun, ShapeLine, Shaping, Wrap,
 };
 use std::ops::Range;
-use unicode_segmentation::UnicodeSegmentation;
 
 /// Virtual block ellipsis and its unchanged-source cutoff cursor.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -26,19 +29,18 @@ pub(super) struct LineClamp {
 }
 struct Projection {
     line: usize,
+    paragraph: usize,
+    row: usize,
+    prefix: usize,
     kept: Vec<Range<usize>>,
     info: TextLineClampMarker,
     origin: Point,
     baseline: f32,
 }
-pub(super) struct MarkerPaint {
-    pub layout: TextLayout,
-    pub line: usize,
-    pub origin: Point,
-}
 impl LineClamp {
     pub(super) fn invalidate(&mut self) {
         self.dirty = true;
+        self.projection = None;
     }
     pub(super) fn info(&self) -> Option<TextLineClampMarker> {
         self.projection.as_ref().map(|p| p.info)
@@ -50,36 +52,34 @@ impl LineClamp {
         if line != p.line {
             return true;
         }
-        let index = p.kept.partition_point(|range| range.end <= glyph.start);
-        p.kept
-            .get(index)
-            .is_some_and(|range| range.start <= glyph.start && range.end >= glyph.end)
+        visual_clusters::includes(&p.kept, glyph)
     }
-    pub(super) fn prepare(
+    pub(super) fn prepare_using<'a>(
         &mut self,
         fonts: &mut FontSystem,
-        source: &Buffer,
-        attr: &TextAttr,
+        source: &'a Buffer,
+        config: &Config,
         width: f32,
+        row: impl Fn(usize, usize) -> Option<&'a LayoutLine>,
     ) {
         if !self.dirty {
             return;
         }
         self.dirty = false;
         self.projection = None;
-        let Some(limit) = attr.ellipsize.get().line_limit() else {
+        let Some(limit) = config.ellipsize.line_limit() else {
             self.marker = None;
             return;
         };
-        let mut runs = tileink::text_layout_runs(source);
+        let mut runs = tileink::text_layout_runs_by(source, &row);
         let Some(run) = runs.nth(limit.get() - 1) else {
             return;
         };
         if runs.next().is_none() {
             return;
         }
-        let attrs = attr.cosmic_attrs();
-        let metrics = Metrics::new(attr.effective_font_size(), attr.effective_line_height());
+        let attrs = config.attrs.clone();
+        let metrics = config.metrics;
         let (old_attrs, marker) = self.marker.get_or_insert_with(|| {
             let mut marker = Buffer::new(fonts, metrics);
             marker.set_wrap(Wrap::None);
@@ -91,12 +91,17 @@ impl LineClamp {
             marker.set_text("…", &attrs, Shaping::Advanced, None);
             *old_attrs = attrs;
         }
+        marker.set_direction(if run.rtl {
+            cosmic_text::Direction::RightToLeft
+        } else {
+            cosmic_text::Direction::LeftToRight
+        });
         marker.shape_until_scroll(fonts, false);
         let Some(marker_run) = tileink::text_layout_runs(marker).next() else {
             return;
         };
         let advance = marker_run.line_w;
-        let mut clusters = clusters(&run);
+        let mut clusters = visual_clusters::clusters(&run);
         clusters.retain(|cluster| {
             if run.rtl {
                 cluster.left >= advance
@@ -123,25 +128,26 @@ impl LineClamp {
         } else {
             run.line_y - marker_run.line_y
         };
-        let cursor = tileink::text_hit(
-            source,
+        let cursor = tileink::text_hit_runs(
+            tileink::text_layout_runs_by(source, &row),
             if run.rtl { x + advance } else { x },
             run.line_top + run.line_height * 0.5,
         )
         .unwrap_or_else(|| Cursor::new(run.line_i, 0));
-        let mut kept: Vec<Range<usize>> = Vec::new();
-        for c in clusters {
-            if let Some(previous) = kept.last_mut()
-                && previous.end == c.start
-            {
-                previous.end = c.end;
-            } else {
-                kept.push(c.start..c.end);
-            }
-        }
         self.projection = Some(Projection {
             line: limit.get() - 1,
-            kept,
+            paragraph: run.line_i,
+            row: (0..)
+                .map_while(|index| row(run.line_i, index))
+                .position(|layout| std::ptr::eq(layout.glyphs.as_slice(), run.glyphs))
+                .unwrap_or(0),
+            prefix: run
+                .glyphs
+                .iter()
+                .map(|glyph| glyph.start)
+                .min()
+                .unwrap_or(run.text.len()),
+            kept: visual_clusters::ranges(clusters),
             info: TextLineClampMarker {
                 bounds: (x, run.line_top, advance, run.line_height),
                 cursor,
@@ -150,6 +156,76 @@ impl LineClamp {
             baseline: origin_y + marker_run.line_y,
         });
     }
+    pub(super) fn boundary(&self) -> Option<(usize, usize)> {
+        self.projection.as_ref().map(|p| (p.paragraph, p.row))
+    }
+    /// Project cached shaped words rather than shaping a rewritten logical prefix. This also
+    /// retains the whitespace consumed by earlier soft wraps and the paragraph's original bidi.
+    pub(super) fn shape(&self, source: &ShapeLine, end: usize) -> Option<ShapeLine> {
+        let p = self.projection.as_ref()?;
+        let marker = self.marker.as_ref()?.1.lines.first()?.shape_opt()?;
+        Some(super::flow::ellipsis::visible_shape(
+            source, p.prefix, &p.kept, marker, end,
+        ))
+    }
+    pub(super) fn source_lines(&self, source: &[LayoutLine]) -> Option<Vec<LayoutLine>> {
+        let p = self.projection.as_ref()?;
+        let mut lines = source.get(..=p.row)?.to_vec();
+        let line = lines.last_mut()?;
+        super::flow::retain_glyphs(line, |glyph| self.includes(p.line, glyph));
+        let left = line
+            .glyphs
+            .iter()
+            .map(|g| g.x)
+            .reduce(f32::min)
+            .unwrap_or(p.info.bounds.0);
+        let right = line
+            .glyphs
+            .iter()
+            .map(|g| g.x + g.w)
+            .reduce(f32::max)
+            .unwrap_or(p.info.bounds.0);
+        line.w = right.max(p.info.bounds.0 + p.info.bounds.2) - left.min(p.info.bounds.0);
+        Some(lines)
+    }
+    /// Virtual zero-length marker clusters are private to line breaking. The prepared view keeps
+    /// original source clusters; marker hit/paint remains owned by the existing clamp surface.
+    pub(super) fn take_marker(&mut self, lines: &mut [LayoutLine], end: usize) {
+        let Some(p) = &mut self.projection else {
+            return;
+        };
+        let Some(last) = lines.last_mut() else {
+            return;
+        };
+        let Some(x) = last
+            .glyphs
+            .iter()
+            .filter(|g| g.start == end && g.end == end)
+            .map(|g| g.x)
+            .reduce(f32::min)
+        else {
+            return;
+        };
+        super::flow::retain_glyphs(last, |g| g.start != end || g.end != end);
+        p.info.bounds.0 = x;
+    }
+    pub(super) fn place_marker<'a>(&mut self, mut runs: impl Iterator<Item = LayoutRun<'a>>) {
+        let Some(p) = &mut self.projection else {
+            return;
+        };
+        let Some(run) = runs.nth(p.line) else {
+            return;
+        };
+        let marker_y = self
+            .marker
+            .as_ref()
+            .and_then(|(_, marker)| tileink::text_layout_runs(marker).next())
+            .map_or(0.0, |run| run.line_y);
+        p.info.bounds.1 = run.line_top;
+        p.info.bounds.3 = run.line_height;
+        p.origin = Point::new(f64::from(p.info.bounds.0), f64::from(run.line_y - marker_y));
+        p.baseline = run.line_y;
+    }
     pub(super) fn paint(
         &mut self,
         fonts: &mut FontSystem,
@@ -157,69 +233,32 @@ impl LineClamp {
     ) -> Option<MarkerPaint> {
         let p = self.projection.as_ref()?;
         Some(MarkerPaint {
-            line: p.line,
-            origin: p.origin,
+            positions: smallvec::smallvec![MarkerPosition {
+                line: p.line,
+                origin: p.origin,
+                baseline: p.baseline,
+            }],
             layout: context.layout_buffer(fonts, &mut self.marker.as_mut()?.1),
         })
     }
-    pub(super) fn underline(&self, underline: TextUnderline) -> Option<Rect> {
+    pub(super) fn underline(&self, underline: TextUnderline) -> Option<(usize, f32, Rect)> {
         let p = self.projection.as_ref()?;
         let (x, _, width, _) = p.info.bounds;
         let y = p.baseline + underline.offset();
-        Some(Rect::new(
-            f64::from(x),
-            f64::from(y),
-            f64::from(x + width),
-            f64::from(y + underline.thickness()),
+        Some((
+            p.line,
+            p.baseline,
+            Rect::new(
+                f64::from(x),
+                f64::from(y),
+                f64::from(x + width),
+                f64::from(y + underline.thickness()),
+            ),
         ))
     }
 }
-struct Cluster {
-    start: usize,
-    end: usize,
-    left: f32,
-    right: f32,
-}
-fn clusters(run: &LayoutRun<'_>) -> Vec<Cluster> {
-    let mut boundaries: Vec<_> = run.text.grapheme_indices(true).map(|(i, _)| i).collect();
-    boundaries.push(run.text.len());
-    let mut clusters: Vec<_> = run
-        .glyphs
-        .iter()
-        .map(|glyph| {
-            let start = boundaries[boundaries
-                .partition_point(|b| *b <= glyph.start)
-                .saturating_sub(1)];
-            let end = boundaries[boundaries
-                .partition_point(|b| *b < glyph.end)
-                .min(boundaries.len() - 1)];
-            Cluster {
-                start,
-                end,
-                left: glyph.x.min(glyph.x + glyph.w),
-                right: glyph.x.max(glyph.x + glyph.w),
-            }
-        })
-        .collect();
-    clusters.sort_unstable_by_key(|c| (c.start, c.end));
-    let mut result: Vec<Cluster> = Vec::new();
-    for c in clusters {
-        if let Some(previous) = result.last_mut()
-            && c.start < previous.end
-        {
-            previous.end = previous.end.max(c.end);
-            previous.left = previous.left.min(c.left);
-            previous.right = previous.right.max(c.right);
-        } else {
-            result.push(c);
-        }
-    }
-    result
-}
-
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::{
         build::Widget,
         elements::Text,
@@ -229,6 +268,7 @@ mod tests {
         text::TextEllipsize,
     };
     use std::num::NonZeroUsize;
+    use unicode_segmentation::UnicodeSegmentation;
     #[test]
     fn projections_keep_complete_graphemes_in_latin_rtl_and_mixed_visual_runs() {
         with_build_context(|ctx| {
@@ -246,7 +286,8 @@ mod tests {
                     semantic_snapshot(text.as_mut(), ctx, (240., 200.)).unwrap();
                     let buffer = text.get_buffer();
                     let run = tileink::text_layout_runs(&buffer).next().unwrap();
-                    let projection = text.line_clamp.projection.as_ref().unwrap();
+                    let flow = text.flow.borrow();
+                    let projection = flow.clamp.projection.as_ref().unwrap();
                     let mut boundaries: Vec<_> =
                         run.text.grapheme_indices(true).map(|(i, _)| i).collect();
                     boundaries.push(run.text.len());
@@ -261,7 +302,7 @@ mod tests {
                             .glyphs
                             .iter()
                             .filter(|g| g.start < end && g.end > start)
-                            .map(|glyph| text.line_clamp.includes(0, glyph));
+                            .map(|glyph| flow.clamp.includes(0, glyph));
                         if let Some(first) = choices.next() {
                             assert!(choices.all(|choice| choice == first));
                         }

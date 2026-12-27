@@ -1,4 +1,4 @@
-use super::paint::uv_to_point;
+use super::paint::{image_paint_bounds, uv_to_point};
 use super::*;
 use crate::rendering::backend::kurbo::Point;
 use crate::rendering::image_registry::ImageRegistry;
@@ -35,6 +35,11 @@ fn image_decode_failure_is_cached_and_reported_to_every_destination() {
 #[test]
 fn malformed_image_bounds_are_errors_instead_of_transparent_paint() {
     let brush = Brush::image_path("texture.png");
+    let cover = Brush::Image(
+        ImageBrush::from_rgba8(1, 1, vec![255; 4])
+            .unwrap()
+            .with_fit(ImageFit::Cover),
+    );
     for bounds in [
         [f32::NAN, 0.0, 10.0, 10.0],
         [0.0, f32::INFINITY, 10.0, 10.0],
@@ -44,8 +49,36 @@ fn malformed_image_bounds_are_errors_instead_of_transparent_paint() {
         [0.0, 0.0, f32::INFINITY, 10.0],
     ] {
         assert!(to_tileink_brush(&brush, bounds[0], bounds[1], bounds[2], bounds[3]).is_err());
+        assert!(to_tileink_brush(&cover, bounds[0], bounds[1], bounds[2], bounds[3]).is_err());
     }
     assert!(to_tileink_brush(&brush, f32::MAX, f32::MAX, f32::MAX, f32::MAX).is_ok());
+}
+
+#[test]
+fn cover_preserves_the_pixels_and_crops_both_orientations_about_the_destination_center() {
+    use crate::rendering::backend::kurbo::Rect as KurboRect;
+
+    let destination = KurboRect::new(15.0, 9.0, 45.0, 39.0);
+    for ((width, height), expected) in [
+        ((8, 4), KurboRect::new(0.0, 9.0, 60.0, 39.0)),
+        ((4, 8), KurboRect::new(15.0, -6.0, 45.0, 54.0)),
+        ((4, 4), destination),
+    ] {
+        let image = ImageBrush::from_rgba8(width, height, vec![255; (width * height * 4) as usize])
+            .unwrap();
+        let cover = image.clone().with_fit(ImageFit::Cover);
+        assert_ne!(image, cover);
+        assert_eq!(image.key(), cover.key());
+        assert!(Rc::ptr_eq(&image.image().unwrap(), &cover.image().unwrap()));
+        assert_eq!(
+            image_paint_bounds(&image, destination).unwrap(),
+            destination
+        );
+        assert_eq!(image_paint_bounds(&cover, destination).unwrap(), expected);
+        let replacement = cover.replacing_rgba8(1, 1, vec![0, 0, 0, 0]).unwrap();
+        assert_eq!(replacement.key(), cover.key());
+        assert_eq!(replacement.fit(), ImageFit::Cover);
+    }
 }
 
 #[test]

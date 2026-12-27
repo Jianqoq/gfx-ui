@@ -3,12 +3,12 @@ use super::transaction::{
     InteractionDrainBudget, MAX_INTERACTION_TRANSITIONS_PER_TRANSACTION,
     cancel_interaction_requests_on_error,
 };
-use super::{Scene, SceneEvent, collapse_events, focus_scope::is_descendant_or_self};
+use super::{Scene, SceneEvent, TabPosition, collapse_events, focus_scope::is_descendant_or_self};
 use crate::{
     core::id::ElementId,
     interaction::{
         component_event::{Activated, ActivationSource, Blurred, FocusOrigin, Focused},
-        flags::Interaction,
+        flags::{Interaction, KeyboardActivationPolicy},
     },
     layout::LayoutTree,
     window::platform_window::PlatformWindow,
@@ -17,7 +17,20 @@ use crate::{
 #[derive(Clone, Copy)]
 pub(super) struct TabCandidate {
     pub id: ElementId,
-    pub tab_stop: bool,
+    pub step: TabStep,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum TabStep {
+    Sequential,
+    Programmatic,
+    FormerOwner,
+    Boundary,
+}
+
+enum TabVisit {
+    Node(ElementId),
+    Boundary(ElementId),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,6 +57,9 @@ pub(super) enum FocusRequest {
 
 impl Scene {
     pub(crate) fn set_focus_root(&mut self, root: ElementId) {
+        if self.focus_root != Some(root) {
+            self.tab_position.set(None);
+        }
         self.focus_root = Some(root);
     }
 
@@ -65,6 +81,7 @@ impl Scene {
         &mut self,
         target: Option<ElementId>,
     ) -> Option<ElementId> {
+        self.tab_position.set(None);
         if self.focused_component != target {
             // Moving focus cancels an in-flight Space activation instead of transferring the
             // eventual key release to a different control.
@@ -92,6 +109,10 @@ impl Scene {
         self.focused_component == Some(id)
     }
 
+    pub(crate) fn focus_visible_element(&self) -> Option<ElementId> {
+        self.focused_component.filter(|_| self.focus_visible)
+    }
+
     pub(crate) fn request_focus_with_visibility(
         &mut self,
         tree: &LayoutTree,
@@ -112,6 +133,7 @@ impl Scene {
         }
         if let Some(scope) = self.active_focus_request_scope_root(tree)
             && !is_descendant_or_self(tree, id, scope)
+            && !self.is_in_modal_branch(tree, id, scope)
         {
             return false;
         }
@@ -122,11 +144,83 @@ impl Scene {
         interaction.contains(Interaction::FOCUSABLE)
     }
 
+    pub(super) fn pointer_focus_is_preserved(&self, tree: &LayoutTree, hit: ElementId) -> bool {
+        std::iter::successors(Some(hit), |id| {
+            if tree.is_window_layout_root(*id) {
+                None
+            } else {
+                tree.parent(*id).ok().flatten()
+            }
+        })
+        .any(|id| {
+            self.flags.get(&id).is_some_and(|flags| {
+                flags
+                    .interaction_flags
+                    .get()
+                    .contains(Interaction::PRESERVE_FOCUS_ON_POINTER)
+            })
+        })
+    }
+
+    pub(crate) fn has_sequential_focus_descendant(
+        &self,
+        tree: &LayoutTree,
+        root: ElementId,
+    ) -> bool {
+        if !self.node_is_live_available(tree, root) {
+            return false;
+        }
+        let Ok(root) = tree.node(root) else {
+            return false;
+        };
+        if !root.is_visible() {
+            return false;
+        }
+
+        let mut pending: Vec<_> = root.child_ids().collect();
+        while let Some(id) = pending.pop() {
+            let Ok(node) = tree.node(id) else {
+                continue;
+            };
+            // A separately laid out surface belongs to another visual scrollport even when
+            // it retains this owner's event and lifetime ancestry.
+            if !node.is_visible()
+                || tree.is_window_layout_root(id)
+                || self.presentation_only.contains_key(&id)
+            {
+                continue;
+            }
+            if let Some(flags) = self.flags.get(&id) {
+                let interaction = flags.interaction_flags.get();
+                if !flags.visible.get_self_visible() || !interaction.is_enabled() {
+                    continue;
+                }
+                if interaction.contains(Interaction::FOCUSABLE)
+                    && interaction.allows_tab_stop()
+                    && self.focus_target_is_available(tree, id)
+                {
+                    return true;
+                }
+            }
+            pending.extend(node.child_ids());
+        }
+        false
+    }
+
     pub(super) fn node_is_live_available(&self, tree: &LayoutTree, id: ElementId) -> bool {
+        self.node_is_live_and_enabled(tree, id, true)
+    }
+
+    pub(super) fn node_is_live_and_enabled(
+        &self,
+        tree: &LayoutTree,
+        id: ElementId,
+        require_visible: bool,
+    ) -> bool {
         let Some(root) = self.focus_root else {
             return false;
         };
-        if !tree.has_node(root) {
+        if !tree.has_node(root) || require_visible && !self.is_paint_visible(id) {
             return false;
         }
         let Ok(node) = tree.node(id) else {
@@ -134,11 +228,12 @@ impl Scene {
         };
         for node in node.ancestors() {
             let id = node.id();
-            if self.presentation_only.contains(&id) {
+            if self.presentation_only.contains_key(&id) {
                 return false;
             }
             if !self.flags.get(&id).is_some_and(|flags| {
-                flags.visible.get_self_visible() && flags.interaction_flags.get().is_enabled()
+                (!require_visible || flags.visible.get_self_visible())
+                    && flags.interaction_flags.get().is_enabled()
             }) {
                 return false;
             }
@@ -153,14 +248,26 @@ impl Scene {
         self.node_is_live_available(tree, id)
     }
 
-    /// Clear a retained raw-input owner that is no longer a live focus target. The normal blur
+    pub(super) fn unavailable_focus_owner(&self, tree: &LayoutTree) -> Option<ElementId> {
+        self.focused_component
+            .filter(|&id| !self.retained_focus_target_is_available(tree, id))
+    }
+
+    /// Clear a retained owner that is no longer a live focus target. The normal blur
     /// event keeps component state and callbacks synchronized with the Scene owner.
     pub(crate) fn take_unavailable_focus_event(&mut self, tree: &LayoutTree) -> Option<SceneEvent> {
-        let id = self.focused_component?;
-        if self.retained_focus_target_is_available(tree, id) {
-            return None;
-        }
+        let id = self.unavailable_focus_owner(tree)?;
+        let position = self.tab_position.get();
         self.replace_focused_component(None);
+        if let Some(boundary @ TabPosition::Between { .. }) = position
+            && self
+                .focus_root
+                .is_some_and(|root| !is_descendant_or_self(tree, id, root))
+        {
+            self.tab_position.set(Some(boundary));
+        } else {
+            self.track_tab_position(tree, id);
+        }
         Some(SceneEvent::Blurred(Blurred {
             id,
             x: self.mouse_position.0,
@@ -170,6 +277,7 @@ impl Scene {
 
     pub(crate) fn request_clear_focus(&mut self) -> bool {
         if self.focused_component.is_none()
+            && self.tab_position.get().is_none()
             && !matches!(
                 self.pending_focus_request,
                 Some(
@@ -330,7 +438,9 @@ impl Scene {
         origin: FocusOrigin,
     ) -> Vec<SceneEvent> {
         if self.focused_component == Some(target) {
-            if self.focus_visible == focus_visible {
+            // A pointer press on the current owner is not a focus transfer. Preserve the
+            // keyboard affordance, as Chromium does; explicit focus requests may still change it.
+            if origin == FocusOrigin::Pointer || self.focus_visible == focus_visible {
                 return Vec::new();
             }
             self.focus_visible = focus_visible;
@@ -345,6 +455,8 @@ impl Scene {
         let dismiss = self.focus_out_dismiss_event(tree, self.focused_component, target, origin);
         let mut events = Vec::with_capacity(2 + usize::from(dismiss.is_some()));
         let previous = self.replace_focused_component(Some(target));
+        // Track live focus as well as blur. A focused subtree can detach before the next frame.
+        self.track_tab_position(tree, target);
         if let Some(previous) = previous {
             events.push(SceneEvent::Blurred(Blurred {
                 id: previous,
@@ -365,6 +477,33 @@ impl Scene {
         events
     }
 
+    fn tab_subtree_is_available(&self, id: ElementId) -> bool {
+        self.flags.get(&id).is_none_or(|flags| {
+            flags.visible.get_self_visible() && flags.interaction_flags.get().is_enabled()
+        })
+    }
+
+    fn track_tab_position(&self, tree: &LayoutTree, id: ElementId) {
+        self.tab_position.set(Some(TabPosition::At(id)));
+        tree.track_tab_position(&self.tab_position);
+    }
+
+    fn tab_resume_position(&self, tree: &LayoutTree, root: ElementId) -> Option<TabPosition> {
+        let mut position = self.tab_position.get()?;
+        // A disabled or hidden ancestor prunes the entire subtree during traversal. Keep
+        // one position at its boundary so Tab can still reach either surrounding sibling.
+        for ancestor in tree.node(position.container()).ok()?.ancestors() {
+            let id = ancestor.id();
+            if !self.tab_subtree_is_available(id) {
+                position = TabPosition::At(id);
+            }
+            if id == root {
+                return Some(position);
+            }
+        }
+        None
+    }
+
     pub(crate) fn move_focus(
         &mut self,
         tree: &LayoutTree,
@@ -372,40 +511,76 @@ impl Scene {
         reverse: bool,
     ) -> crate::errors::Result<SceneEvent> {
         let root = self.active_tab_scope_root(tree).unwrap_or(root);
-        let mut traversal = vec![root];
+        let resume = if self.focused_component.is_none() {
+            self.tab_resume_position(tree, root)
+        } else {
+            None
+        };
+        let starting_at = self.focused_component.or(match resume {
+            Some(TabPosition::At(id)) => Some(id),
+            _ => None,
+        });
+        let mut traversal = vec![TabVisit::Node(root)];
         let mut focusable = Vec::new();
-        while let Some(id) = traversal.pop() {
-            // Prune unavailable ancestry before descending. Structural nodes need no interaction
-            // registration; their registered visibility/availability still governs descendants.
-            if self.flags.get(&id).is_some_and(|flags| {
-                !flags.visible.get_self_visible() || !flags.interaction_flags.get().is_enabled()
-            }) {
-                continue;
-            }
-            if let Some(flags) = self.flags.get(&id)
+        while let Some(visit) = traversal.pop() {
+            let id = match visit {
+                TabVisit::Node(id) => id,
+                TabVisit::Boundary(parent) => {
+                    // The parent identifies the marker's portal owner, not its focusability.
+                    focusable.push(TabCandidate {
+                        id: parent,
+                        step: TabStep::Boundary,
+                    });
+                    continue;
+                }
+            };
+            let available = self.tab_subtree_is_available(id);
+            if available
+                && self.is_paint_visible(id)
+                && let Some(flags) = self.flags.get(&id)
                 && flags.accepts(Interaction::FOCUSABLE)
             {
                 focusable.push(TabCandidate {
                     id,
-                    tab_stop: !flags
-                        .interaction_flags
-                        .get()
-                        .contains(Interaction::SKIP_TAB),
+                    step: if flags.interaction_flags.get().allows_tab_stop() {
+                        TabStep::Sequential
+                    } else {
+                        TabStep::Programmatic
+                    },
+                });
+            } else if resume == Some(TabPosition::At(id)) {
+                focusable.push(TabCandidate {
+                    id,
+                    step: TabStep::FormerOwner,
                 });
             }
-            traversal.extend(tree.children(id)?.into_iter().rev());
+            if !available {
+                continue;
+            }
+            let children = tree.children(id)?;
+            if let Some(TabPosition::Between { parent, offset }) = resume
+                && parent == id
+            {
+                let (before, after) = children.split_at(offset.min(children.len()));
+                traversal.extend(after.iter().rev().copied().map(TabVisit::Node));
+                traversal.push(TabVisit::Boundary(parent));
+                traversal.extend(before.iter().rev().copied().map(TabVisit::Node));
+            } else {
+                traversal.extend(children.into_iter().rev().map(TabVisit::Node));
+            }
         }
         self.project_tab_order(tree, &mut focusable);
         let mut anchor = None;
         let mut sequential = 0;
         focusable.retain(|candidate| {
-            if self.focused_component == Some(candidate.id) {
-                anchor = Some((sequential, candidate.tab_stop));
+            let tab_stop = candidate.step == TabStep::Sequential;
+            if candidate.step == TabStep::Boundary || starting_at == Some(candidate.id) {
+                anchor = Some((sequential, tab_stop));
             }
-            if candidate.tab_stop {
+            if tab_stop {
                 sequential += 1;
             }
-            candidate.tab_stop
+            tab_stop
         });
         if focusable.is_empty() {
             if self.active_focus_scope_root(tree) == Some(root)
@@ -432,8 +607,8 @@ impl Scene {
                 .unwrap_or(SceneEvent::None));
         }
 
-        // A roving member may own focus while excluded from Tab. Continue from its real
-        // layout position, rather than restarting at the first/last element in the scope.
+        // Both a focused roving member and a retained position can sit between sequential
+        // targets. Forward includes the next target at that position, while reverse goes back.
         let target = match anchor {
             Some((index, _)) if reverse => {
                 focusable[(index + focusable.len() - 1) % focusable.len()].id
@@ -447,6 +622,33 @@ impl Scene {
         Ok(collapse_events(
             self.tab_focus_events(tree, target, reverse),
         ))
+    }
+
+    /// Snapshot the starting keyboard owner and retire unavailable focus before raw dispatch.
+    pub(crate) fn prepare_keyboard_focus(
+        &mut self,
+        tree: &LayoutTree,
+        input: &crate::input::KeyInput,
+        modifiers: crate::input::ModifiersState,
+    ) -> (Option<ElementId>, SceneEvent) {
+        if let Some(event) = self.take_unavailable_focus_event(tree) {
+            return (None, event);
+        }
+        let target = self.focused_component;
+        // Keyboard use can reveal an already pointer-focused control without transferring
+        // ownership. Tab-only updates left Enter/Space and captured keys visually unfocused.
+        let event = if input.state == crate::input::ElementState::Pressed
+            && !modifiers.control_key()
+            && !modifiers.alt_key()
+            && !modifiers.super_key()
+        {
+            target.map_or(SceneEvent::None, |id| {
+                collapse_events(self.focus_events(tree, id, true, FocusOrigin::KeyboardInput))
+            })
+        } else {
+            SceneEvent::None
+        };
+        (target, event)
     }
 
     pub(crate) fn keyboard_activation_for(
@@ -469,6 +671,20 @@ impl Scene {
             })
     }
 
+    pub(crate) fn keyboard_activation_policy(&self, id: ElementId) -> KeyboardActivationPolicy {
+        let flags = self
+            .flags
+            .get(&id)
+            .map_or(Interaction::NONE, |flags| flags.interaction_flags.get());
+        KeyboardActivationPolicy {
+            space_on_press: flags.contains(Interaction::SPACE_ACTIVATION_ON_PRESS),
+            enter_repeats: flags.contains(Interaction::ENTER_ACTIVATION_REPEATS),
+            space_capture_repeats: flags.contains(Interaction::SPACE_CAPTURE_REPEATS),
+            space_on_focused_release: flags
+                .contains(Interaction::SPACE_ACTIVATION_ON_FOCUSED_RELEASE),
+        }
+    }
+
     pub(crate) fn focused_element_captures_keys(&self, id: ElementId) -> bool {
         self.focused_component == Some(id)
             && self
@@ -485,7 +701,15 @@ impl Scene {
                 .is_some_and(|flags| flags.accepts(Interaction::TAB_CAPTURE))
     }
 
-    pub(crate) fn capture_space_activation_for(&mut self, target: Option<ElementId>) {
+    pub(crate) fn capture_space_activation_for(
+        &mut self,
+        target: Option<ElementId>,
+        repeat: bool,
+    ) -> bool {
+        // Only the event that acquired the pending press can cancel it through prevent-default.
+        if repeat && self.space_activation_target.is_some() {
+            return false;
+        }
         self.space_activation_target = target
             .and_then(|id| {
                 self.keyboard_activation_for(
@@ -494,6 +718,7 @@ impl Scene {
                 )
             })
             .map(|event| event.id);
+        self.space_activation_target.is_some()
     }
 
     pub(crate) fn take_space_activation_target(&mut self) -> Option<ElementId> {
@@ -632,7 +857,7 @@ mod tests {
         register(&mut scene, first, interaction);
         register(&mut scene, second, interaction);
         scene.set_focused_state(first, true);
-        scene.capture_space_activation_for(Some(first));
+        scene.capture_space_activation_for(Some(first), false);
 
         scene.set_focused_state(second, true);
 
@@ -685,12 +910,38 @@ mod tests {
             );
             assert!(scene.flags[&control].accepts(Interaction::ACTIVATABLE));
             assert!(scene.flags[&control].accepts(Interaction::FOCUSABLE));
-            scene.capture_space_activation_for(Some(control));
+            scene.capture_space_activation_for(Some(control), false);
             assert_eq!(
                 scene.take_space_activation_target(),
                 space.then_some(control)
             );
         }
+    }
+
+    #[test]
+    fn only_a_space_event_that_acquired_capture_owns_its_default_action() {
+        let mut scene = Scene::default();
+        let first = make_id(44);
+        let second = make_id(45);
+        let flags = Interaction::FOCUSABLE | Interaction::ACTIVATABLE;
+        register(&mut scene, first, flags);
+        register(&mut scene, second, flags);
+
+        scene.set_focused_state(first, true);
+        assert!(scene.capture_space_activation_for(Some(first), false));
+        assert!(!scene.capture_space_activation_for(Some(first), true));
+        assert_eq!(scene.take_space_activation_target(), Some(first));
+
+        assert!(scene.capture_space_activation_for(Some(first), false));
+        scene.set_focused_state(second, true);
+        assert!(scene.capture_space_activation_for(Some(second), true));
+        assert_eq!(scene.take_space_activation_target(), Some(second));
+
+        assert!(scene.capture_space_activation_for(Some(second), false));
+        scene.cancel_keyboard_press();
+        assert_eq!(scene.take_space_activation_target(), None);
+        assert!(scene.capture_space_activation_for(Some(second), true));
+        assert_eq!(scene.take_space_activation_target(), Some(second));
     }
 
     #[test]
@@ -743,6 +994,157 @@ mod tests {
     }
 
     #[test]
+    fn tab_after_availability_blur_starts_at_the_previous_owner() {
+        for reverse in [false, true] {
+            for reenabled in [false, true] {
+                let mut scene = Scene::default();
+                let (tree, targets) = flat_focus_tree(&mut scene, 5);
+                let [_, before, target, after, _] = targets.as_slice() else {
+                    unreachable!();
+                };
+                let root = tree.parent(*target).unwrap().unwrap();
+                for id in targets.iter().copied() {
+                    register(
+                        &mut scene,
+                        id,
+                        Interaction::FOCUSABLE | Interaction::ACTIVATABLE,
+                    );
+                }
+                scene.set_focused_state(*target, true);
+                scene.capture_space_activation_for(Some(*target), false);
+                register_enabled(&mut scene, *target, Interaction::FOCUSABLE, false);
+                assert!(matches!(
+                    scene.take_unavailable_focus_event(&tree),
+                    Some(SceneEvent::Blurred(Blurred { id, .. })) if id == *target
+                ));
+                assert_eq!(scene.focused_component, None);
+                assert_eq!(scene.take_space_activation_target(), None);
+                if reenabled {
+                    register(&mut scene, *target, Interaction::FOCUSABLE);
+                }
+
+                assert!(
+                    matches!(
+                        scene.move_focus(&tree, root, reverse).unwrap(),
+                        SceneEvent::Focused(Focused {
+                            id, related_target: None, focus_visible: true, ..
+                        }) if id == if reverse { *before } else { *after }
+                    ),
+                    "reverse={reverse}, reenabled={reenabled}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn tab_after_blur_at_a_pruned_parent_uses_the_parent_boundary() {
+        for reverse in [false, true] {
+            for hidden in [false, true] {
+                let mut scene = Scene::default();
+                let (mut tree, root, parent, target) = nested_focus_tree(&mut scene);
+                let [first, before, after, last]: [ElementId; 4] =
+                    std::array::from_fn(|_| tree.new_leaf(Default::default()).unwrap());
+                tree.set_children(root, &[first, before, parent, after, last])
+                    .unwrap();
+                for id in [first, before, after, last] {
+                    register(&mut scene, id, Interaction::FOCUSABLE);
+                }
+                scene.set_focused_state(target, true);
+                if hidden {
+                    scene.flags.get_mut(&parent).unwrap().visible.self_visible =
+                        Rc::new(Cell::new(false)).into();
+                } else {
+                    register_enabled(&mut scene, parent, Interaction::NONE, false);
+                }
+                assert!(scene.take_unavailable_focus_event(&tree).is_some());
+
+                scene.move_focus(&tree, root, reverse).unwrap();
+                assert_eq!(
+                    scene.focused_component,
+                    Some(if reverse { before } else { after })
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn tab_after_removing_a_focused_node_resumes_at_the_gap() {
+        for reverse in [false, true] {
+            for replace in [false, true] {
+                let mut scene = Scene::default();
+                let (mut tree, targets) = flat_focus_tree(&mut scene, 5);
+                let [first, before, focused, after, last] = targets.try_into().unwrap();
+                let root = tree.parent(focused).unwrap().unwrap();
+                for id in [first, before, focused, after, last] {
+                    register(&mut scene, id, Interaction::FOCUSABLE);
+                }
+                scene.focus_events(&tree, focused, true, FocusOrigin::Programmatic);
+                tree.remove(focused).unwrap();
+                scene.remove_component(focused);
+                assert_eq!(scene.focused_component, None);
+                let expected_next = if replace {
+                    let new = tree.new_leaf(Default::default()).unwrap();
+                    register(&mut scene, new, Interaction::FOCUSABLE);
+                    tree.set_children(root, &[first, before, new, after, last])
+                        .unwrap();
+                    new
+                } else {
+                    after
+                };
+                scene.move_focus(&tree, root, reverse).unwrap();
+                assert_eq!(
+                    scene.focused_component,
+                    Some(if reverse { before } else { expected_next }),
+                    "reverse={reverse}, replace={replace}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn tab_after_a_blurred_owners_ancestor_is_reparented_keeps_the_old_gap() {
+        for reverse in [false, true] {
+            let mut scene = Scene::default();
+            let (mut tree, root, parent, target) = nested_focus_tree(&mut scene);
+            let [first, before, after, destination]: [ElementId; 4] =
+                std::array::from_fn(|_| tree.new_leaf(Default::default()).unwrap());
+            tree.set_children(root, &[first, before, parent, after, destination])
+                .unwrap();
+            for id in [first, before, after] {
+                register(&mut scene, id, Interaction::FOCUSABLE);
+            }
+            scene.focus_events(&tree, target, true, FocusOrigin::Programmatic);
+            register_enabled(&mut scene, target, Interaction::FOCUSABLE, false);
+            assert!(scene.take_unavailable_focus_event(&tree).is_some());
+            tree.add_child(destination, parent).unwrap();
+
+            scene.move_focus(&tree, root, reverse).unwrap();
+            assert_eq!(
+                scene.focused_component,
+                Some(if reverse { before } else { after })
+            );
+        }
+    }
+
+    #[test]
+    fn explicit_clear_resets_the_unavailable_owners_tab_start() {
+        let mut scene = Scene::default();
+        let (tree, targets) = flat_focus_tree(&mut scene, 3);
+        let root = tree.parent(targets[1]).unwrap().unwrap();
+        for id in targets.iter().copied() {
+            register(&mut scene, id, Interaction::FOCUSABLE);
+        }
+        scene.set_focused_state(targets[1], true);
+        register_enabled(&mut scene, targets[1], Interaction::FOCUSABLE, false);
+        assert!(scene.take_unavailable_focus_event(&tree).is_some());
+
+        assert!(scene.request_clear_focus());
+        assert!(scene.take_pending_focus_event(&tree).is_none());
+        scene.move_focus(&tree, root, false).unwrap();
+        assert_eq!(scene.focused_component, Some(targets[0]));
+    }
+
+    #[test]
     fn tab_reveals_focus_when_the_only_target_was_pointer_focused() {
         let mut tree = LayoutTree::new();
         let root = tree.new_leaf(Default::default()).unwrap();
@@ -777,7 +1179,7 @@ mod tests {
     }
 
     #[test]
-    fn pointer_refocus_hides_keyboard_focus_without_a_blur() {
+    fn same_owner_pointer_press_does_not_replace_keyboard_focus_modality() {
         let tree = LayoutTree::new();
         let mut scene = Scene::default();
         let button = make_id(47);
@@ -785,17 +1187,13 @@ mod tests {
         scene.set_focused_state(button, true);
         assert!(scene.focus_visible);
 
-        assert_eq!(
-            scene.focus_events(&tree, button, false, FocusOrigin::Pointer),
-            vec![SceneEvent::Focused(Focused {
-                id: button,
-                related_target: Some(button),
-                origin: FocusOrigin::Pointer,
-                focus_visible: false,
-            })]
+        assert!(
+            scene
+                .focus_events(&tree, button, false, FocusOrigin::Pointer)
+                .is_empty()
         );
         assert_eq!(scene.focused_component, Some(button));
-        assert!(!scene.focus_visible);
+        assert!(scene.focus_visible);
         assert!(
             scene
                 .focus_events(&tree, button, false, FocusOrigin::Pointer)
@@ -882,6 +1280,36 @@ mod tests {
     }
 
     #[test]
+    fn paint_hidden_focus_owner_blurs_and_tab_reaches_an_explicitly_visible_child() {
+        use crate::layout::PaintVisibility;
+
+        let mut scene = Scene::default();
+        let (mut tree, root, parent, child) = nested_focus_tree(&mut scene);
+        let visible_child = tree.new_leaf(Default::default()).unwrap();
+        tree.set_children(parent, &[child, visible_child]).unwrap();
+        register(&mut scene, visible_child, Interaction::FOCUSABLE);
+        scene.set_focused_state(child, true);
+
+        scene
+            .resolve_paint_visibility(&tree, parent, PaintVisibility::Hidden)
+            .unwrap();
+        scene
+            .resolve_paint_visibility(&tree, child, PaintVisibility::Inherit)
+            .unwrap();
+        scene
+            .resolve_paint_visibility(&tree, visible_child, PaintVisibility::Visible)
+            .unwrap();
+
+        assert!(!scene.request_focus_with_visibility(&tree, child, true));
+        assert!(matches!(
+            scene.take_unavailable_focus_event(&tree),
+            Some(SceneEvent::Blurred(blur)) if blur.id == child
+        ));
+        scene.move_focus(&tree, root, false).unwrap();
+        assert!(scene.is_focused(visible_child));
+    }
+
+    #[test]
     fn programmatic_focus_rejects_non_focusable_hidden_and_disabled_targets() {
         let mut scene = Scene::default();
         let (tree, targets) = flat_focus_tree(&mut scene, 3);
@@ -932,7 +1360,7 @@ mod tests {
         let (tree, _root, parent, child) = nested_focus_tree(&mut scene);
         scene.set_mouse_position((18.0, 24.0));
         scene.set_focused_state(child, true);
-        scene.capture_space_activation_for(Some(child));
+        scene.capture_space_activation_for(Some(child), false);
 
         scene.flags.get_mut(&parent).unwrap().visible.self_visible =
             Rc::new(Cell::new(false)).into();
@@ -1720,6 +2148,41 @@ mod tests {
     }
 
     #[test]
+    fn sequential_descendant_query_uses_live_flags_and_local_layout_ancestry() {
+        let mut scene = Scene::default();
+        let (mut tree, root, viewport, child) = nested_focus_tree(&mut scene);
+        let outside = tree.new_leaf(Default::default()).unwrap();
+        tree.set_children(root, &[viewport, outside]).unwrap();
+        register(&mut scene, outside, Interaction::FOCUSABLE);
+        register(&mut scene, viewport, Interaction::FOCUSABLE);
+        assert!(scene.has_sequential_focus_descendant(&tree, viewport));
+
+        // Own focusability, outside siblings and programmatic-only children do not suppress
+        // a viewport's fallback. Availability and layout attachment are read before traversal.
+        register(
+            &mut scene,
+            child,
+            Interaction::FOCUSABLE | Interaction::SKIP_TAB,
+        );
+        assert!(!scene.has_sequential_focus_descendant(&tree, viewport));
+        register_enabled(&mut scene, child, Interaction::FOCUSABLE, false);
+        assert!(!scene.has_sequential_focus_descendant(&tree, viewport));
+        register(&mut scene, child, Interaction::FOCUSABLE);
+        let child_visibility = Rc::new(Cell::new(false));
+        scene.flags.get_mut(&child).unwrap().visible.self_visible = child_visibility.clone().into();
+        assert!(!scene.has_sequential_focus_descendant(&tree, viewport));
+        child_visibility.set(true);
+
+        tree.set_window_layout_root(child, true).unwrap();
+        assert!(!scene.has_sequential_focus_descendant(&tree, viewport));
+        tree.set_window_layout_root(child, false).unwrap();
+        assert!(scene.has_sequential_focus_descendant(&tree, viewport));
+        tree.set_children(viewport, &[]).unwrap();
+        assert!(!scene.has_sequential_focus_descendant(&tree, viewport));
+        assert!(!scene.has_sequential_focus_descendant(&tree, child));
+    }
+
+    #[test]
     fn non_tab_stop_keeps_focus_and_activation_but_traversal_uses_its_layout_position() {
         let mut scene = Scene::default();
         let (tree, ids) = flat_focus_tree(&mut scene, 4);
@@ -1792,3 +2255,7 @@ mod tests {
         assert_eq!(scene.focused_component, Some(ids[0]));
     }
 }
+
+#[cfg(test)]
+#[path = "focus/keyboard_input_tests.rs"]
+mod keyboard_input_tests;

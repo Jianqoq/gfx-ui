@@ -92,7 +92,11 @@ impl Renderer {
         traversal_errors.record(traversal_result.map(|_| ()));
         traversal_errors.record(mutation_result);
         traversal_errors.finish()?;
+        let layout_inputs_changed = build_context.reconcile_layout_inputs()?;
         build_context.scene.check_reactive_errors()?;
+        if layout_inputs_changed {
+            return Ok(FrameAttempt::Retry(FrameRetryReason::HookInvalidatedFrame));
+        }
         if let Some(devtools) = frame.devtools.as_deref_mut() {
             devtools.apply_layout_overrides(build_context.tree)?;
         }
@@ -167,6 +171,9 @@ impl Renderer {
         else {
             return Ok(FrameAttempt::Retry(FrameRetryReason::HookInvalidatedFrame));
         };
+        build_context
+            .scene
+            .track_pointer_layout(build_context.tree, logical_size);
         if let Some(devtools) = frame.devtools.as_deref_mut() {
             devtools.refresh_inspection_geometry(build_context.tree, frame.global_pos)?;
         }

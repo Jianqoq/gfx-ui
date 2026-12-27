@@ -8,7 +8,7 @@ use crate::motion::binding::property::{BrushKeyframe, BrushTrack, Keyframe};
 use crate::motion::binding::{
     BindingTrack,
     track::{Binding, BindingId, BindingRepeat, BindingState},
-    trigger::{BindingCommand, BindingCommandState, BrushMotion, NumberMotion},
+    trigger::{BindingCommand, BindingCommandState, BrushMotion, NumberMotion, NumberMotionUpdate},
 };
 use slotmap::SlotMap;
 use smallvec::SmallVec;
@@ -20,6 +20,14 @@ use std::time::{Duration, Instant};
 use std::{cell::Cell, rc::Rc};
 mod edit;
 pub use edit::BindingEdit;
+
+fn restart_binding(animation: &mut Binding, easing: Ease, duration: Duration, delay: Duration) {
+    animation.cancel();
+    animation.delay = delay;
+    animation.duration = duration;
+    animation.easing = easing;
+    animation.forward();
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct MotionSchedule {
@@ -581,11 +589,7 @@ impl MotionManager {
                         // A trigger is a retarget operation, not a direction change. Reset the
                         // reusable timeline so interruption and replay both receive the full
                         // requested duration from the caller-supplied current-value keyframe.
-                        animation.cancel();
-                        animation.delay = delay;
-                        animation.duration = duration;
-                        animation.easing = easing;
-                        animation.forward();
+                        restart_binding(animation, easing, duration, delay);
                     });
                 }
                 BindingCommand::AnimateBrush {
@@ -601,13 +605,26 @@ impl MotionManager {
                         if !brush.replace_keyframes(keyframes) {
                             return;
                         }
-                        animation.cancel();
-                        animation.delay = delay;
-                        animation.duration = duration;
-                        animation.easing = easing;
-                        animation.forward();
+                        restart_binding(animation, easing, duration, delay);
                     });
                 }
+                BindingCommand::RetargetNumber(resolve) => match resolve() {
+                    NumberMotionUpdate::Keep => {}
+                    NumberMotionUpdate::Cancel => {
+                        self.with_animation(id, Binding::cancel);
+                    }
+                    NumberMotionUpdate::Restart {
+                        easing,
+                        duration,
+                        delay,
+                    } => {
+                        if !duration.is_zero() {
+                            self.with_animation(id, |animation| {
+                                restart_binding(animation, easing, duration, delay);
+                            });
+                        }
+                    }
+                },
                 BindingCommand::Cancel => {
                     self.with_animation(id, Binding::cancel);
                 }
@@ -767,11 +784,19 @@ impl<'a> BindingBuilder<'a> {
             "property trigger requires exactly one property track"
         );
         let animation = self.animation;
+        let velocity_frame = animation.number_velocity.clone();
         let id = self.motion_manager.insert_animation(animation);
         let trigger = NumberMotion {
             state: self.motion_manager.trigger_state(id),
+            velocity_frame,
         };
         (id, trigger)
+    }
+
+    /// Builds a numeric trigger with an opt-in velocity receipt for interruptions.
+    pub fn build_with_velocity_trigger(mut self) -> (BindingId, NumberMotion) {
+        self.animation.number_velocity = Some(Default::default());
+        self.build_with_trigger()
     }
 
     /// Builds exactly one reusable brush track and a callback-safe trigger for retargeting it.

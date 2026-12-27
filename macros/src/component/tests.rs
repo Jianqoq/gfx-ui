@@ -339,15 +339,11 @@ fn conditional_child_clip_codegen_stays_linear_with_hierarchy_depth() {
         .to_string();
         let render =
             generated_method(&generated, "fn render (", "fn render_drag_preview (").to_owned();
-        for i in 0..depth {
-            assert_eq!(
-                render
-                    .matches(&format!("self . node{i} . render ("))
-                    .count(),
-                1,
-                "node {i} duplicated in render code"
-            );
-        }
+        assert_eq!(
+            render.matches("__gfx_root . render (").count(),
+            depth,
+            "each node emits its ordinary render body once"
+        );
         render
     }
     let a = generated_render(10).len();

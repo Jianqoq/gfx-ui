@@ -86,7 +86,7 @@ fn an_inline_owners_font_box_does_not_expand_to_its_larger_child_glyphs() {
         let mut child = TextSpan::new("Large child");
         child.style = TextSpanStyle {
             font_size: Some(24.),
-            line_height: Some(36.),
+            line_height: Some(36.0.into()),
             ..Default::default()
         };
         text.rich_text(RichText::new([child]).unwrap());

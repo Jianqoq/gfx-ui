@@ -15,10 +15,17 @@ pub(super) struct Target {
     pub(super) animate_keys: BTreeSet<Property>,
 }
 pub(super) struct Prepared {
-    updates: Vec<(Property, f64, Transition, gfx_motion::Playback)>,
+    updates: Vec<ChannelUpdate>,
     declarations: BTreeMap<Property, Declaration>,
     released: Vec<Property>,
     settled: Vec<Property>,
+}
+
+struct ChannelUpdate {
+    property: Property,
+    declaration: Declaration,
+    playback: gfx_motion::Playback,
+    css_tween: Option<CssTween>,
 }
 impl Target {
     pub(super) fn resolve(
@@ -207,12 +214,15 @@ impl Target {
         for property in keys {
             // Gesture removal falls back to the authored initial base, rather than a
             // built-in zero/one default that discards the component's resting position.
-            let to = target
-                .0
-                .get(&property)
-                .copied()
-                .unwrap_or_else(|| base.get(property));
-            let transition = declarations[&property].transition;
+            let declaration = declarations[&property];
+            let Declaration {
+                value: to,
+                transition,
+            } = declaration;
+            let previous = channels.get(&property);
+            let css_eligible = incoming.css_reversal == Some(true)
+                && !forced.contains(&property)
+                && CssTween::eligible(transition);
             if let Some(direct) = snapshot.direct.get(&property) {
                 let unchanged = direct.declaration == declarations[&property];
                 if !exiting && (unchanged || direct.manual && !*replace_props) {
@@ -221,10 +231,11 @@ impl Target {
                 released.push(property);
             }
             if !forced.contains(&property)
-                && channels.get(&property).is_some_and(|channel| {
+                && previous.is_some_and(|channel| {
                     channel.handle.is_alive()
                         && channel.target == to
-                        && channel.transition == transition
+                        && (channel.transition == transition
+                            || css_eligible && channel.css_tween.is_some())
                 })
             {
                 continue;
@@ -234,7 +245,7 @@ impl Target {
                 continue;
             }
             let from = values.get(property);
-            let active = channels.get(&property).is_some_and(|channel| {
+            let active = previous.is_some_and(|channel| {
                 channel.handle.has_pending()
                     || channel.handle.completion().is_some_and(|token| {
                         token.status() == gfx_motion::CompletionStatus::Pending
@@ -243,18 +254,27 @@ impl Target {
             let explicit_velocity = matches!(transition.animation,gfx_motion::transition::Animation::Spring(options) if options.velocity!=0.0);
             // Match animateTarget: a settled equal value is a no-op, while explicit velocity
             // still starts a spring. The old channel-presence check inverted both cases.
-            if from == to && !active && !explicit_velocity {
+            if from == to && (css_eligible || !active && !explicit_velocity) {
                 settled.push(property);
                 continue;
             }
             // Duration probing can fail too. Keep the prepared Playback so validation
             // is atomic across properties and never repeats when registering the tracks.
-            let velocity = channels
-                .get(&property)
-                .and_then(|channel| channel.handle.current())
-                .map_or(0.0, |sample| sample.velocity);
-            let playback = transition.prepare(from, to, velocity)?;
-            updates.push((property, to, transition, playback));
+            let sample = previous.and_then(|channel| channel.handle.current());
+            let velocity = sample.map_or(0.0, |sample| sample.velocity);
+            let css_tween = css_eligible.then(|| {
+                let old = previous
+                    .and_then(|channel| Some((channel.css_tween?, channel.target, sample?)));
+                CssTween::retarget(from, to, old)
+            });
+            let effective = css_tween.map_or(transition, |css| css.transition(transition));
+            let playback = effective.prepare(from, to, velocity)?;
+            updates.push(ChannelUpdate {
+                property,
+                declaration,
+                playback,
+                css_tween,
+            });
         }
         Ok(Prepared {
             updates,
@@ -304,6 +324,7 @@ impl Target {
             node.revision == snapshot.revision,
             "motion configuration changed during variant resolution"
         );
+        let had_authored_stacking_effect = node.has_authored_stacking_effect();
         let redraw = ctx.redraw_signal.clone();
         let mut motion = if updates.is_empty() {
             None
@@ -330,6 +351,10 @@ impl Target {
         node.declarations = declarations;
         node.animate_keys = animate_keys;
         node.target_keys = target.0.keys().copied().collect();
+        if had_authored_stacking_effect != node.has_authored_stacking_effect() {
+            // Identity transforms and filters can change stacking at unchanged sampled values.
+            redraw.set(true);
+        }
         for property in released {
             node.direct.remove(&property);
         }
@@ -341,7 +366,17 @@ impl Target {
                 channel.handle.retire();
             }
         }
-        for (property, to, transition, playback) in updates {
+        for ChannelUpdate {
+            property,
+            declaration,
+            playback,
+            css_tween,
+        } in updates
+        {
+            let Declaration {
+                value: to,
+                transition,
+            } = declaration;
             if let Some(channel) = node.channels.get_mut(&property) {
                 if !forced.contains(&property)
                     && channel.handle.is_alive()
@@ -383,6 +418,7 @@ impl Target {
                     handle,
                     target: to,
                     transition,
+                    css_tween,
                 },
             );
         }

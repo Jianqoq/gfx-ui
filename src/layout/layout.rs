@@ -96,8 +96,52 @@ pub trait StyleExt: Widget {
     fn display<'a>(&mut self, display: impl Into<VarCellArg<'a, taffy::Display>>) -> &mut Self {
         handle_layout_cell_arg!(self, display, display)
     }
+    /// Set this layout node's inline direction, including the side of its vertical gutter.
+    /// Native text bidi direction and the styles of descendant nodes are independent.
+    fn layout_direction<'a>(
+        &mut self,
+        direction: impl Into<VarCellArg<'a, taffy::Direction>>,
+    ) -> &mut Self {
+        handle_layout_cell_arg!(self, direction, direction)
+    }
+    /// Exclude descendants from this node's intrinsic inline size, preserving authored
+    /// tracks, padding, and constraints. The real layout still measures block size and children.
+    fn contain_inline_size<'a>(&mut self, enabled: impl Into<VarCellArg<'a, bool>>) -> &mut Self {
+        handle_layout_cell_arg_if_changed!(self, enabled, contain_inline_size)
+    }
+    /// Choose which box receives authored sizes, constraints, and flex basis.
+    fn box_sizing<'a>(&mut self, sizing: impl Into<VarCellArg<'a, taffy::BoxSizing>>) -> &mut Self {
+        handle_layout_cell_arg_if_changed!(self, sizing, box_sizing)
+    }
+    /// Set an explicit width that takes precedence over normal child width rules.
     fn width<'a>(&mut self, width: impl Into<VarCellArg<'a, taffy::Dimension>>) -> &mut Self {
+        self.style_mut().width_explicit = true;
         handle_layout_cell_arg!(self, width, width)
+    }
+
+    /// Set a component's default width underneath normal parent rules and explicit widths.
+    fn default_width<'a>(
+        &mut self,
+        width: impl Into<VarCellArg<'a, taffy::Dimension>>,
+    ) -> &mut Self {
+        let id = self.id();
+        let flag = self.get_base().get_common_dirty();
+        let redraw = self.get_base().get_redraw_signal();
+        let target = self
+            .style_mut()
+            .default_width
+            .get_or_insert_with(|| Box::new(taffy::Dimension::auto().into()));
+        handle_cell_arg(id, target, flag, redraw, Self::LAYOUT_DIRTY, width);
+        self
+    }
+
+    /// Retire the explicit width binding and reveal the live default or parent rule.
+    fn clear_width(&mut self) -> &mut Self {
+        if self.style().width_explicit {
+            self.width(taffy::Dimension::auto());
+            self.style_mut().width_explicit = false;
+        }
+        self
     }
     fn height<'a>(&mut self, height: impl Into<VarCellArg<'a, taffy::Dimension>>) -> &mut Self {
         handle_layout_cell_arg!(self, height, height)
@@ -250,13 +294,27 @@ pub trait StyleExt: Widget {
         &mut self,
         left: impl Into<VarCellArg<'a, taffy::LengthPercentageAuto>>,
     ) -> &mut Self {
+        self.style_mut().horizontal_margins_explicit[0] = true;
         handle_layout_cell_arg!(self, left, margin_left)
     }
     fn margin_right<'a>(
         &mut self,
         right: impl Into<VarCellArg<'a, taffy::LengthPercentageAuto>>,
     ) -> &mut Self {
+        self.style_mut().horizontal_margins_explicit[1] = true;
         handle_layout_cell_arg!(self, right, margin_right)
+    }
+    /// Release the explicit left margin so a normal parent rule can apply.
+    fn clear_margin_left(&mut self) -> &mut Self {
+        self.margin_left(taffy::LengthPercentageAuto::length(0.));
+        self.style_mut().horizontal_margins_explicit[0] = false;
+        self
+    }
+    /// Release the explicit right margin so a normal parent rule can apply.
+    fn clear_margin_right(&mut self) -> &mut Self {
+        self.margin_right(taffy::LengthPercentageAuto::length(0.));
+        self.style_mut().horizontal_margins_explicit[1] = false;
+        self
     }
     fn margin_top<'a>(
         &mut self,
@@ -295,6 +353,11 @@ pub trait StyleExt: Widget {
         justify: impl Into<VarCellArg<'a, AlignContent>>,
     ) -> &mut Self {
         handle_layout_cell_arg!(self, justify, justify_content)
+    }
+    /// Align the content group within the available block space of a block or grid
+    /// container, or within the cross axis of a wrapping flex container.
+    fn align_content<'a>(&mut self, align: impl Into<VarCellArg<'a, AlignContent>>) -> &mut Self {
+        handle_layout_cell_arg!(self, align, align_content)
     }
     /// Override this item's cross-axis alignment without changing its siblings.
     fn align_self<'a>(
@@ -455,6 +518,9 @@ pub trait StyleExt: Widget {
         handle_layout_cell_arg!(self, wrap, flex_wrap)
     }
     fn flex_shrink<'a>(&mut self, shrink: impl Into<VarCellArg<'a, f32>>) -> &mut Self {
+        // Track the declaration on the shared native style so component-root aliases preserve
+        // an explicit 1.0 when a containing SVG scope supplies shrink-0.
+        self.style_mut().flex_shrink_declared = true;
         handle_layout_cell_arg!(self, shrink, flex_shrink)
     }
     fn flex_grow<'a>(&mut self, grow: impl Into<VarCellArg<'a, f32>>) -> &mut Self {
@@ -508,6 +574,45 @@ pub trait StyleExt: Widget {
 mod tests {
     use super::*;
     use crate::{build::Widget, elements::Rect, var::StateCell};
+
+    #[test]
+    fn block_content_alignment_uses_live_safe_center_and_preserves_overflow() {
+        crate::testing::with_build_context(|ctx| {
+            let mut container = Rect::build(ctx).unwrap();
+            container
+                .display(taffy::Display::FlowRoot)
+                .width(taffy::Dimension::length(120.0))
+                .height(taffy::Dimension::length(80.0));
+            let align = StateCell::new(AlignContent::NORMAL);
+            container.align_content(&align);
+            let mut child = Rect::build(ctx).unwrap();
+            ctx.tree
+                .set_children(container.id(), &[child.id()])
+                .unwrap();
+            for (alignment, height, top) in [
+                (AlignContent::NORMAL, 20.0, 0.0),
+                (AlignContent::SAFE_CENTER, 20.0, 30.0),
+                (AlignContent::SAFE_CENTER, 100.0, 0.0),
+                (AlignContent::SAFE_CENTER, 40.0, 20.0),
+            ] {
+                align.set(alignment);
+                child.height(taffy::Dimension::length(height));
+                container.before_compute_layout(ctx, true).unwrap();
+                child.before_compute_layout(ctx, true).unwrap();
+                ctx.tree
+                    .compute_layout(
+                        container.id(),
+                        taffy::Size {
+                            width: taffy::AvailableSpace::Definite(120.0),
+                            height: taffy::AvailableSpace::Definite(80.0),
+                        },
+                    )
+                    .unwrap();
+                let actual = ctx.tree.layout(child.id()).unwrap();
+                assert_eq!((actual.location.y, actual.size.height), (top, height));
+            }
+        });
+    }
 
     #[test]
     fn browser_flex_shorthand_keeps_percentage_basis_and_retires_previous_sources() {
@@ -575,6 +680,47 @@ mod tests {
                     };
                     assert_eq!((main(a.id()), main(b.id())), expected);
                 }
+            }
+        });
+    }
+
+    #[test]
+    fn live_layout_direction_moves_the_gutter_and_child_on_the_official_layout() {
+        crate::testing::with_build_context(|ctx| {
+            let direction = StateCell::new(taffy::Direction::Ltr);
+            let mut viewport = Rect::build(ctx).unwrap();
+            let mut child = Rect::build(ctx).unwrap();
+            ctx.tree.set_children(viewport.id(), &[child.id()]).unwrap();
+            viewport
+                .display(taffy::Display::Block)
+                .width(taffy::Dimension::length(100.0))
+                .height(taffy::Dimension::length(60.0))
+                .overflow_y(taffy::Overflow::Scroll)
+                .scrollbar_width(10.0)
+                .layout_direction(&direction);
+            child.width(taffy::Dimension::percent(1.0));
+            for (value, expected_x) in [
+                (taffy::Direction::Ltr, 0.0),
+                (taffy::Direction::Rtl, 10.0),
+                (taffy::Direction::Ltr, 0.0),
+            ] {
+                direction.set(value);
+                viewport.before_compute_layout(ctx, true).unwrap();
+                child.before_compute_layout(ctx, true).unwrap();
+                ctx.tree
+                    .compute_layout(
+                        viewport.id(),
+                        taffy::Size {
+                            width: taffy::AvailableSpace::Definite(100.0),
+                            height: taffy::AvailableSpace::Definite(60.0),
+                        },
+                    )
+                    .unwrap();
+                let child_layout = ctx.tree.layout(child.id()).unwrap();
+                assert_eq!(
+                    (child_layout.location.x, child_layout.size.width),
+                    (expected_x, 90.0)
+                );
             }
         });
     }

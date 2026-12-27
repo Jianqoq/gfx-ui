@@ -5,7 +5,7 @@ use gfx_ui::{
     layout::StyleExt,
     prelude::*,
     testing::{semantic_snapshot, with_build_context},
-    text::{RichText, TextEllipsize, TextSpan, TextSpanStyle, TextWeight},
+    text::{Family, RichText, TextEllipsize, TextSpan, TextSpanStyle, TextWeight},
     var::State,
 };
 use std::num::NonZeroUsize;
@@ -19,13 +19,18 @@ fn source(text: &mut Text) -> String {
 #[test]
 fn mixed_spans_survive_metric_changes_resizing_and_ellipsis_without_flattening() {
     with_build_context(|ctx| {
+        // Exact 500/600 assertions need a face that supplies both weights; platform generic
+        // static faces may correctly choose a different nearest physical weight.
+        ctx.font_system
+            .db_mut()
+            .load_font_data(include_bytes!("fonts/Inter.ttf").to_vec());
         let mut prefix = TextSpan::new("Ordinary words ");
         prefix.metadata = 7;
         let mut emphasis = TextSpan::new("emphasized larger words and a long trailing description");
         emphasis.metadata = 9;
         emphasis.style = TextSpanStyle {
             font_size: Some(18.),
-            line_height: Some(27.),
+            line_height: Some(27.0.into()),
             weight: Some(TextWeight::SEMIBOLD),
             color: Some(Color::RED),
             ..Default::default()
@@ -33,6 +38,7 @@ fn mixed_spans_survive_metric_changes_resizing_and_ellipsis_without_flattening()
         let value = RichText::new([prefix, emphasis]).unwrap();
         let expected = "Ordinary words emphasized larger words and a long trailing description";
         let mut text = Text::build(ctx).unwrap();
+        text.family(Family::Name("Inter Variable"));
         text.rich_text(value)
             .font_size(14.)
             .line_height(21.)
@@ -127,7 +133,7 @@ fn invalid_span_metrics_are_rejected_before_they_can_be_bound() {
                 ..Default::default()
             },
             TextSpanStyle {
-                line_height: Some(value),
+                line_height: Some(value.into()),
                 ..Default::default()
             },
         ] {

@@ -99,7 +99,7 @@ pub(crate) fn draw_liquid_glass(
     .unwrap_or_else(transparent_tileink_brush);
     let border_brush = if geometry.has_border() && border_has_paint(props) {
         Some(to_tileink_brush(
-            &props.border_color.get(),
+            &props.paint_border(),
             geometry.x,
             geometry.y,
             geometry.width,

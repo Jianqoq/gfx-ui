@@ -12,14 +12,27 @@ use crate::{
     clipboard,
     input::Key,
     scene::event_ctx::EventCtx,
+    text::TextSelectionColors,
     utils::color::Color,
     var::{State, StateCell, WatchHandle},
 };
 
-mod caret;
+pub(super) mod caret;
+pub(crate) mod document;
+mod group;
+pub use document::{
+    TextSelectionDocument, TextSelectionHost, TextSelectionPolicy, TextSelectionPolicyReading,
+    TextSelectionStyle, TextUserSelect,
+};
+pub use group::{
+    TextGroupSelection, TextSelectionGroup, TextSelectionMember, TextSelectionPoint,
+    TextSelectionSeparator,
+};
+mod geometry;
 mod paint;
 use crate::rendering::backend::kurbo::Affine;
-pub(super) use paint::SelectionPaint;
+pub use geometry::TextSelectionBox;
+pub(super) use paint::{PaintReading, SelectionDecoration, SelectionPaint, UnderlineSelection};
 mod word;
 
 use word::TextWordSelectionPolicy;
@@ -33,6 +46,11 @@ struct PointerPress {
     at: Instant,
     x: f32,
     y: f32,
+}
+impl PointerPress {
+    fn near(self, x: f32, y: f32) -> bool {
+        (x - self.x).abs() <= DOUBLE_CLICK_DISTANCE && (y - self.y).abs() <= DOUBLE_CLICK_DISTANCE
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -59,8 +77,7 @@ impl PointerClickSequence {
                 .at
                 .checked_duration_since(sequence.previous.at)
                 .is_some_and(|elapsed| elapsed <= DOUBLE_CLICK_INTERVAL)
-            && (current.x - sequence.origin.x).abs() <= DOUBLE_CLICK_DISTANCE
-            && (current.y - sequence.origin.y).abs() <= DOUBLE_CLICK_DISTANCE
+            && sequence.origin.near(current.x, current.y)
         {
             sequence.previous = current;
             // Store the finite click state itself. An integer count plus separately optional
@@ -81,6 +98,10 @@ impl PointerClickSequence {
             kind: PointerClickKind::Single,
         });
         PointerClickKind::Single
+    }
+
+    fn exceeds_press_slop(self, x: f32, y: f32) -> bool {
+        self.0.is_some_and(|sequence| !sequence.previous.near(x, y))
     }
 }
 
@@ -157,10 +178,15 @@ impl Default for TextSelectionAvailability {
 #[derive(Clone)]
 pub struct TextSelectionHandle {
     buffer: Rc<RefCell<Buffer>>,
+    pub(super) flow: Rc<RefCell<super::flow::Prepared>>,
+    pub(super) obscuring: Rc<RefCell<super::obscuring::Obscuring>>,
     selection: StateCell<TextSelection>,
     hit_layout: StateCell<TextHitLayout>,
     visible: StateCell<bool>,
     color: State<Brush>,
+    foreground: State<Option<Brush>>,
+    paint_style: Rc<geometry::PaintState>,
+    _foreground_redraw_binding: Rc<WatchHandle>,
     _color_redraw_binding: Rc<WatchHandle>,
     redraw_signal: Rc<Cell<bool>>,
     pointer_click_sequence: Rc<Cell<PointerClickSequence>>,
@@ -168,7 +194,7 @@ pub struct TextSelectionHandle {
     pub(crate) availability: TextSelectionAvailability,
 }
 
-/// Clipboard and select-all commands for one selectable `Text` element.
+/// Clipboard and select-all commands for a native read-only text selection.
 #[derive(Clone)]
 pub struct TextSelectionCommands {
     pub copy: Command,
@@ -212,29 +238,53 @@ impl TextSelectionCommands {
         owner: &impl Widget,
         ctx: &mut BuildContext<'_>,
     ) -> anyhow::Result<()> {
-        owner.register_command(ctx, &self.copy)?;
-        owner.register_command(ctx, &self.select_all)?;
-        Ok(())
+        anyhow::ensure!(
+            Rc::ptr_eq(&owner.get_base().get_redraw_signal(), ctx.redraw_signal),
+            "Text selection owner belongs to another window"
+        );
+        ctx.validate_owner(owner.id())?;
+        ctx.command_registry
+            .register_batch(owner.id(), &[self.copy.clone(), self.select_all.clone()])
     }
 }
 
 impl TextSelectionHandle {
-    pub(crate) fn new(buffer: Rc<RefCell<Buffer>>, redraw_signal: Rc<Cell<bool>>) -> Self {
+    #[cfg(test)]
+    fn new(buffer: Rc<RefCell<Buffer>>, redraw_signal: Rc<Cell<bool>>) -> Self {
+        Self::with_obscuring(buffer, Rc::default(), Rc::default(), redraw_signal)
+    }
+    pub(super) fn with_obscuring(
+        buffer: Rc<RefCell<Buffer>>,
+        obscuring: Rc<RefCell<super::obscuring::Obscuring>>,
+        flow: Rc<RefCell<super::flow::Prepared>>,
+        redraw_signal: Rc<Cell<bool>>,
+    ) -> Self {
         let color = State::new(Brush::Solid(Color::rgba(0, 153, 255, 1.0)));
         let redraw_for_color = Rc::clone(&redraw_signal);
         let color_redraw_binding = Rc::new(color.watch(move || redraw_for_color.set(true)));
-        Self {
+        let foreground = State::new(None);
+        let redraw_for_foreground = Rc::clone(&redraw_signal);
+        let foreground_redraw_binding =
+            Rc::new(foreground.watch(move || redraw_for_foreground.set(true)));
+        let handle = Self {
             buffer,
+            flow,
+            obscuring,
             selection: StateCell::new(TextSelection::default()),
             hit_layout: StateCell::new(TextHitLayout::default()),
             visible: StateCell::new(false),
             color,
             _color_redraw_binding: color_redraw_binding,
+            foreground,
+            paint_style: Rc::default(),
+            _foreground_redraw_binding: foreground_redraw_binding,
             redraw_signal,
             pointer_click_sequence: Rc::new(Cell::new(PointerClickSequence::default())),
             word_selection: Rc::new(RefCell::new(TextWordSelectionPolicy::default())),
             availability: TextSelectionAvailability::default(),
-        }
+        };
+        handle.refresh_availability();
+        handle
     }
 
     /// Return the current selection cursors.
@@ -291,7 +341,10 @@ impl TextSelectionHandle {
         let selection = match click {
             PointerClickKind::Single => TextSelection::new(cursor, cursor),
             PointerClickKind::Double => match cursor {
-                Some(cursor) => self.selection_for_word_segment(cursor)?,
+                Some(cursor) => match self.selection_for_word_segment(cursor)? {
+                    Some(selection) => selection,
+                    None => return Ok(()),
+                },
                 None => TextSelection::default(),
             },
             PointerClickKind::Triple => cursor.map_or_else(TextSelection::default, |cursor| {
@@ -411,7 +464,27 @@ impl TextSelectionHandle {
 
     /// Return the selected UTF-8 text, preserving line breaks as `\n`.
     pub fn selected_text(&self) -> Option<String> {
+        if self.is_obscured() {
+            return None;
+        }
         selected_text(&self.buffer.borrow(), self.get())
+    }
+
+    /// Whether password presentation currently prevents selected-text/clipboard extraction.
+    pub fn is_obscured(&self) -> bool {
+        self.obscuring.borrow().enabled.get()
+    }
+
+    fn visual_range(&self, range: TextSelection) -> Option<(Rc<RefCell<Buffer>>, TextSelection)> {
+        let obscuring = self.obscuring.borrow();
+        if obscuring.enabled.get() {
+            Some((
+                obscuring.buffer.clone()?,
+                obscuring.range(&self.buffer.borrow(), range)?,
+            ))
+        } else {
+            Some((self.buffer.clone(), range))
+        }
     }
 
     /// Copy the current range to the system clipboard.
@@ -439,9 +512,32 @@ impl TextSelectionHandle {
         self.visible.get_val()
     }
 
-    /// Return the reactive selection highlight brush.
+    /// Return the local selection highlight brush. Setting it overrides inherited colors.
     pub fn color_state(&self) -> State<Brush> {
         self.color.clone()
+    }
+
+    /// Local selected-glyph foreground. Setting None restores each original span's ink.
+    /// This changes painting only; it never changes source, shaping, or selection cursors.
+    pub fn foreground_state(&self) -> State<Option<Brush>> {
+        self.foreground.clone()
+    }
+
+    fn paint_colors(&self, defaults: Option<TextSelectionColors>) -> (Brush, Option<Brush>) {
+        // Source revisions distinguish a local declaration from the initial handle value.
+        // A background-only declaration keeps the original span ink.
+        let defaults = defaults.filter(|_| self.color.revision() == 0);
+        let background = defaults
+            .map(|colors| Brush::Solid(colors.background))
+            .unwrap_or_else(|| self.color.get_ref().clone());
+        let foreground = if self.foreground.revision() == 0 {
+            defaults
+                .and_then(|colors| colors.foreground)
+                .map(Brush::Solid)
+        } else {
+            self.foreground.get_ref().clone()
+        };
+        (background, foreground)
     }
 
     /// Observe cursor-range changes.
@@ -465,15 +561,15 @@ impl TextSelectionHandle {
     }
 
     pub(crate) fn refresh_availability(&self) {
-        self.availability
-            .copy
-            .set_if_changed(self.selected_text().is_some());
-        let has_text = self
-            .buffer
-            .borrow()
-            .lines
-            .iter()
-            .any(|line| !line.text().is_empty());
+        // Availability depends on validated endpoints, not an allocated copy of the selected
+        // text. Line breaks are content too, including a buffer containing only newlines.
+        let copy = !self.is_obscured()
+            && ordered_range(self.get()).is_some_and(|(start, end)| {
+                let buffer = self.buffer.borrow();
+                cursor_is_valid(&buffer, start) && cursor_is_valid(&buffer, end)
+            });
+        self.availability.copy.set_if_changed(copy);
+        let has_text = selection_for_buffer(&self.buffer.borrow()).has_range();
         self.availability.select_all.set_if_changed(has_text);
     }
 
@@ -495,7 +591,8 @@ impl TextSelectionHandle {
         }
     }
 
-    /// Prepared window-space bounding boxes of the visible selection, before ancestor clipping.
+    /// Prepared logical line boxes of the visible selection, before ancestor clipping.
+    /// Selection paint may additionally cover font overflow and line-end continuation space.
     /// Querying these boxes does not shape text or change the user's selection.
     pub fn selection_rects(&self) -> Vec<(f32, f32, f32, f32)> {
         if !self.is_visible() {
@@ -505,14 +602,16 @@ impl TextSelectionHandle {
         if layout.inverse.is_none() {
             return Vec::new();
         }
-        range_rects(&self.buffer.borrow(), self.get(), layout.transform).unwrap_or_default()
-    }
-
-    fn local_rects(&self) -> Vec<(f32, f32, f32, f32)> {
-        if !self.is_visible() {
-            return Vec::new();
-        }
-        range_rects(&self.buffer.borrow(), self.get(), Affine::IDENTITY).unwrap_or_default()
+        self.visual_range(self.get())
+            .and_then(|(buffer, range)| {
+                range_rects(
+                    &buffer.borrow(),
+                    Some(&self.flow.borrow()),
+                    range,
+                    layout.transform,
+                )
+            })
+            .unwrap_or_default()
     }
 
     #[doc(hidden)]
@@ -528,14 +627,46 @@ impl TextSelectionHandle {
             .unwrap_or_else(|| Cursor::new(0, 0));
         let layout = self.hit_layout.get_val();
         layout.inverse?;
+        self.local_caret_rect(target, fallback_line_height, caret_width)
+            .map(|rect| super::geometry::transform_rect(layout.transform, rect))
+    }
+
+    fn local_caret_rect(
+        &self,
+        target: Cursor,
+        fallback_line_height: f32,
+        caret_width: f32,
+    ) -> Option<(f32, f32, f32, f32)> {
+        let (buffer, range) = self.visual_range(TextSelection::collapsed(target))?;
         caret::rect(
-            &self.buffer.borrow(),
-            target,
+            &buffer.borrow(),
+            Some(&self.flow.borrow()),
+            range.active()?,
             (0., 0.),
             fallback_line_height,
             caret_width,
         )
-        .map(|rect| super::geometry::transform_rect(layout.transform, rect))
+    }
+
+    fn squared_distance_to_hit_caret(&self, position: (f32, f32)) -> Option<f64> {
+        use crate::rendering::backend::kurbo::Point;
+
+        let cursor = self.hit(position.0, position.1)?;
+        let (x, y, _, height) = self.local_caret_rect(cursor, 0., 0.)?;
+        let transform = self.hit_layout.get_val().transform;
+        let top = transform * Point::new(f64::from(x), f64::from(y));
+        let bottom = transform * Point::new(f64::from(x), f64::from(y) + f64::from(height));
+        let caret = bottom - top;
+        let delta = Point::new(f64::from(position.0), f64::from(position.1)) - top;
+        let squared_length = caret.dot(caret);
+        let along = if squared_length > 0. {
+            (delta.dot(caret) / squared_length).clamp(0., 1.)
+        } else {
+            0.
+        };
+        let distance = delta - caret * along;
+        let squared = distance.dot(distance);
+        squared.is_finite().then_some(squared)
     }
 
     fn hit(&self, x: f32, y: f32) -> Option<Cursor> {
@@ -544,13 +675,23 @@ impl TextSelectionHandle {
         let point =
             inverse * crate::rendering::backend::kurbo::Point::new(f64::from(x), f64::from(y));
         let (x, y) = (point.x as f32, point.y as f32);
-        if let Some(marker) = layout.marker {
+        let marker = self
+            .flow
+            .borrow()
+            .is_ready()
+            .then_some(layout.marker)
+            .flatten();
+        if let Some(marker) = marker {
             let (left, top, width, height) = marker.bounds;
             if x >= left && x < left + width && y >= top && y < top + height {
                 return Some(marker.cursor);
             }
         }
-        tileink::text_hit(&self.buffer.borrow(), x, y)
+        let (buffer, _) = self.visual_range(TextSelection::default())?;
+        let cursor = tileink::text_hit_runs(self.flow.borrow().runs(&buffer.borrow()), x, y)?;
+        self.obscuring
+            .borrow()
+            .source_cursor(&self.buffer.borrow(), cursor)
     }
 
     fn request_redraw(&self) {
@@ -634,10 +775,11 @@ fn cursor_is_valid(buffer: &Buffer, cursor: Cursor) -> bool {
 /// Read only prepared line-box geometry; never replace the retained user selection.
 pub(super) fn range_rects(
     buffer: &Buffer,
+    prepared: Option<&super::flow::Prepared>,
     selection: TextSelection,
     transform: Affine,
 ) -> Option<Vec<(f32, f32, f32, f32)>> {
-    range_rects_with_metrics(buffer, selection, transform, |run| {
+    range_rects_with_metrics(buffer, prepared, selection, transform, |run| {
         Some((run.line_top, run.line_height))
     })
 }
@@ -645,6 +787,7 @@ pub(super) fn range_rects(
 /// Shared source validation and fragment widths; callers choose line or font-content extents.
 pub(super) fn range_rects_with_metrics(
     buffer: &Buffer,
+    prepared: Option<&super::flow::Prepared>,
     selection: TextSelection,
     transform: Affine,
     mut metrics: impl FnMut(&cosmic_text::LayoutRun<'_>) -> Option<(f32, f32)>,
@@ -663,7 +806,7 @@ pub(super) fn range_rects_with_metrics(
         return Some(Vec::new());
     };
     let mut rectangles = Vec::new();
-    for run in tileink::text_layout_runs(buffer) {
+    for run in super::flow::runs(buffer, prepared) {
         // Highlight resolves glyph boundaries within a participating paragraph. Restrict
         // source lines here; otherwise a range on the last paragraph selects every prior line.
         if run.line_i < start.line || run.line_i > end.line {
@@ -679,6 +822,9 @@ pub(super) fn range_rects_with_metrics(
     }
     Some(rectangles)
 }
+
+#[cfg(test)]
+mod foreground_tests;
 
 #[cfg(test)]
 mod tests {
@@ -745,6 +891,25 @@ mod tests {
 
         assert!(!selection.has_range());
         assert!(ordered_range(selection).is_none());
+    }
+
+    #[test]
+    fn newline_only_text_has_real_content_for_native_selection_commands() {
+        for text in ["\n", "\r\n", "\n\n", "🙂"] {
+            let selection = selection_handle(text);
+            let commands = TextSelectionCommands::new(&selection);
+            assert!(
+                commands.select_all.is_enabled(),
+                "Select all ignored {text:?}"
+            );
+            selection.select_all();
+            assert!(commands.copy.is_enabled());
+            assert!(selection.selected_text().is_some());
+            selection.clear();
+            assert!(!commands.copy.is_enabled());
+        }
+        let empty = selection_handle("");
+        assert!(!TextSelectionCommands::new(&empty).select_all.is_enabled());
     }
 
     #[test]

@@ -1,4 +1,5 @@
 use super::*;
+mod fallback;
 use crate::{
     ids::ElementId,
     input::{Key, KeyCode, KeyInput, ModifiersState, NamedKey, PhysicalKey},

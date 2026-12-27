@@ -5,11 +5,17 @@
 
 mod metadata;
 mod source;
+mod table;
 
-pub use metadata::{SemanticNodeRef, SemanticsHandle};
+pub(crate) use metadata::SemanticProperties;
+pub use metadata::{AssociatedLabelPolicy, SemanticNodeRef, SemanticsHandle};
 pub use source::{
     SemanticBool, SemanticChildren, SemanticCount, SemanticTarget, SemanticTargets, SemanticText,
     SemanticValue,
+};
+pub(crate) use table::AutomationTables;
+pub use table::{
+    AutomationTable, AutomationTableCell, SemanticTablePart, SemanticTableSource, TableCellPosition,
 };
 
 /// A finite, ordered numeric domain published by value-bearing controls.
@@ -109,6 +115,8 @@ pub enum SemanticRole {
     /// An interrupting dialog. Focus, modality and actions remain explicit native policies.
     AlertDialog,
     Dialog,
+    /// A menu bar whose trigger focus and menu coordination are authored separately.
+    MenuBar,
     Menu,
     MenuItem,
     MenuItemCheckbox,
@@ -238,6 +246,15 @@ impl AutomationNodeId {
     }
 }
 
+pub(crate) fn protected_value(value: AutomationValue, protected: bool) -> AutomationValue {
+    match value {
+        AutomationValue::Text(text) if protected => {
+            AutomationValue::Text("•".repeat(text.encode_utf16().count()))
+        }
+        value => value,
+    }
+}
+
 /// One immutable node returned by an automation snapshot.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
@@ -263,6 +280,8 @@ pub struct AutomationNode {
     /// Whether the control requires a value; absence remains distinct from explicit false.
     pub required: Option<bool>,
     pub multiline: Option<bool>,
+    /// Whether this text field conceals its value and uses native password semantics.
+    pub protected: Option<bool>,
     /// Whether this item denotes the current page; independent of selection or focus.
     pub current_page: Option<bool>,
     /// Whether descendants are clipped to this node's visual and hit-test viewport.
@@ -271,6 +290,8 @@ pub struct AutomationNode {
     pub modal: bool,
     pub automation_id: Option<String>,
     pub role: SemanticRole,
+    /// Localized role text used by native assistive technology.
+    pub role_description: Option<String>,
     pub heading_level: Option<usize>,
     /// Explicit visual orientation; absent for controls without a directional semantic contract.
     pub orientation: Option<SemanticOrientation>,
@@ -278,6 +299,10 @@ pub struct AutomationNode {
     /// Application-provided destination, separate from the accessible name and control value.
     pub url: Option<String>,
     pub value: Option<AutomationValue>,
+    /// The authored editing hint, independent of the current name and value.
+    pub placeholder: Option<String>,
+    /// Optional readable text for a numeric value; the raw value and setter remain numeric.
+    pub value_text: Option<String>,
     /// Explicit numeric domain for `value`; absent when the component did not publish one.
     pub numeric_range: Option<SemanticNumericRange>,
     /// Whether the current enabled control accepts semantic SetValue requests.
@@ -338,6 +363,10 @@ impl AutomationNode {
             role,
             orientation: None,
             name: None,
+            protected: None,
+            role_description: None,
+            placeholder: None,
+            value_text: None,
             value: None,
             numeric_range: None,
             value_settable: false,
@@ -360,6 +389,22 @@ impl AutomationNode {
     }
 }
 
+/// Sparse name provenance used when publishing the semantic tree to the platform.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct SemanticNameSources {
+    pub(crate) from_contents: fxhash::FxHashSet<AutomationNodeId>,
+    pub(crate) label_content_exclusions: fxhash::FxHashSet<AutomationNodeId>,
+    pub(crate) related_text: SemanticRelatedText,
+}
+
+/// Text-only reference data. Hidden targets never become public node or relation identities.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct SemanticRelatedText {
+    pub(crate) hidden: fxhash::FxHashMap<AutomationNodeId, String>,
+    pub(crate) labels: fxhash::FxHashMap<AutomationNodeId, Vec<AutomationNodeId>>,
+    pub(crate) descriptions: fxhash::FxHashMap<AutomationNodeId, Vec<AutomationNodeId>>,
+}
+
 /// A coherent semantic view of one rendered window.
 #[derive(Clone, Debug, Default, PartialEq)]
 #[non_exhaustive]
@@ -368,9 +413,29 @@ pub struct AutomationSnapshot {
     pub idle: bool,
     pub roots: Vec<AutomationNodeId>,
     pub nodes: Vec<AutomationNode>,
+    pub(crate) name_sources: SemanticNameSources,
+    pub(crate) tables: Option<std::sync::Arc<AutomationTables>>,
 }
 
 impl AutomationSnapshot {
+    /// Return the published coordinates and header relationships for this table or grid.
+    pub fn table(&self, id: AutomationNodeId) -> Option<&AutomationTable> {
+        self.tables.as_ref()?.tables.get(&id)
+    }
+
+    /// Return the owning table identity and this cell's logical position.
+    pub fn table_cell(
+        &self,
+        id: AutomationNodeId,
+    ) -> Option<(AutomationNodeId, &AutomationTableCell)> {
+        self.tables.as_ref()?.cell(id)
+    }
+
+    /// Return a declared, valid row index in the owning table.
+    pub fn table_row_index(&self, id: AutomationNodeId) -> Option<usize> {
+        self.tables.as_ref()?.rows.get(&id).copied()
+    }
+
     pub fn node(&self, id: AutomationNodeId) -> Option<&AutomationNode> {
         self.nodes.iter().find(|node| node.id == id)
     }

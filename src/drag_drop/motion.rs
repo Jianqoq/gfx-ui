@@ -616,7 +616,7 @@ impl MotionItem {
         tree: &crate::layout::LayoutTree,
         positions: &FxHashMap<ElementId, (f32, f32)>,
     ) -> Result<Option<LayoutPosition>> {
-        let layout = tree.layout(self.element)?;
+        let location = tree.node(self.element)?.location_in_parent();
         let Some(global) = positions.get(&self.element).copied() else {
             return Ok(None);
         };
@@ -625,7 +625,7 @@ impl MotionItem {
             // it from a cached visual position and a live animation offset can mix samples from
             // different stabilization attempts and apply an old drag translation twice.
             global,
-            parent: (layout.location.x, layout.location.y),
+            parent: (location.x, location.y),
         }))
     }
 

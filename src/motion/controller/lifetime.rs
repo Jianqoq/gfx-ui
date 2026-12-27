@@ -28,7 +28,16 @@ impl Drop for Retirement {
         let Some(node) = self.node.upgrade() else {
             return;
         };
-        let (props, channels, subscription, exit_group, geometry, shared, measurement) = {
+        let (
+            props,
+            props_binding,
+            channels,
+            subscription,
+            exit_group,
+            geometry,
+            shared,
+            measurement,
+        ) = {
             let mut node = node.borrow_mut();
             if !node.alive {
                 return;
@@ -44,6 +53,7 @@ impl Drop for Retirement {
             node.last_bounds = None;
             (
                 std::mem::take(&mut node.props),
+                node.props_binding.take(),
                 std::mem::take(&mut node.channels),
                 node.subscription.take(),
                 node.exit_group.take(),
@@ -63,6 +73,7 @@ impl Drop for Retirement {
         }
         drop((
             props,
+            props_binding,
             channels,
             subscription,
             exit_group,

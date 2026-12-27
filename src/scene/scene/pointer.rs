@@ -16,6 +16,9 @@ use super::{DragState, Scene, SceneEvent, collapse_events};
 impl Scene {
     pub(super) fn advance_pointer_scope_generation(&mut self) {
         self.pointer_scope_generation = self.pointer_scope_generation.wrapping_add(1);
+        if self.pointer_position_known {
+            self.request_pointer_boundary_refresh();
+        }
         self.motion_hover.reset_where(|_| true);
 
         // A scope boundary replaces the complete hit-test domain. Retire every old hover now so
@@ -85,12 +88,18 @@ impl Scene {
 
     /// Release a failed synthetic press without converting it into a click or activation.
     pub(crate) fn cancel_mouse_press(&mut self, button: MouseButton) -> SceneEvent {
-        self.pointer_hover_refresh_pending = false;
+        self.pointer_hover_refresh_pending = None;
         if button == MouseButton::Left {
             self.cancel_left_pointer_capture()
         } else {
             self.cancel_observed_buttons(Some(button));
-            self.finish_mouse_up(button, crate::input::ModifiersState::empty(), &[], true)
+            self.finish_mouse_up(
+                button,
+                crate::input::ModifiersState::empty(),
+                &[],
+                None,
+                true,
+            )
         }
     }
 
@@ -101,7 +110,7 @@ impl Scene {
 
     /// Native capture loss retires pointer ownership without cancelling keyboard activation.
     pub(crate) fn cancel_pointer_transactions(&mut self) -> SceneEvent {
-        self.pointer_hover_refresh_pending = false;
+        self.pointer_hover_refresh_pending = None;
         self.cancel_observed_buttons(None);
         let mut buttons = vec![MouseButton::Left, MouseButton::Right, MouseButton::Middle];
         buttons.extend(self.other_mouse_down_states.keys().copied());
@@ -123,22 +132,23 @@ impl Scene {
 
     /// Complete a pointer press transaction against the component that originally received it.
     ///
-    /// `MouseUp` is unconditional for an owned press, while click/activation require the release
-    /// to remain over the same enabled component. Keeping those semantics in one place prevents a
-    /// control from retaining pressed visuals after a release outside its bounds.
+    /// `MouseUp` always goes to the original press owner. Conventional clicks require the same
+    /// owner at release. Opted-in controls route clicks through both committed hit endpoints.
     pub(super) fn handle_mouse_up(
         &mut self,
         button: MouseButton,
         modifiers: crate::input::ModifiersState,
         hit_ids: &[ElementId],
+        tree: Option<&LayoutTree>,
     ) -> SceneEvent {
-        self.finish_mouse_up(button, modifiers, hit_ids, false)
+        self.finish_mouse_up(button, modifiers, hit_ids, tree, false)
     }
     fn finish_mouse_up(
         &mut self,
         button: MouseButton,
         modifiers: crate::input::ModifiersState,
         hit_ids: &[ElementId],
+        tree: Option<&LayoutTree>,
         cancelled: bool,
     ) -> SceneEvent {
         let click_suppressed =
@@ -190,34 +200,45 @@ impl Scene {
                 return collapse_events(events);
             }
 
-            if !click_suppressed
-                && released_target == Some(component_id)
-                && let Some(flags) = self.flags.get(&component_id)
-            {
-                let interaction = flags.interaction_flags.get();
-                if interaction.contains(Interaction::CLICKABLE) {
-                    // `Clicked` has always reported where its matching press began. `MouseUp` and
-                    // semantic pointer activation above/below expose the release coordinates.
-                    events.push(SceneEvent::Clicked(Clicked {
-                        id: component_id,
-                        x: down_state.x,
-                        y: down_state.y,
-                        button: down_state.button,
-                        modifiers,
-                    }));
-                }
-                // Semantic control activation follows the primary-button contract. Secondary
-                // buttons can still use `Clicked`, whose registration explicitly filters them.
-                if button == MouseButton::Left && interaction.contains(Interaction::ACTIVATABLE) {
-                    events.push(SceneEvent::Activated(Activated {
-                        id: component_id,
-                        source: ActivationSource::Pointer {
-                            x: self.mouse_position.0,
-                            y: self.mouse_position.1,
-                            button,
-                            modifiers,
-                        },
-                    }));
+            if !click_suppressed && let Some(released_target) = released_target {
+                // Clicked keeps the press position. Semantic activation uses the release.
+                let clicked = Clicked {
+                    id: component_id,
+                    x: down_state.x,
+                    y: down_state.y,
+                    button,
+                    modifiers,
+                };
+                let activation_source = ActivationSource::Pointer {
+                    x: self.mouse_position.0,
+                    y: self.mouse_position.1,
+                    button,
+                    modifiers,
+                };
+                if let (MouseButton::Left, Some(tree), Some(origin), Some(&released_leaf)) =
+                    (button, tree, down_state.click_origin, hit_ids.first())
+                {
+                    events.extend(self.complete_descendant_click(
+                        tree,
+                        origin,
+                        released_leaf,
+                        clicked,
+                        activation_source,
+                    ));
+                } else if released_target == component_id
+                    && let Some(flags) = self.flags.get(&component_id)
+                {
+                    let interaction = flags.interaction_flags.get();
+                    if interaction.contains(Interaction::CLICKABLE) {
+                        events.push(SceneEvent::Clicked(clicked));
+                    }
+                    if button == MouseButton::Left && interaction.contains(Interaction::ACTIVATABLE)
+                    {
+                        events.push(SceneEvent::Activated(Activated {
+                            id: component_id,
+                            source: activation_source,
+                        }));
+                    }
                 }
             }
         } else if button == MouseButton::Left {
@@ -238,6 +259,7 @@ impl Scene {
         let capture_is_valid = owner.is_some_and(|id| {
             self.mouse_down_scope_is_current(button)
                 && self.is_in_active_pointer_scope(tree, id)
+                && self.is_paint_visible(id)
                 && self.flags.get(&id).is_some_and(|flags| {
                     flags.is_enabled()
                         && flags.visible.is_visible()

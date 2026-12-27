@@ -15,6 +15,7 @@ use crate::{
 
 mod portal;
 mod resolution;
+mod root_peers;
 
 #[derive(Debug, Clone)]
 pub struct Node<Info = ()> {
@@ -131,6 +132,7 @@ impl<'info> Node<&'info FieldInfo> {
     pub fn hit_test(&self, clip_region_expr: TokenStream2, rust_paths: &RustPaths) -> TokenStream2 {
         let name = &self.name;
         let hit_test_entry = &rust_paths.hit_test_entry;
+        let hit_result = &rust_paths.box_hit_test_result;
         let clip_region_path = &rust_paths.clip_region;
         let ordered = self.ordered_children();
         let has_clip = self.field_info.ops.contains(&FieldOp::Clip);
@@ -153,7 +155,7 @@ impl<'info> Node<&'info FieldInfo> {
             let child_code = child.hit_test(child_clip.clone(), rust_paths);
             quote! {if !child_hit && (#child_code)?{child_hit=true;}}
         }));
-        quote! {{
+        quote! {result.with_foreground_widget(self.#name.id(), |result| result.with_effect_foreground(self.#name.id(), |result| {
             if !self.#name.can_hit_test(result) {
                 Ok(false)
             } else { result.with_pointer_events(self.#name.pointer_events(), |result| {
@@ -163,9 +165,16 @@ impl<'info> Node<&'info FieldInfo> {
                 let inherited_allows=#inherited.is_none_or(|clip|clip.region.contains_point(pos.0,pos.1));
                 let own_allows=#own_clip.as_ref().is_none_or(|clip|clip.region.contains_point(pos.0,pos.1));
                 let child_hit=if inherited_allows && own_allows && (!(#has_clip || #own_clip.is_some()) || root_hit) {
-                    let mut child_hit=false;
-                    #code
-                    child_hit
+                    let hit_children = |result: &mut #hit_result| {
+                        let mut child_hit=false;
+                        #code
+                        Ok(child_hit)
+                    };
+                    if #own_clip.is_some() {
+                        result.with_declared_clip_foreground(self.#name.id(), hit_children)?
+                    } else {
+                        hit_children(result)?
+                    }
                 } else {false};
                 if child_hit {
                     result.add_for_input(#hit_test_entry {target:self.#name.id(),position:pos,cursor:self.#name.get_base().get_cursor()},self.#name.get_base().is_enabled());
@@ -174,10 +183,10 @@ impl<'info> Node<&'info FieldInfo> {
                     // A root widget can own private runtime/aliased children outside its box.
                     // Its own render runs before this field's external-child clip, so delegate
                     // with the inherited clip and let that widget enforce its private boundary.
-                    self.#name.hit_test(result,pos,#inherited)
+                    self.#name.hit_presented(result,pos,#inherited)
                 }
             }) }
-        }}
+        }))}
     }
 
     pub fn bind_interaction_transform(&self, transform: &Ident) -> TokenStream2 {
@@ -261,7 +270,7 @@ impl<'info> Node<&'info FieldInfo> {
         });
         code.extend(quote! {
             let #scene_info_path { x: #bg_x_ident, y: #bg_y_ident } = {
-                let mut #ctx = #ctx.child_ctx((#bg_x, #bg_y));
+                let mut #ctx = #ctx.layout_child_ctx(self.#name.id(), (#bg_x, #bg_y));
                 #reset_portal_clip
                 self.#name.after_compute_layout(&mut #ctx)?
             };
@@ -283,11 +292,12 @@ impl<'info> Node<&'info FieldInfo> {
                 quote! { self.#name.declared_children_clip()? }
             };
             code.extend(quote! {{
+                let mut #ctx = #ctx.layout_child_ctx(self.#name.id(), (#bg_x, #bg_y));
+                #reset_portal_clip
                 let mut #ctx = #ctx.widget_child_ctx(self.#name.get_base(),
                     (#bg_x_ident, #bg_y_ident),
                     #inherit_view_transform,
                 );
-                #reset_portal_clip
                 #ctx.with_child_clip((#clip).as_ref(), |#ctx| {
                     #children
                     #errors::Result::Ok(())
@@ -298,79 +308,13 @@ impl<'info> Node<&'info FieldInfo> {
         }
         code
     }
-    pub fn render(&self, var_names: &VarNames) -> TokenStream2 {
-        let mut code = TokenStream2::new();
-        let name = &self.name;
-        let ctx = &var_names.render_ctx;
-        let has_clip = self.field_info.ops.contains(&FieldOp::Clip);
-        let has_opacity = self.field_info.ops.contains(&FieldOp::Opacity);
-        let ordered = self.ordered_children();
-
-        // 子树绘制（不含 clip 容器自身）；`#[clip]` 时须先画容器背景再 push clip，否则背景不会画或被裁掉。
-        let mut children_body = TokenStream2::new();
-        children_body.extend(Self::layered_children(&ordered.normal, false, |child| {
-            child.render(var_names)
-        }));
-        // Render overlays in ascending z_index order: lower z_index first, higher z_index on top.
-        for (child, _) in &ordered.overlays {
-            children_body.extend(child.render(var_names));
-        }
-
-        let mut body = if has_clip {
-            quote! {
-                self.#name.render(#ctx)?;
-                if self.#name.begin_clip(#ctx).recording()? {
-                    let children_result=(|| {
-                        #children_body
-                        std::ops::ControlFlow::Continue(())
-                    })();
-                    children_result.finish_scope(||self.#name.end_clip(#ctx))?;
-                }
-            }
-        } else if !self.children.is_empty() {
-            quote! {
-                self.#name.render(#ctx)?;
-                let declared_clip=self.#name.begin_declared_children_clip(#ctx).recording()?;
-                if declared_clip!=Some(false) {
-                    let children_result=(|| {
-                        #children_body
-                        std::ops::ControlFlow::Continue(())
-                    })();
-                    if declared_clip==Some(true) {
-                        children_result.finish_scope(||self.#name.end_declared_children_clip(#ctx))?;
-                    } else {children_result?;}
-                }
-            }
-        } else {
-            quote! { self.#name.render(#ctx)?; }
-        };
-        if has_opacity {
-            body = quote! {
-                if self.#name.begin_opacity(#ctx).recording()? {
-                    let scoped_result=(|| {
-                        #body
-                        std::ops::ControlFlow::Continue(())
-                    })();
-                    scoped_result.finish_scope(||self.#name.end_opacity(#ctx))?;
-                }
-            };
-        }
-        code.extend(quote! {
-            if !#ctx.should_defer_drag_preview(self.#name.id())
-                && self.#name.get_base().has_subtree_presentation_area(self.#name.id()).recording()? {
-                #ctx.with_pixel_snap_scope(self.#name.get_base().pixel_snap_scope_enabled(), |#ctx| {
-                    if self.#name.begin_subtree_presentation(#ctx).recording()? {
-                        let presentation_result=(|| {
-                            #body
-                            std::ops::ControlFlow::Continue(())
-                        })();
-                        presentation_result.finish_scope(||self.#name.end_subtree_presentation(#ctx))?;
-                    }
-                    std::ops::ControlFlow::Continue(())
-                })?;
-            }
-        });
-        code
+    pub fn render(&self, var_names: &VarNames, rust_paths: &RustPaths) -> TokenStream2 {
+        self.render_access(
+            var_names,
+            rust_paths,
+            &|name| quote! {self.#name},
+            &quote! {&self.__gfx_ui_root_peer_orders},
+        )
     }
 
     pub fn render_drag_preview(
@@ -381,7 +325,7 @@ impl<'info> Node<&'info FieldInfo> {
     ) -> TokenStream2 {
         let name = &self.name;
         let ctx = &var_names.render_ctx;
-        let subtree = self.render(var_names);
+        let subtree = self.render(var_names, rust_paths);
         let subtree_portals = self.render_portals_body(var_names, rust_paths);
         let mut descendants = TokenStream2::new();
         for child in &self.children {
@@ -510,8 +454,8 @@ impl ComponentArgs<&FieldInfo> {
             var_names,
         )
     }
-    pub fn render(&self, var_names: &VarNames) -> TokenStream2 {
-        self.hierarchy.render(var_names)
+    pub fn render(&self, var_names: &VarNames, rust_paths: &RustPaths) -> TokenStream2 {
+        self.hierarchy.render(var_names, rust_paths)
     }
     pub fn render_portals(&self, var_names: &VarNames, rust_paths: &RustPaths) -> TokenStream2 {
         self.hierarchy.render_portals(var_names, rust_paths)

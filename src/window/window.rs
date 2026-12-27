@@ -29,6 +29,7 @@ pub struct Window<W: Widget + WidgetInit> {
     last_window_id: Option<PlatformWindowId>,
     tasks: FxHashMap<usize, Task>,
     fonts: Vec<cosmic_text::fontdb::Source>,
+    text_locale: Option<String>,
     devtools_session: Option<crate::devtools::DevtoolsSession>,
 }
 
@@ -41,8 +42,18 @@ impl<W: Widget + WidgetInit + 'static> Window<W> {
             last_window_id: None,
             tasks: FxHashMap::default(),
             fonts: Vec::new(),
+            text_locale: None,
             devtools_session: None,
         }
+    }
+
+    /// Set the document language used to select fallback fonts.
+    ///
+    /// The language applies to this window and its contents when it opens.
+    /// Pass a BCP 47 tag such as `ja-JP`. An empty tag uses the system locale.
+    pub fn with_text_locale(mut self, locale: impl Into<String>) -> Self {
+        self.text_locale = Some(locale.into());
+        self
     }
 
     /// Append embedded font bytes to the window font database.
@@ -182,6 +193,7 @@ impl<W: Widget + WidgetInit + 'static> Window<W> {
         let mut state = WindowState::create(
             &self.config,
             &self.fonts,
+            self.text_locale.as_deref(),
             event_loop,
             self.config.open_pos,
             async_executor,
@@ -364,6 +376,7 @@ impl<W: Widget + WidgetInit + 'static> WindowState<W> {
     pub fn create(
         config: &WindowConfig,
         fonts: &[cosmic_text::fontdb::Source],
+        text_locale: Option<&str>,
         event_loop: &EventLoopHandle,
         open_pos: Option<(i32, i32)>,
         parent_executor: &AsyncExecutor,
@@ -416,6 +429,7 @@ impl<W: Widget + WidgetInit + 'static> WindowState<W> {
                 show_profile: config.flags.profile(),
                 retained: config.flags.retain(),
                 default_font: config.default_font,
+                text_locale,
                 render_config: crate::rendering::config::RenderConfig {
                     presentation: config
                         .presentation

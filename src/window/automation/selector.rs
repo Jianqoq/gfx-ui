@@ -263,6 +263,7 @@ mod tests {
             roots: vec![dialog.id],
             // Snapshot consumers must not depend on storage order to resolve ancestry.
             nodes: vec![button.clone(), group, dialog],
+            ..Default::default()
         };
 
         assert_eq!(

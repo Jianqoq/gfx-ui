@@ -61,13 +61,13 @@ impl DevtoolsTargetState {
         &mut self,
         root: &W,
         tree: &LayoutTree,
-        portal_owners_present: bool,
+        scene: &crate::scene::scene::Scene,
         position: (f32, f32),
     ) -> crate::errors::Result<bool> {
         if !self.session.is_inspecting() {
             return Ok(false);
         }
-        let target = hit_target(root, portal_owners_present, position)?;
+        let target = hit_target(root, scene, position)?;
         let structure_generation = tree.structure_generation();
         // Widget traces allocate paths and computed-style snapshots for the complete hierarchy.
         // Reuse the last structural snapshot while the LayoutTree generation is unchanged. Any
@@ -112,13 +112,13 @@ impl DevtoolsTargetState {
         &mut self,
         root: &W,
         tree: &LayoutTree,
-        portal_owners_present: bool,
+        scene: &crate::scene::scene::Scene,
         position: (f32, f32),
     ) -> crate::errors::Result<bool> {
         if !self.begin_primary_press() {
             return Ok(false);
         }
-        let target = hit_target(root, portal_owners_present, position)?;
+        let target = hit_target(root, scene, position)?;
         let hovered = self.session.inner.hovered.get_ref().clone();
         let selection = match (target, hovered) {
             (Some(target), Some(selection))
@@ -466,11 +466,11 @@ fn paint_border(ctx: &mut RenderCtx<'_>, bounds: Rect, color: PaintColor) {
 
 fn hit_target<W: Widget>(
     root: &W,
-    portal_owners_present: bool,
+    scene: &crate::scene::scene::Scene,
     position: (f32, f32),
 ) -> crate::errors::Result<Option<ElementId>> {
     let mut result = BoxHitTestResult::new();
-    root.hit_test_tree_with_portal_pass(&mut result, position, None, portal_owners_present)?;
+    scene.hit_presented_tree(root, &mut result, position)?;
     Ok(result.entries().first().map(|hit| hit.target))
 }
 

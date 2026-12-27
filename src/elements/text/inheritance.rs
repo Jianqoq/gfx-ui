@@ -1,7 +1,7 @@
 //! Cached native ancestry and individually authored Text declarations, without a layout shim.
 use super::*;
 use crate::{
-    text::TextStyle,
+    text::{TextLineHeight, TextSelectionColors, TextStyle, TextUnderlinePaint},
     text_sys::style::StyleRevision,
     var::{State, Subscription},
 };
@@ -12,7 +12,11 @@ pub(super) const WEIGHT: u16 = 1 << 3;
 pub(super) const TRACKING: u16 = 1 << 4;
 pub(super) const FEATURES: u16 = 1 << 5;
 pub(super) const ALIGN: u16 = 1 << 6;
+pub(super) const ALIGN_DIRECTION: u16 = 1 << 10;
 pub(super) const WRAP: u16 = 1 << 7;
+pub(super) const WRAP_STYLE: u16 = 1 << 11;
+pub(super) const DIRECTION: u16 = 1 << 12;
+pub(super) const BASELINE_FIT: u16 = 1 << 13;
 pub(super) const COLOR: u16 = 1 << 8;
 pub(super) const ELLIPSIZE: u16 = 1 << 9;
 pub(super) struct Inheritance {
@@ -23,6 +27,10 @@ pub(super) struct Inheritance {
     subscriptions: Option<Rc<RefCell<Vec<Subscription>>>>,
     pub declared: u16,
     default_family: Family,
+    line_height: TextLineHeight,
+    pub(super) selection_colors: Option<TextSelectionColors>,
+    inactive_selection_colors: Option<TextSelectionColors>,
+    pub(super) selection_underline: Option<TextUnderlinePaint>,
 }
 impl Inheritance {
     pub fn new(ctx: &BuildContext) -> Self {
@@ -35,8 +43,20 @@ impl Inheritance {
             subscriptions: None,
             declared: 0,
             default_family: ctx.default_font,
+            line_height: TextLineHeight::Pixels(24.0),
+            selection_colors: None,
+            inactive_selection_colors: None,
+            selection_underline: None,
         }
     }
+    pub(super) fn selection_colors_for(&self, window_focused: bool) -> Option<TextSelectionColors> {
+        if window_focused {
+            self.selection_colors
+        } else {
+            self.inactive_selection_colors.or(self.selection_colors)
+        }
+    }
+
     pub fn registry_changed(&self) -> bool {
         self.observed != self.revision.get()
     }
@@ -105,8 +125,8 @@ impl Inheritance {
                 $(if self.declared & $mask != 0 { resolved.$field=None; })+
             };
         }
-        clear!(font_size:SIZE,line_height:HEIGHT,family:FAMILY,weight:WEIGHT,letter_spacing:TRACKING,
-            font_features:FEATURES,align:ALIGN,wrap:WRAP,color:COLOR,ellipsize:ELLIPSIZE);
+        clear!(font_size:SIZE,line_height:HEIGHT,baseline_fit:BASELINE_FIT,family:FAMILY,weight:WEIGHT,letter_spacing:TRACKING,
+            font_features:FEATURES,align:ALIGN,align_direction:ALIGN_DIRECTION,direction:DIRECTION,wrap:WRAP,wrap_style:WRAP_STYLE,color:COLOR,ellipsize:ELLIPSIZE);
         resolved.validate()?;
         Ok(Some(resolved))
     }
@@ -115,6 +135,9 @@ impl Text {
     /// Remove authored inheritable Text declarations and resume native ancestor defaults.
     /// Old per-property state subscriptions are detached; content/selection/underline are preserved.
     pub fn inherit_text_style(&mut self) -> &mut Self {
+        if self.inheritance.declared & HEIGHT != 0 && self.has_rich_property() {
+            self.props.base.add_dirty(Self::TEXT_DIRTY);
+        }
         self.inheritance.declared = 0;
         let attr = &mut self.props.attr;
         attr.normal_line_height = false;
@@ -133,18 +156,38 @@ impl Text {
     /// A component can read the current font size to set font-relative box minima in its prepare
     /// hook. Font-dependent normal line height is resolved by ordinary Text layout preparation.
     pub fn resolve_inherited_style(&mut self, ctx: &mut BuildContext) -> anyhow::Result<()> {
-        let Some(style) = self.inheritance.resolve(
+        if let Some(style) = self.inheritance.resolve(
             ctx,
             self.id,
             &self.props.base,
             self.props.base.is_dirty(Self::INHERITED_DIRTY),
-        )?
-        else {
-            return Ok(());
-        };
+        )? {
+            self.apply_inherited_style(style);
+        }
+        // A bound leaf font size changes TEXT_DIRTY without changing ancestor declarations.
+        // Retain the unitless rule, not an ancestor's already-computed pixel length.
+        self.resolve_inherited_line_height()
+    }
+
+    fn apply_inherited_style(&mut self, style: TextStyle) {
+        let leading = style.line_height.unwrap_or(TextLineHeight::Pixels(24.0));
+        if self.inheritance.declared & HEIGHT == 0
+            && self.inheritance.line_height != leading
+            && self.has_rich_property()
+        {
+            // Equal owner pixel heights can still mean different heights for larger inline spans.
+            self.props.base.add_dirty(Self::TEXT_DIRTY);
+        }
+        self.inheritance.line_height = leading;
+        self.inheritance.selection_colors = style.selection_colors;
+        self.inheritance.inactive_selection_colors = style.inactive_selection_colors;
+        self.inheritance.selection_underline = style.selection_underline;
         let declared = self.inheritance.declared;
         let attr = &mut self.props.attr;
-        let mut geometry = false;
+        let mut geometry = attr.fallback_locale != style.fallback_locale;
+        if geometry {
+            attr.fallback_locale = style.fallback_locale;
+        }
         macro_rules! cell {
             ($field:ident,$mask:ident,$value:expr) => {
                 if declared & $mask == 0 {
@@ -157,7 +200,6 @@ impl Text {
             };
         }
         cell!(font_size, SIZE, style.font_size.unwrap_or(16.0));
-        cell!(line_height, HEIGHT, style.line_height.unwrap_or(24.0));
         cell!(weight, WEIGHT, style.weight.unwrap_or(TextWeight::NORMAL));
         cell!(
             letter_spacing,
@@ -186,7 +228,29 @@ impl Text {
             style.font_features.unwrap_or_default()
         );
         plain!(align, ALIGN, style.align);
+        plain!(align_direction, ALIGN_DIRECTION, style.align_direction);
+        if declared & DIRECTION == 0 && attr.direction != style.direction {
+            attr.direction = style.direction;
+            self.buffer
+                .borrow_mut()
+                .set_direction(style.direction.unwrap_or_default().to_cosmic());
+            geometry = true;
+        }
         plain!(wrap, WRAP, style.wrap.unwrap_or(TextWrap::Word));
+        if declared & BASELINE_FIT == 0 {
+            let fit = style.baseline_fit.unwrap_or_default();
+            if attr.baseline_fit != fit {
+                attr.baseline_fit = fit;
+                self.props.base.add_dirty(Self::PAINT_DIRTY);
+            }
+        }
+        if declared & WRAP_STYLE == 0 {
+            let value = style.wrap_style.unwrap_or_default();
+            if attr.wrap_style != value {
+                attr.wrap_style = value;
+                self.props.base.add_dirty(Self::REFLOW_DIRTY);
+            }
+        }
         if declared & ELLIPSIZE == 0 {
             let value = style.ellipsize.unwrap_or_default();
             if attr.ellipsize.get() != value {
@@ -205,6 +269,46 @@ impl Text {
             self.props.base.add_dirty(Self::TEXT_DIRTY);
         }
         self.props.base.remove_dirty(Self::INHERITED_DIRTY);
+    }
+
+    pub(super) fn effective_line_height_rule(&self) -> TextLineHeight {
+        let attr = &self.props.attr;
+        if let Some(value) = attr
+            .devtools_style
+            .as_deref()
+            .and_then(|style| style.line_height)
+        {
+            TextLineHeight::Pixels(value)
+        } else if attr.normal_line_height {
+            TextLineHeight::Normal
+        } else if self.inheritance.declared & HEIGHT != 0 {
+            TextLineHeight::Pixels(attr.line_height.get())
+        } else {
+            self.inheritance.line_height
+        }
+    }
+
+    fn resolve_inherited_line_height(&mut self) -> anyhow::Result<()> {
+        if self.inheritance.declared & HEIGHT != 0 {
+            return Ok(());
+        }
+        let value = self
+            .inheritance
+            .line_height
+            .pixels_at(self.props.attr.effective_font_size())?;
+        let attr = &mut self.props.attr;
+        let normal = value.is_none();
+        let mut changed = attr.normal_line_height != normal;
+        attr.normal_line_height = normal;
+        if let Some(value) = value
+            && attr.line_height.get() != value
+        {
+            attr.line_height.replace_local(value);
+            changed = true;
+        }
+        if changed {
+            self.props.base.add_dirty(Self::TEXT_DIRTY);
+        }
         Ok(())
     }
 }

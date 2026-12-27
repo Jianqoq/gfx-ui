@@ -308,3 +308,58 @@ fn nested_layout_changes_preserve_the_childs_actual_old_rectangle() {
         );
     });
 }
+
+#[crate::macros::component(hierarchy:root {wrapper {target}})]
+struct HoistedMotion {
+    #[child]
+    root: Rect,
+    #[child]
+    wrapper: Rect,
+    #[child]
+    target: Motion<Rect>,
+}
+
+#[test]
+fn positioned_descendant_motion_starts_from_the_previous_containing_block_position() {
+    with_build_context(|ctx| {
+        let mut view = HoistedMotion::build(ctx).unwrap();
+        view.root.width(px(340.)).height(px(180.));
+        view.wrapper
+            .position(crate::lib::taffy::Position::Static)
+            .margin_left(px(24.))
+            .width(px(120.))
+            .height(px(70.));
+        view.target
+            .position(absolute())
+            .inset_left(px(32.))
+            .width(px(20.))
+            .height(px(18.));
+        view.target
+            .configure_motion(
+                ctx,
+                MotionProps::new()
+                    .layout(Layout::Position)
+                    .transition(tween(100.).easing(Ease::Linear)),
+            )
+            .unwrap();
+        settled_semantic_snapshot(view.as_mut(), ctx, (340., 180.)).unwrap();
+        assert_eq!(view.target.get_base().world_bounds().x0, 32.);
+
+        view.wrapper.margin_left(px(40.));
+        view.target.inset_left(px(52.));
+        settled_semantic_snapshot(view.as_mut(), ctx, (340., 180.)).unwrap();
+        ctx.motion_manager.pause_all();
+        for (ms, expected_x) in [(0, 32.), (50, 42.), (100, 52.)] {
+            ctx.motion_manager
+                .seek_component_animations(&view.target.id(), std::time::Duration::from_millis(ms))
+                .unwrap();
+            ctx.motion_manager.update_animations().unwrap();
+            settled_semantic_snapshot(view.as_mut(), ctx, (340., 180.)).unwrap();
+            assert!(
+                (view.target.get_base().world_bounds().x0 - expected_x).abs() < 0.001,
+                "t={ms} ms x={}",
+                view.target.get_base().world_bounds().x0
+            );
+        }
+    });
+}

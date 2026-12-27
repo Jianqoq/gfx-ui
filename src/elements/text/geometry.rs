@@ -62,9 +62,14 @@ impl Text {
     }
     pub(super) fn sync_selection_presentation(&self) {
         if let Some(selection) = &self.selection {
+            let inverse = self
+                .get_base()
+                .is_paint_visible()
+                .then(|| self.inverse_content_transform())
+                .flatten();
             selection
                 .handle
-                .set_presentation(self.content_transform(), self.inverse_content_transform());
+                .set_presentation(self.content_transform(), inverse);
         }
     }
     pub(super) fn sync_content_geometry(&mut self, layout: &taffy::Layout) {
@@ -83,7 +88,9 @@ impl Text {
         // instance transform, not shaping or retained glyph data.
         if content.size() != self.content_box.size() {
             self.props.base.add_common_dirty(Self::SIZE_DIRTY);
-            self.line_clamp.invalidate();
+            if content.width() != self.content_box.width() {
+                self.flow.borrow_mut().invalidate();
+            }
         }
         self.content_box = content;
     }
@@ -91,7 +98,7 @@ impl Text {
 
 pub(super) fn sync_buffer_size_to_bounds(text: &mut Text) {
     // Some(0) is a bounded, empty content area; None would incorrectly remove the limit.
-    text.buffer.borrow_mut().set_size(
+    text.display_buffer().borrow_mut().set_size(
         Some(text.content_box.width() as f32),
         if text.props.attr.ellipsize.get().line_limit().is_some() {
             None

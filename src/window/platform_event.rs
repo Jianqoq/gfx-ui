@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use crate::accessibility::AccessibilityAction;
 use crate::input::{ElementState, Ime, ModifiersState, MouseButton};
-use crate::interaction::keyboard::input::KeyInput;
+use crate::interaction::{PointerDevice, TouchPhase, keyboard::input::KeyInput};
 
 use super::platform_window::PlatformWindowId;
 
@@ -62,12 +62,22 @@ pub(crate) enum PlatformEvent {
     Moved,
     WindowFocused(bool),
     PointerCaptureLost,
+    SecondaryTouchStarted,
+    PrimaryTouch {
+        id: u32,
+        phase: TouchPhase,
+        x: f64,
+        y: f64,
+        sample_time: Option<std::time::Duration>,
+    },
+    TouchFrame(crate::interaction::touch::TouchFrame),
     ModifiersChanged(ModifiersState),
     KeyboardInput(KeyInput),
     Ime(Ime),
     MouseInput {
         state: ElementState,
         button: MouseButton,
+        device: PointerDevice,
         x: f64,
         y: f64,
         #[cfg(target_os = "windows")]
@@ -76,6 +86,8 @@ pub(crate) enum PlatformEvent {
     CursorMoved {
         x: f64,
         y: f64,
+        /// Native samples without device metadata retain the last input source.
+        device: Option<PointerDevice>,
     },
     MouseWheel {
         delta_x: f32,
@@ -103,6 +115,8 @@ impl PlatformEvent {
                 | Self::PointerCaptureLost
                 | Self::KeyboardInput(_)
                 | Self::Ime(_)
+                | Self::PrimaryTouch { .. }
+                | Self::TouchFrame(_)
                 | Self::MouseInput { .. }
                 | Self::CursorMoved { .. }
                 | Self::MouseWheel { .. }

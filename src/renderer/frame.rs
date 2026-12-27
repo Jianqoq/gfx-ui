@@ -111,9 +111,8 @@ impl Renderer {
     }
 }
 
-/// Deferred focus, scope cleanup and forwarded activation are a hard frame barrier because callbacks may
-/// mutate visibility. This is deliberately a frame-stage result rather than a predicate hidden in
-/// the Scene API.
+/// Focus, unavailable-owner blur, scope cleanup, and forwarded activation form a frame
+/// barrier because their callbacks can change visibility before recording.
 fn recording_barrier(scene: &Scene, tree: &LayoutTree) -> FrameAttempt<()> {
     if scene.pending_interaction_requires_dispatch(tree) {
         FrameAttempt::Retry(FrameRetryReason::InteractionDispatchRequired)
@@ -199,6 +198,53 @@ mod tests {
         ));
         assert!(!recorded);
         assert!(redraw_signal.get());
+    }
+
+    #[test]
+    fn a_disabled_focus_owner_must_blur_before_recording() {
+        let mut tree = LayoutTree::new();
+        let target = tree.new_leaf(Default::default()).unwrap();
+        let mut interaction = Interaction::FOCUSABLE;
+        interaction.set_enabled(true);
+        let interaction_flags = Rc::new(Cell::new(interaction));
+        let mut scene = Scene::default();
+        scene.update(
+            target,
+            Rc::new(Cell::new(0)),
+            interaction_flags.clone(),
+            Visibility {
+                self_visible: Rc::new(Cell::new(true)).into(),
+                parent_visible: Rc::new(Cell::new(true)),
+            },
+        );
+        scene.set_focus_root(target);
+        scene.set_focused_state(target, true);
+        assert!(matches!(
+            recording_barrier(&scene, &tree),
+            FrameAttempt::Complete(())
+        ));
+
+        interaction.set(Interaction::SKIP_TAB, true);
+        interaction_flags.set(interaction);
+        assert!(matches!(
+            recording_barrier(&scene, &tree),
+            FrameAttempt::Complete(())
+        ));
+
+        // Disabling the focused control can arrive through a model update without another
+        // key event. The next presentation must include the ordinary blur callback.
+        interaction.set_enabled(false);
+        interaction_flags.set(interaction);
+        assert!(matches!(
+            recording_barrier(&scene, &tree),
+            FrameAttempt::Retry(FrameRetryReason::InteractionDispatchRequired)
+        ));
+        assert!(matches!(scene.take_unavailable_focus_event(&tree),
+            Some(crate::scene::scene::SceneEvent::Blurred(event)) if event.id == target));
+        assert!(matches!(
+            recording_barrier(&scene, &tree),
+            FrameAttempt::Complete(())
+        ));
     }
 
     #[test]

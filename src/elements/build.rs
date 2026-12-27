@@ -1,6 +1,16 @@
 mod construction;
+mod root_peers;
+#[doc(hidden)]
+pub use root_peers::{
+    HitPeers, HitRootPeers, JoinedPeers, RenderPeers, RenderRootPeers, RootPeer, RootPeerOrder,
+    RootPeerOrders, RootPeers, hit_opaque, render_opaque,
+};
 mod focus;
 mod scroll;
+mod text_style;
+mod widget_events;
+pub use widget_events::{WidgetEventBindings, WidgetEventWriter};
+mod window_layout;
 use crate::rendering::recording::Recording;
 
 use std::time::Instant;
@@ -66,16 +76,34 @@ pub(crate) struct BuildCandidateTransaction {
 }
 
 impl BuildContext<'_> {
+    /// Defer a composite's keyboard activation of a virtual-focus target to the current
+    /// event or frame dispatch boundary, retaining focus on the composite.
+    ///
+    /// The target needs an activation registration now. Visibility, enabled attachment and
+    /// the active modal domain are checked at dispatch, after pending layout and focus work.
+    /// Use a side-effect-free guard to confirm that the original action is still current.
+    /// The target's normal activation callbacks and cancellable default action then run
+    /// with a keyboard source.
+    pub fn defer_keyboard_activation(
+        &mut self,
+        target: ElementId,
+        still_current: impl FnOnce() -> bool + 'static,
+    ) -> bool {
+        if self.tree.node(target).is_err() || !self.event_hooks.has_activation_handler(target) {
+            return false;
+        }
+        self.scene.defer_keyboard_activation(target, still_current);
+        self.redraw_signal.set(true);
+        true
+    }
+
     /// Apply owner-scoped descendant cross-axis alignment without replacing authored bindings.
     pub fn set_child_alignments(
         &mut self,
         owner: &impl Widget,
         declarations: impl IntoIterator<Item = (ElementId, Option<taffy::AlignSelf>)>,
     ) -> anyhow::Result<()> {
-        anyhow::ensure!(
-            Rc::ptr_eq(&owner.get_base().get_redraw_signal(), self.redraw_signal),
-            "alignment owner belongs to another window"
-        );
+        self.validate_widget_owner(owner)?;
         if self
             .tree
             .set_owned_child_alignments(owner.id(), declarations)?
@@ -93,40 +121,39 @@ impl BuildContext<'_> {
         self.scale_factor
     }
 
-    /// Observe native text color at a live local owner. Prepare the returned reading in the
-    /// consumer's preparation hook. This uses the same ancestor declarations as ordinary Text.
-    pub fn text_color_reader(
+    /// Reconcile structural layout inputs after the entire widget tree has prepared and all
+    /// accepted dynamic mutations are visible. The observer reads the committed tree and may
+    /// update bound state. Return true if a layout input consumed earlier in this attempt changed.
+    /// The same frame then repeats preparation before computing or presenting layout.
+    /// Registration belongs to the native owner and is released on removal or rollback.
+    pub fn on_layout_inputs_prepared(
         &mut self,
         owner: ElementId,
-        scope: crate::text::TextColorScope,
-    ) -> anyhow::Result<crate::text::TextColorReading> {
-        crate::text::TextColorReading::new(self, owner, scope)
-    }
-
-    /// Provide inheritable Text defaults at a native subtree owner. Explicit child Text setters
-    /// override individual fields; nested providers override only their Some declarations.
-    /// Values, state and owned derived sources are accepted; their lifetime ends at owner removal.
-    /// Reactive sources update descendants without rebuilding children.
-    /// Rebinding replaces the source, with one cleanup registration per owner.
-    pub fn provide_text_style<'a>(
-        &mut self,
-        owner: ElementId,
-        source: impl Into<crate::var::VarArg<'a, crate::text::TextStyle>>,
+        observer: impl Fn(&BuildContext<'_>) -> anyhow::Result<bool> + 'static,
     ) -> anyhow::Result<()> {
-        self.tree.node(owner)?;
-        self.tree.validate_candidate_owner(owner)?;
-        let source = crate::text_sys::style::TextStyleSource::from(source.into());
-        source.state.get_ref().validate()?;
-        if !self.scene.text_styles.contains(owner) {
+        self.validate_owner(owner)?;
+        if !self.event_hooks.layout_input_observers.contains_key(&owner) {
             self.on_unmount(owner, move |ctx| {
-                ctx.scene.text_styles.remove(owner);
-                ctx.redraw_signal.set(true);
+                ctx.event_hooks.layout_input_observers.remove(&owner);
                 Ok(())
             })?;
         }
-        self.scene.text_styles.insert(owner, source);
-        self.redraw_signal.set(true);
+        self.event_hooks.layout_input_observers.register(
+            owner,
+            Rc::new(crate::scene::event_hooks::Handler::new(observer)),
+        );
         Ok(())
+    }
+
+    pub(crate) fn reconcile_layout_inputs(&self) -> anyhow::Result<bool> {
+        let observers = self.event_hooks.layout_input_observers.snapshot();
+        let mut changed = false;
+        for (_, group) in observers.iter() {
+            for observer in group.callbacks() {
+                changed |= observer(self)?;
+            }
+        }
+        Ok(changed)
     }
 
     /// Register a reusable callback at a live local owner. Request it through the returned handle.
@@ -170,6 +197,31 @@ impl BuildContext<'_> {
         Ok(handle)
     }
 
+    /// Observe resolved pointer hits after moves and committed stationary hover refreshes.
+    /// Use `WindowPointer::is_hover_refresh` to distinguish inspection from real input.
+    /// The disabled-by-default handle retires with its owner. Mounted owners can inspect a hit
+    /// outside their subtree or active modal scope so that they can clear retained hover state.
+    pub fn pointer_hit_observer(
+        &mut self,
+        owner: ElementId,
+        callback: impl for<'event> Fn(crate::interaction::WindowPointer<'event>) -> anyhow::Result<()>
+        + 'static,
+    ) -> anyhow::Result<crate::interaction::PointerObserver> {
+        self.tree.node(owner)?;
+        self.tree.validate_candidate_owner(owner)?;
+        let lease = self
+            .scene
+            .pointer_hit_observers
+            .get_or_insert_with(Default::default)
+            .register(owner, callback);
+        let handle = lease.handle();
+        self.on_unmount(owner, move |_| {
+            drop(lease);
+            Ok(())
+        })?;
+        Ok(handle)
+    }
+
     /// Observe global button transitions after ordinary dispatch, including releases outside
     /// the owner. Live hidden/disabled owners still receive cleanup; unmounted owners do not.
     /// This creates no hit surface and does not change ordinary mouse or move-observer semantics.
@@ -186,6 +238,79 @@ impl BuildContext<'_> {
         let lease = self
             .scene
             .pointer_button_observers
+            .register(owner, callback);
+        let handle = lease.handle();
+        self.on_unmount(owner, move |_| {
+            drop(lease);
+            Ok(())
+        })?;
+        Ok(handle)
+    }
+
+    /// Observe a window-wide button release after raw input handlers and before click/activation.
+    /// A release with no click still arrives. Capture cancellation is reported separately.
+    /// The observer starts disabled and retires with its native owner.
+    pub fn pointer_release_observer(
+        &mut self,
+        owner: ElementId,
+        callback: impl for<'event> Fn(
+            crate::interaction::PointerButtonEvent<'event>,
+        ) -> anyhow::Result<()>
+        + 'static,
+    ) -> anyhow::Result<crate::interaction::PointerButtonObserver> {
+        self.tree.node(owner)?;
+        self.tree.validate_candidate_owner(owner)?;
+        let lease = self
+            .scene
+            .pointer_release_observers
+            .get_or_insert_with(Default::default)
+            .register(owner, callback);
+        let handle = lease.handle();
+        self.on_unmount(owner, move |_| {
+            drop(lease);
+            Ok(())
+        })?;
+        Ok(handle)
+    }
+
+    /// Observe raw primary touch independently of Windows' compatibility mouse gestures.
+    /// The disabled initial registration creates no hit surface and retires with its owner.
+    pub fn touch_observer(
+        &mut self,
+        owner: ElementId,
+        callback: impl for<'event> Fn(crate::interaction::WindowTouch<'event>) -> anyhow::Result<()>
+        + 'static,
+    ) -> anyhow::Result<crate::interaction::TouchObserver> {
+        self.register_touch_observer(owner, callback, false)
+    }
+
+    /// Observe the centroid of the contacts in one native touch sequence. Each move describes one
+    /// complete frame. The origin route and claim survive changes to the participating contacts.
+    pub fn touch_sequence_observer(
+        &mut self,
+        owner: ElementId,
+        callback: impl for<'event> Fn(crate::interaction::WindowTouch<'event>) -> anyhow::Result<()>
+        + 'static,
+    ) -> anyhow::Result<crate::interaction::TouchObserver> {
+        self.register_touch_observer(owner, callback, true)
+    }
+
+    fn register_touch_observer(
+        &mut self,
+        owner: ElementId,
+        callback: impl for<'event> Fn(crate::interaction::WindowTouch<'event>) -> anyhow::Result<()>
+        + 'static,
+        sequence: bool,
+    ) -> anyhow::Result<crate::interaction::TouchObserver> {
+        self.tree.node(owner)?;
+        self.tree.validate_candidate_owner(owner)?;
+        let observers = if sequence {
+            &mut self.scene.touch_sequence_observers
+        } else {
+            &mut self.scene.touch_observers
+        };
+        let lease = observers
+            .get_or_insert_with(Default::default)
             .register(owner, callback);
         let handle = lease.handle();
         self.on_unmount(owner, move |_| {
@@ -241,6 +366,73 @@ impl BuildContext<'_> {
         self.event_hooks.on_focused(owner, callback);
         Ok(self.focused_scope(owner))
     }
+    /// Observe a committed focus transfer within this owner's layout subtree.
+    ///
+    /// The callback receives the original focused target after its own focus callbacks.
+    /// A change of focus visibility on the same target and an independent window layout
+    /// root are excluded. Registration grants no keyboard or pointer capability.
+    pub fn observe_descendant_focus(
+        &mut self,
+        owner: ElementId,
+        callback: impl Fn(&mut EventCtx<Focused>) -> anyhow::Result<()> + 'static,
+    ) -> anyhow::Result<crate::scene::event_hooks::HandlerScope> {
+        use crate::scene::event_hooks::Handler;
+
+        self.tree.node(owner)?;
+        self.tree.validate_candidate_owner(owner)?;
+        let observers = &mut self.event_hooks.on_descendant_focused;
+        observers.register(owner, Rc::new(Handler::new(callback)));
+        Ok(observers.scope(owner))
+    }
+
+    /// Register a local viewport's horizontal arrow action. Return true to contain the key,
+    /// including at a scroll boundary. False lets a containing viewport handle it.
+    ///
+    /// Runs after shortcuts and focused controls. Editing, captured keys and independent
+    /// window layout domains retain their own input. Registration grants no focus capability.
+    pub fn on_horizontal_scroll_key(
+        &mut self,
+        owner: ElementId,
+        callback: impl Fn(
+            &mut EventCtx<crate::interaction::component_event::HorizontalScrollKey>,
+        ) -> anyhow::Result<bool>
+        + 'static,
+    ) -> anyhow::Result<crate::scene::event_hooks::HandlerScope> {
+        use crate::interaction::component_event::{
+            HorizontalScrollDirection, HorizontalScrollKey, ScrollNavigation,
+        };
+
+        self.on_scroll_key(owner, move |ctx| {
+            let direction = match ctx.event.navigation {
+                ScrollNavigation::Left => HorizontalScrollDirection::Left,
+                ScrollNavigation::Right => HorizontalScrollDirection::Right,
+                _ => return Ok(false),
+            };
+            let focused = ctx.event.focused;
+            callback(&mut ctx.reborrow(HorizontalScrollKey { focused, direction }))
+        })
+    }
+
+    /// Register a viewport's default scroll navigation, sharing the focused input route
+    /// with horizontal arrow handlers. Unclaimed Space and Shift+Space are page requests.
+    /// Return false to chain to the next viewport.
+    pub fn on_scroll_key(
+        &mut self,
+        owner: ElementId,
+        callback: impl Fn(
+            &mut EventCtx<crate::interaction::component_event::ScrollKey>,
+        ) -> anyhow::Result<bool>
+        + 'static,
+    ) -> anyhow::Result<crate::scene::event_hooks::HandlerScope> {
+        use crate::scene::event_hooks::Handler;
+
+        self.tree.node(owner)?;
+        self.tree.validate_candidate_owner(owner)?;
+        let handlers = &mut self.event_hooks.on_scroll_key;
+        handlers.register(owner, Rc::new(Handler::new(callback)));
+        Ok(handlers.scope(owner))
+    }
+
     /// Observe blur without promoting a placeholder or passive render root into a focus target.
     pub fn observe_blurred(
         &mut self,
@@ -276,6 +468,17 @@ impl BuildContext<'_> {
         self.scene.error_reporter(self.redraw_signal.clone())
     }
 
+    /// Validate the actual widget's window, liveness and current construction candidate.
+    /// Unlike a numeric ID, the widget carries its native window identity. Check before
+    /// registering resources or changing retained state; validation has no side effects.
+    pub fn validate_widget_owner(&self, owner: &impl Widget) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            Rc::ptr_eq(&owner.get_base().get_redraw_signal(), self.redraw_signal),
+            "Widget belongs to another window"
+        );
+        self.validate_owner(owner.id())
+    }
+
     /// Validate a live local owner before changing an external component's retained model.
     /// During dynamic construction, only nodes owned by that candidate may be changed.
     /// This check installs no resources and does not dirty layout. Retained components must
@@ -283,6 +486,108 @@ impl BuildContext<'_> {
     pub fn validate_owner(&self, owner: ElementId) -> anyhow::Result<()> {
         self.tree.node(owner)?;
         self.tree.validate_candidate_owner(owner)
+    }
+
+    /// Track both intrinsic inline sizes of an owner's native subtree during layout.
+    /// Read the result from its layout node. Clearing the request releases the cached result.
+    pub fn track_intrinsic_inline_sizes(
+        &mut self,
+        owner: &impl Widget,
+        enabled: bool,
+    ) -> anyhow::Result<()> {
+        self.validate_widget_owner(owner)?;
+        if self.tree.track_intrinsic_inline_sizes(owner.id(), enabled) {
+            self.redraw_signal.set(true);
+        }
+        Ok(())
+    }
+
+    /// Measure the native subtree at its used width under an indefinite block constraint.
+    /// Read the result through the owner's layout node. Opting out clears the cached value.
+    pub fn track_intrinsic_block_size(
+        &mut self,
+        owner: &impl Widget,
+        enabled: bool,
+    ) -> anyhow::Result<()> {
+        self.validate_widget_owner(owner)?;
+        if self.tree.track_intrinsic_block_size(owner.id(), enabled) {
+            self.redraw_signal.set(true);
+        }
+        Ok(())
+    }
+
+    /// Measure the subtree's natural height at a supplied border-box width. The visible
+    /// layout keeps its own constraints. Use `track_intrinsic_block_size` to restore the
+    /// used-width query or clear tracking.
+    pub fn track_intrinsic_block_size_at_width(
+        &mut self,
+        owner: &impl Widget,
+        width: f32,
+    ) -> anyhow::Result<()> {
+        self.validate_widget_owner(owner)?;
+        anyhow::ensure!(
+            width.is_finite() && width >= 0.0,
+            "invalid intrinsic measurement width"
+        );
+        if self
+            .tree
+            .track_intrinsic_block_size_at_width(owner.id(), width)
+        {
+            self.redraw_signal.set(true);
+        }
+        Ok(())
+    }
+
+    /// Group adjacent native in-flow inline children into anonymous rows in a block container.
+    /// Logical ownership, events and semantics keep the original direct children.
+    pub fn set_block_inline_layout(
+        &mut self,
+        owner: &impl Widget,
+        policy: Option<crate::layout::BlockInlineLayout>,
+    ) -> anyhow::Result<()> {
+        self.validate_widget_owner(owner)?;
+        if let Some(policy) = policy {
+            anyhow::ensure!(
+                policy.minimum_run_height.is_finite() && policy.minimum_run_height >= 0.0,
+                "invalid minimum inline row height"
+            );
+        }
+        if self.tree.set_block_inline_layout(owner.id(), policy)? {
+            self.redraw_signal.set(true);
+        }
+        Ok(())
+    }
+
+    /// Treat block-axis percentages on direct in-flow children as auto while the box is indefinite.
+    /// Removing the policy restores each child's current authored declaration.
+    pub fn set_indefinite_child_block_basis(
+        &mut self,
+        owner: &impl Widget,
+        indefinite: bool,
+    ) -> anyhow::Result<()> {
+        self.validate_widget_owner(owner)?;
+        if self
+            .tree
+            .set_indefinite_child_block_basis(owner.id(), indefinite)
+        {
+            self.redraw_signal.set(true);
+        }
+        Ok(())
+    }
+
+    /// Set the default behavior of an already activatable widget.
+    /// It runs after the full activation route if it is still registered and was not canceled.
+    pub fn set_activation_default(
+        &mut self,
+        owner: ElementId,
+        action: impl Fn(
+            &mut EventCtx<crate::interaction::component_event::Activated>,
+        ) -> anyhow::Result<()>
+        + 'static,
+    ) -> anyhow::Result<()> {
+        self.validate_owner(owner)?;
+        self.event_hooks.set_activation_default(owner, action);
+        Ok(())
     }
 
     /// Release component-owned resources when an element is removed, including failed construction.
@@ -321,6 +626,18 @@ impl<'a> BuildContext<'a> {
     pub fn register_command(&mut self, owner: ElementId, command: &Command) -> anyhow::Result<()> {
         self.tree.validate_candidate_owner(owner)?;
         self.command_registry.register(owner, command)
+    }
+
+    /// Register a default action below every authored command on the active focus route.
+    /// An authored action claims its ID/gesture even while disabled. Defaults share the normal
+    /// modal boundary, keymap overrides and native-owner lifetime; they add no focus surface.
+    pub fn register_fallback_command(
+        &mut self,
+        owner: ElementId,
+        command: &Command,
+    ) -> anyhow::Result<()> {
+        self.tree.validate_candidate_owner(owner)?;
+        self.command_registry.register_fallback(owner, command)
     }
 
     /// Mutate or inspect this window's validated user shortcut overrides.
@@ -564,6 +881,15 @@ impl<'a> BuildContext<'a> {
     pub fn unregister_portal_owner(&mut self, id: ElementId) -> anyhow::Result<bool> {
         self.tree.validate_candidate_owner(id)?;
         Ok(self.scene.unregister_portal_owner(id))
+    }
+
+    /// Include a marked foreground widget in the window's composition scopes.
+    /// Register after setting `Widget::scoped_foreground`. The same owner may
+    /// register again during reconfiguration and is retired with its element.
+    pub fn register_foreground_owner(&mut self, id: ElementId) -> anyhow::Result<()> {
+        self.tree.validate_candidate_owner(id)?;
+        self.scene.foreground_owners.insert(id);
+        Ok(())
     }
 }
 
@@ -947,6 +1273,33 @@ pub trait Widget {
     ///
     /// The window uses this compile-time flag to omit the second traversal for portal-free trees.
     const HAS_PORTALS: bool = false;
+    /// Generated transparent aliases expose direct siblings without erasing concrete widgets.
+    #[doc(hidden)]
+    const ROOT_PEERS: bool = false;
+    #[doc(hidden)]
+    fn render_root_peers<P: RenderRootPeers>(
+        &mut self,
+        ctx: &mut RenderCtx<'_>,
+        peers: &mut P,
+        order: &RootPeerOrder,
+    ) -> Recording {
+        root_peers::render_opaque(self, ctx, peers, order)
+    }
+    #[doc(hidden)]
+    fn hit_root_peers<P: HitRootPeers>(
+        &self,
+        peers: &P,
+        order: &RootPeerOrder,
+        result: &mut BoxHitTestResult,
+        pos: (f32, f32),
+        clip: Option<&ClipRegion>,
+    ) -> crate::errors::Result<bool>
+    where
+        Self: crate::layout::StyleExt,
+    {
+        root_peers::hit_opaque(self, peers, order, result, pos, clip)
+    }
+
     const UNINITIALIZED: CommonFlag = CommonFlag::UNINITIALIZED;
     const LAYOUT_DIRTY: CommonFlag = CommonFlag::LAYOUT_DIRTY;
     const SIZE_DIRTY: CommonFlag = CommonFlag::SIZE_DIRTY;
@@ -962,15 +1315,45 @@ pub trait Widget {
     fn get_base_mut(&mut self) -> &mut ElementBase {
         self.root_mut().get_base_mut()
     }
+    /// Set the paint visibility of this root while retaining its layout box.
+    /// Explicit descendant declarations can override inheritance in the same physical tree.
+    fn paint_visibility<'a>(
+        &mut self,
+        visibility: impl Into<crate::var::VarCellArg<'a, crate::layout::PaintVisibility>>,
+    ) -> &mut Self {
+        let id = self.id();
+        self.get_base_mut()
+            .set_paint_visibility(id, visibility.into());
+        self
+    }
+
+    /// Composite this widget and its ordinary descendants at a reactive opacity.
+    ///
+    /// The source may be a native Motion output. Changing it dirties only painting.
+    /// The paint group follows descendant output and retains existing explicit clips.
+    /// Passing `None` removes the binding. Finite values are clamped to 0–1.
+    fn bind_subtree_opacity(
+        &mut self,
+        opacity: Option<&StateCell<f32>>,
+    ) -> crate::errors::Result<()> {
+        self.get_base_mut().bind_subtree_opacity(opacity)
+    }
+
     /// Begin/end a presentation around both this node and externally declared hierarchy children.
     fn begin_subtree_presentation(
         &mut self,
-        _ctx: &mut RenderCtx<'_>,
+        ctx: &mut RenderCtx<'_>,
     ) -> crate::errors::Result<bool> {
+        self.get_base_mut().begin_subtree_opacity(ctx)?;
         Ok(true)
     }
-    fn end_subtree_presentation(&mut self, _ctx: &mut RenderCtx<'_>) -> crate::errors::Result<()> {
-        Ok(())
+    fn end_subtree_presentation(&mut self, ctx: &mut RenderCtx<'_>) -> crate::errors::Result<()> {
+        self.get_base_mut().end_subtree_opacity(ctx)
+    }
+    /// Establish a local foreground scope even when presentation needs no compositor layer.
+    #[doc(hidden)]
+    fn isolates_foreground(&self) -> bool {
+        false
     }
     /// Paint/hit priority among ordinary siblings. Equal layers retain authored order.
     /// This changes presentation only, without moving native focus, layout or portal ownership.
@@ -981,6 +1364,26 @@ pub trait Widget {
         self.get_base_mut().set_paint_layer(layer);
         self
     }
+    /// Promote this widget's own subtree within an enclosing native foreground
+    /// scope. Its native geometry, hierarchy, semantic order and input ancestry
+    /// are preserved. An intervening compositing layer keeps the paint local.
+    fn scoped_foreground(&mut self, enabled: bool) -> &mut Self
+    where
+        Self: Sized,
+    {
+        self.get_base_mut().set_scoped_foreground(enabled);
+        self
+    }
+    /// Order a zero-layer child after ordinary flow siblings and parent decorations in a
+    /// dynamic child host. Explicit negative and positive layers keep their priority.
+    fn positioned_paint(&mut self, enabled: bool) -> &mut Self
+    where
+        Self: Sized,
+    {
+        self.get_base_mut().set_positioned_paint(enabled);
+        self
+    }
+
     /// Allocate a weak, window-local read of this native root's committed geometry on demand.
     /// Unobserved primitives allocate no geometry source and install no observer callbacks.
     fn geometry_handle(
@@ -1106,15 +1509,34 @@ pub trait Widget {
         !result.ignores_subtree(self.id())
             && self.is_visible()
             && (self.get_base().is_enabled()
-                || result.allows_disabled_cursor(self.pointer_events()))
+                || result.allows_disabled_pointer_geometry(
+                    self.pointer_events(),
+                    self.get_base().keeps_hover_when_disabled(),
+                ))
     }
     /// Leaf target policy for built-in and custom hit implementations.
     fn can_target_pointer(&self, result: &BoxHitTestResult) -> bool
     where
         Self: crate::layout::StyleExt,
     {
-        self.can_hit_test(result) && result.pointer_events_allow(self.pointer_events())
+        result.accepts_ordinary_target()
+            && self.get_base().is_paint_visible()
+            && self.can_hit_test(result)
+            && result.pointer_events_allow(self.pointer_events())
     }
+    /// Leaf targeting with the same positioning-dependent overflow bounds as paint.
+    fn can_target_pointer_at(&self, result: &BoxHitTestResult, pos: (f32, f32)) -> bool
+    where
+        Self: crate::layout::StyleExt,
+    {
+        self.can_target_pointer(result)
+            && self
+                .get_base()
+                .positioning_clips
+                .as_deref()
+                .is_none_or(|clip| clip.contains(pos))
+    }
+
     /// Select Enter/Space activation policy; raw keyboard, pointer and native actions still route normally.
     fn activation_keys(&mut self, keys: crate::interaction::ActivationKeys) -> &mut Self
     where
@@ -1157,6 +1579,14 @@ pub trait Widget {
         Self: Sized,
     {
         self.semantics_handle().set_role(role);
+        self
+    }
+    /// Publish a localized role description independently of the name and intrinsic role.
+    fn semantic_role_description(&mut self, description: impl Into<SemanticText>) -> &mut Self
+    where
+        Self: Sized,
+    {
+        self.semantics_handle().set_role_description(description);
         self
     }
     /// Publish the visual axis of a directional semantic control.
@@ -1214,6 +1644,15 @@ pub trait Widget {
         Self: Sized,
     {
         self.semantics_handle().set_value(value);
+        self
+    }
+    /// Publish readable numeric value text while preserving the raw numeric value and setter.
+    /// An explicit empty string remains distinct from an absent declaration.
+    fn semantic_value_text(&mut self, value_text: impl Into<SemanticText>) -> &mut Self
+    where
+        Self: Sized,
+    {
+        self.semantics_handle().set_value_text(value_text);
         self
     }
     /// Publish the explicit domain of a numeric semantic value.
@@ -1310,6 +1749,15 @@ pub trait Widget {
         self
     }
     /// Publish whether this text field accepts multiple lines.
+    /// Publish password semantics without exposing the unmasked value in automation snapshots.
+    fn semantic_protected(&mut self, value: impl Into<SemanticBool>) -> &mut Self
+    where
+        Self: Sized,
+    {
+        self.semantics_handle().set_protected(value);
+        self
+    }
+
     fn semantic_multiline(&mut self, value: impl Into<SemanticBool>) -> &mut Self
     where
         Self: Sized,
@@ -1467,7 +1915,10 @@ pub trait Widget {
         if portal_owners_present && Self::HAS_PORTALS && self.hit_test_portals(result, pos)? {
             Ok(true)
         } else {
-            self.hit_test(result, pos, clip_region)
+            result.with_foreground_boundary(
+                crate::core::foreground::ForegroundBoundary::Document,
+                |result| self.hit_test(result, pos, clip_region),
+            )
         }
     }
     /// Query the authored shape, reporting invalid geometry rather than manufacturing a miss.
@@ -1508,6 +1959,19 @@ pub trait Widget {
     /// Propagate child recording stops and clear paint flags only after successful updates.
     fn render(&mut self, ctx: &mut RenderCtx<'_>) -> Recording;
 
+    /// Hit-test a composed child using its presented foreground position.
+    #[doc(hidden)]
+    fn hit_presented(
+        &self,
+        result: &mut BoxHitTestResult,
+        pos: (f32, f32),
+        clip: Option<&ClipRegion>,
+    ) -> crate::errors::Result<bool> {
+        result.with_foreground_widget(self.id(), |result| {
+            result.with_effect_foreground(self.id(), |result| self.hit_test(result, pos, clip))
+        })
+    }
+
     /// Render portal descendants into the window's frontmost component layer.
     ///
     /// This is a second static traversal; it does not register or type-erase widget instances.
@@ -1527,7 +1991,7 @@ pub trait Widget {
         }
         ctx.render_widget(self)?;
         if Self::HAS_PORTALS {
-            self.render_portals(ctx)?;
+            ctx.render_widget_portals(self)?;
         }
         Recording::Continue(true)
     }
@@ -1550,10 +2014,13 @@ pub trait Widget {
     fn render_tree(&mut self, ctx: &mut RenderCtx<'_>) -> Recording {
         let defer_root = ctx.should_defer_drag_preview(self.id());
         if !defer_root {
-            ctx.render_widget(self)?;
+            ctx.with_foreground_boundary(
+                crate::core::foreground::ForegroundBoundary::Document,
+                |ctx| ctx.render_widget(self),
+            )?;
         }
         if ctx.portal_pass_enabled(Self::HAS_PORTALS) && !defer_root {
-            self.render_portals(ctx)?;
+            ctx.render_widget_portals(self)?;
         }
         if let Some(source) = ctx.drag_preview_source {
             ctx.begin_drag_preview();
@@ -1771,6 +2238,15 @@ pub trait Widget {
     ) {
         ctx.hooks_mut().on_keyboard_input(self.id(), func);
     }
+    /// Observe key activity without claiming the default horizontal scroll action.
+    /// Controls handling arrows themselves should use the ordinary keyboard handler.
+    fn on_passive_keyboard_input<T: EventHandler>(
+        &mut self,
+        ctx: &mut T,
+        func: impl Fn(&mut EventCtx<KeyInput>, ModifiersState) -> anyhow::Result<()> + 'static,
+    ) {
+        ctx.hooks_mut().on_passive_keyboard_input(self.id(), func);
+    }
     fn on_ime_input<T: EventHandler>(
         &mut self,
         ctx: &mut T,
@@ -1954,3 +2430,9 @@ mod construction_tests;
 
 #[cfg(test)]
 mod conditional_state_tests;
+
+#[cfg(test)]
+mod root_order_tests;
+
+#[cfg(test)]
+mod owner_validation_tests;

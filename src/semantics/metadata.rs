@@ -5,19 +5,38 @@ use std::{
 
 use super::{
     SemanticBool, SemanticChildren, SemanticCount, SemanticNumericRange, SemanticOrientation,
-    SemanticPopup, SemanticRole, SemanticTarget, SemanticTargets, SemanticText, SemanticValue,
+    SemanticPopup, SemanticRole, SemanticTableSource, SemanticTarget, SemanticTargets,
+    SemanticText, SemanticValue,
 };
+
+/// Determines when component-managed labels may name a control.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum AssociatedLabelPolicy {
+    /// Supply related labels when there is no resolved explicit reference.
+    #[default]
+    AfterResolvedReferences,
+    /// Generate a label reference only when the author has not declared one.
+    GeneratedReference,
+    /// Use visible host-language labels after explicit references and a nonblank name.
+    NativeFallback,
+}
 
 #[derive(Clone, Default)]
 pub(crate) struct SemanticProperties {
     pub(crate) logical_children: Option<SemanticChildren>,
     pub(crate) automation_id: Option<String>,
     pub(crate) role: SemanticRole,
+    pub(crate) role_description: Option<SemanticText>,
     pub(crate) heading_level: Option<std::num::NonZeroUsize>,
     pub(crate) orientation: Option<SemanticOrientation>,
     pub(crate) name: Option<SemanticText>,
+    pub(crate) name_from_content: bool,
+    pub(crate) name_from_descendant_text: bool,
+    pub(crate) exclude_from_descendant_text: bool,
     pub(crate) url: Option<SemanticText>,
     pub(crate) value: Option<SemanticValue>,
+    pub(crate) placeholder: Option<SemanticText>,
+    pub(crate) value_text: Option<SemanticText>,
     pub(crate) numeric_range: Option<SemanticNumericRange>,
     pub(crate) value_settable: bool,
     pub(crate) checked: Option<SemanticBool>,
@@ -28,10 +47,13 @@ pub(crate) struct SemanticProperties {
     pub(crate) expanded: Option<SemanticBool>,
     pub(crate) expansion_action: bool,
     pub(crate) item_count: Option<SemanticCount>,
+    pub(crate) table_part: Option<SemanticTableSource>,
     pub(crate) active_descendant: Option<SemanticTarget>,
     pub(crate) accessibility_activation_focus: Option<SemanticTarget>,
     pub(crate) controls: Option<SemanticTargets>,
     pub(crate) labelled_by: Option<SemanticTargets>,
+    pub(crate) associated_labels: Option<SemanticTargets>,
+    pub(crate) associated_label_policy: AssociatedLabelPolicy,
     pub(crate) described_by: Option<SemanticTargets>,
     pub(crate) error_message: Option<SemanticTarget>,
     pub(crate) has_popup: Option<SemanticPopup>,
@@ -40,6 +62,7 @@ pub(crate) struct SemanticProperties {
     pub(crate) required: Option<SemanticBool>,
     pub(crate) disabled: Option<SemanticBool>,
     pub(crate) multiline: Option<SemanticBool>,
+    pub(crate) protected: Option<SemanticBool>,
     pub(crate) current_page: Option<SemanticBool>,
     pub(crate) index_scrollable: bool,
     pub(crate) clips_children: bool,
@@ -48,15 +71,49 @@ pub(crate) struct SemanticProperties {
 }
 
 impl SemanticProperties {
+    /// Only static roles can outlive their input domain. Keep their identity and naming sources
+    /// without carrying over control state, relationships that drive input, or native actions.
+    pub(crate) fn into_passive_exit_root(self) -> Option<Self> {
+        matches!(
+            self.role,
+            SemanticRole::Image
+                | SemanticRole::Label
+                | SemanticRole::Heading
+                | SemanticRole::Paragraph
+                | SemanticRole::Caption
+                | SemanticRole::Separator
+        )
+        .then(|| Self {
+            automation_id: self.automation_id,
+            role: self.role,
+            role_description: self.role_description,
+            heading_level: self.heading_level,
+            orientation: self.orientation,
+            name: self.name,
+            name_from_content: self.name_from_content,
+            exclude_from_descendant_text: self.exclude_from_descendant_text,
+            labelled_by: self.labelled_by,
+            associated_labels: self.associated_labels,
+            associated_label_policy: self.associated_label_policy,
+            described_by: self.described_by,
+            disabled: self.disabled,
+            protected: self.protected,
+            ..Self::default()
+        })
+    }
+
     pub(crate) fn is_explicit(&self) -> bool {
         self.logical_children.is_some()
             || self.role != SemanticRole::Generic
+            || self.role_description.is_some()
             || self.heading_level.is_some()
             || self.orientation.is_some()
             || self.automation_id.is_some()
             || self.name.is_some()
             || self.url.is_some()
             || self.value.is_some()
+            || self.placeholder.is_some()
+            || self.value_text.is_some()
             || self.numeric_range.is_some()
             || self.value_settable
             || self.checked.is_some()
@@ -71,6 +128,7 @@ impl SemanticProperties {
             || self.accessibility_activation_focus.is_some()
             || self.controls.is_some()
             || self.labelled_by.is_some()
+            || self.associated_labels.is_some()
             || self.described_by.is_some()
             || self.error_message.is_some()
             || self.has_popup.is_some()
@@ -79,6 +137,7 @@ impl SemanticProperties {
             || self.required.is_some()
             || self.disabled.is_some()
             || self.multiline.is_some()
+            || self.protected.is_some()
             || self.current_page.is_some()
             || self.index_scrollable
             || self.clips_children
@@ -173,6 +232,21 @@ impl SemanticsHandle {
         self.request_redraw();
     }
 
+    /// Localized role text for assistive technology. The intrinsic role and actions are unchanged.
+    pub fn set_role_description(&self, description: impl Into<SemanticText>) {
+        self.0.borrow_mut().properties.role_description = Some(description.into());
+        self.request_redraw();
+    }
+
+    pub fn clear_role_description(&self) {
+        self.0.borrow_mut().properties.role_description = None;
+        self.request_redraw();
+    }
+
+    pub(crate) fn role(&self) -> SemanticRole {
+        self.0.borrow().properties.role
+    }
+
     /// Positive by construction; headings may use levels beyond the HTML h1-h6 elements.
     pub fn set_heading_level(&self, level: std::num::NonZeroUsize) {
         self.0.borrow_mut().properties.heading_level = Some(level);
@@ -199,12 +273,50 @@ impl SemanticsHandle {
     }
 
     pub fn set_name(&self, name: impl Into<SemanticText>) {
-        self.0.borrow_mut().properties.name = Some(name.into());
-        self.request_redraw();
+        self.replace_name(Some(name.into()), false);
+    }
+
+    /// Supply a node's own semantic text before its children when used as a label or description.
+    /// The text still appears as the declared name in automation snapshots. An explicit name
+    /// assigned with `set_name` replaces this content-based source.
+    pub fn set_name_from_content(&self, text: impl Into<SemanticText>) {
+        self.replace_name(Some(text.into()), true);
+    }
+
+    /// Let visible, passive Text descendants supply the ordinary platform name fallback.
+    /// Authored names and label relationships keep their usual precedence. Unnamed button
+    /// roots can opt in without changing the semantics of Text elsewhere in the scene.
+    pub fn set_name_from_descendant_text(&self, value: bool) {
+        let mut inner = self.0.borrow_mut();
+        if inner.properties.name_from_descendant_text != value {
+            inner.properties.name_from_descendant_text = value;
+            drop(inner);
+            self.request_redraw();
+        }
+    }
+
+    /// Omit this node's passive visual text from ancestor name inference.
+    /// Use for a painted copy of text already declared by the name owner.
+    /// Explicit semantic names, relations, and the text's own descendants remain available.
+    pub fn set_excluded_from_descendant_text(&self, excluded: bool) {
+        let mut inner = self.0.borrow_mut();
+        if inner.properties.exclude_from_descendant_text != excluded {
+            inner.properties.exclude_from_descendant_text = excluded;
+            drop(inner);
+            self.request_redraw();
+        }
     }
 
     pub fn clear_name(&self) {
-        self.0.borrow_mut().properties.name = None;
+        self.replace_name(None, false);
+    }
+
+    fn replace_name(&self, name: Option<SemanticText>, from_content: bool) {
+        let mut inner = self.0.borrow_mut();
+        inner.properties.name_from_content = from_content;
+        let retired = std::mem::replace(&mut inner.properties.name, name);
+        drop(inner);
+        drop(retired);
         self.request_redraw();
     }
 
@@ -231,6 +343,42 @@ impl SemanticsHandle {
 
     pub fn clear_value(&self) {
         self.0.borrow_mut().properties.value = None;
+        self.request_redraw();
+    }
+
+    /// Publish an editing hint independently of the control's accessible name and value.
+    pub fn set_placeholder(&self, placeholder: impl Into<SemanticText>) {
+        let source = placeholder.into();
+        let retired = self.0.borrow_mut().properties.placeholder.replace(source);
+        // Computed sources may reenter the metadata when their last reference is dropped.
+        drop(retired);
+        self.request_redraw();
+    }
+
+    pub fn clear_placeholder(&self) {
+        let retired = self.0.borrow_mut().properties.placeholder.take();
+        drop(retired);
+        self.request_redraw();
+    }
+
+    /// Publish readable numeric value text without changing the raw value or its actions.
+    pub fn set_value_text(&self, value_text: impl Into<SemanticText>) {
+        let value_text = value_text.into();
+        let retired = self
+            .0
+            .borrow_mut()
+            .properties
+            .value_text
+            .replace(value_text);
+        // A retired computed source can reenter metadata from Drop. Publish first and release
+        // outside the borrow so its newer declaration remains authoritative.
+        drop(retired);
+        self.request_redraw();
+    }
+
+    pub fn clear_value_text(&self) {
+        let retired = self.0.borrow_mut().properties.value_text.take();
+        drop(retired);
         self.request_redraw();
     }
 
@@ -332,6 +480,20 @@ impl SemanticsHandle {
         self.request_redraw();
     }
 
+    /// Publish a table dimension or position for an existing table, row or cell role.
+    pub fn set_table_part(&self, part: impl Into<SemanticTableSource>) {
+        let part = part.into();
+        let retired = self.0.borrow_mut().properties.table_part.replace(part);
+        drop(retired);
+        self.request_redraw();
+    }
+
+    pub fn clear_table_part(&self) {
+        let retired = self.0.borrow_mut().properties.table_part.take();
+        drop(retired);
+        self.request_redraw();
+    }
+
     /// Establish this input owner before native semantic activation, without changing pointer
     /// focus policy. Focus callbacks complete before the original activation is dispatched.
     pub fn set_accessibility_activation_focus(&self, target: impl Into<SemanticTarget>) {
@@ -402,6 +564,40 @@ impl SemanticsHandle {
     pub fn clear_labelled_by(&self) {
         self.0.borrow_mut().properties.labelled_by = None;
         self.request_redraw();
+    }
+
+    /// Track associated Label widgets independently of application-declared label references.
+    /// Their precedence is selected by [Self::set_associated_label_policy].
+    pub fn set_associated_labels(&self, value: impl Into<SemanticTargets>) {
+        let value = value.into();
+        let retired = self
+            .0
+            .borrow_mut()
+            .properties
+            .associated_labels
+            .replace(value);
+        drop(retired);
+        self.request_redraw();
+    }
+
+    /// Select precedence for associated labels without changing their activation relations.
+    pub fn set_associated_label_policy(&self, policy: AssociatedLabelPolicy) {
+        let mut inner = self.0.borrow_mut();
+        if inner.properties.associated_label_policy != policy {
+            inner.properties.associated_label_policy = policy;
+            drop(inner);
+            self.request_redraw();
+        }
+    }
+
+    /// Use associated labels only when the control has no nonblank explicit name.
+    /// Enable this for native HTML-style controls whose host-language labels are fallbacks.
+    pub fn set_associated_labels_fallback(&self, fallback: bool) {
+        self.set_associated_label_policy(if fallback {
+            AssociatedLabelPolicy::NativeFallback
+        } else {
+            AssociatedLabelPolicy::AfterResolvedReferences
+        });
     }
 
     /// Publish ordered description relationships in the current semantic domain.
@@ -475,6 +671,17 @@ impl SemanticsHandle {
     }
 
     /// Declare whether a text field accepts multiple lines.
+    /// Declare a live password policy. Snapshots redact text, and native TextField uses
+    /// the platform password role. The actual SetValue channel remains writable when enabled.
+    pub fn set_protected(&self, value: impl Into<SemanticBool>) {
+        self.0.borrow_mut().properties.protected = Some(value.into());
+        self.request_redraw();
+    }
+    pub fn clear_protected(&self) {
+        self.0.borrow_mut().properties.protected = None;
+        self.request_redraw();
+    }
+
     pub fn set_multiline(&self, value: impl Into<SemanticBool>) {
         self.0.borrow_mut().properties.multiline = Some(value.into());
         self.request_redraw();

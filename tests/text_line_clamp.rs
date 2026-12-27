@@ -46,7 +46,7 @@ fn mixed_line_heights_and_budget_changes_keep_the_declared_source() {
         let mut large = TextSpan::new("Larger words\n");
         large.style = TextSpanStyle {
             font_size: Some(18.),
-            line_height: Some(27.),
+            line_height: Some(27.0.into()),
             ..Default::default()
         };
         let value = RichText::new([first, large, TextSpan::new("More content")]).unwrap();

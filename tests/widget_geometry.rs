@@ -3,7 +3,10 @@ use gfx_ui::{
     build::Widget,
     elements::Rect,
     layout::StyleExt,
-    lib::peniko::kurbo::{Affine, Rect as Bounds},
+    lib::{
+        peniko::kurbo::{Affine, Rect as Bounds},
+        taffy::BoxSizing,
+    },
     macros::component,
     prelude::*,
     testing::{semantic_snapshot, with_build_context},
@@ -61,6 +64,58 @@ fn readers_preserve_local_boxes_and_full_world_transforms_without_rounding() {
         assert!(reader.snapshot(ctx.tree).unwrap().is_none());
     });
 }
+#[test]
+fn box_sizing_projects_authored_dimensions_through_the_regular_layout_binding() {
+    with_build_context(|ctx| {
+        let mut widget = Rect::build(ctx).unwrap();
+        let sizing = StateCell::new(BoxSizing::BorderBox);
+        widget
+            .width(px(100.0))
+            .height(px(50.0))
+            .pad(px(10.0))
+            .border(px(2.0))
+            .box_sizing(&sizing);
+        let id = widget.id();
+        let reader = widget.geometry_handle(ctx).unwrap();
+        semantic_snapshot(widget.as_mut(), ctx, (200.0, 160.0)).unwrap();
+        assert_eq!(
+            reader.snapshot(ctx.tree).unwrap().unwrap().border_box,
+            Bounds::new(0.0, 0.0, 100.0, 50.0)
+        );
+
+        sizing.set(BoxSizing::ContentBox);
+        assert!(reader.snapshot(ctx.tree).unwrap().is_none());
+        semantic_snapshot(widget.as_mut(), ctx, (200.0, 160.0)).unwrap();
+        let resolved = reader.snapshot(ctx.tree).unwrap().unwrap();
+        assert_eq!(resolved.border_box, Bounds::new(0.0, 0.0, 124.0, 74.0));
+        assert_eq!(resolved.padding_box, Bounds::new(2.0, 2.0, 122.0, 72.0));
+        assert_eq!(widget.id(), id);
+
+        widget.box_sizing(BoxSizing::ContentBox);
+        assert_eq!(reader.snapshot(ctx.tree).unwrap(), Some(resolved));
+        sizing.set(BoxSizing::BorderBox);
+        assert_eq!(reader.snapshot(ctx.tree).unwrap(), Some(resolved));
+        semantic_snapshot(widget.as_mut(), ctx, (200.0, 160.0)).unwrap();
+        assert_eq!(reader.snapshot(ctx.tree).unwrap(), Some(resolved));
+    });
+}
+
+#[test]
+fn equal_static_visibility_releases_the_previous_source_without_invalidating_layout() {
+    with_build_context(|ctx| {
+        let mut widget = Rect::build(ctx).unwrap();
+        let shown = StateCell::new(true);
+        widget.width(px(40.0)).height(px(20.0)).visible(&shown);
+        let reader = widget.geometry_handle(ctx).unwrap();
+        semantic_snapshot(widget.as_mut(), ctx, (100.0, 100.0)).unwrap();
+        let geometry = reader.snapshot(ctx.tree).unwrap().unwrap();
+        widget.visible(true);
+        shown.set(false);
+        assert!(widget.is_visible());
+        assert_eq!(reader.snapshot(ctx.tree).unwrap(), Some(geometry));
+    });
+}
+
 #[test]
 fn motion_and_ancestor_layout_changes_refresh_the_existing_reader() {
     with_build_context(|ctx| {

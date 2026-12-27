@@ -129,7 +129,11 @@ impl From<Activated> for SceneEvent {
 #[non_exhaustive]
 pub enum FocusOrigin {
     Pointer,
-    KeyboardNavigation { reverse: bool },
+    KeyboardNavigation {
+        reverse: bool,
+    },
+    /// Keyboard interaction changed visible modality without moving focus.
+    KeyboardInput,
     Programmatic,
     ScopeEntry,
     Restoration,
@@ -363,6 +367,46 @@ pub struct ScrollBy {
     pub id: ElementId,
     pub delta_x: f32,
     pub delta_y: f32,
+}
+
+/// Physical direction of a Left or Right arrow key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HorizontalScrollDirection {
+    Left,
+    Right,
+}
+
+/// Default scroll action from an unclaimed horizontal arrow on the focused element.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HorizontalScrollKey {
+    pub focused: ElementId,
+    pub direction: HorizontalScrollDirection,
+}
+
+/// A physical scroll navigation request left unclaimed by the focused control.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ScrollNavigation {
+    Left,
+    Right,
+    Up,
+    Down,
+    PageUp,
+    PageDown,
+    /// Upward page navigation from Shift+Space.
+    SpacePageUp,
+    /// Downward page navigation from Space.
+    SpacePageDown,
+    Home,
+    End,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScrollKey {
+    pub focused: ElementId,
+    pub navigation: ScrollNavigation,
+    /// The modifier state of the original key press.
+    pub modifiers: crate::input::ModifiersState,
 }
 
 /// Semantic request to materialize a logical collection item by index.

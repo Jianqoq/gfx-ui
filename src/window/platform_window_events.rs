@@ -1,6 +1,7 @@
 //! Win32 message translation for the native window.
 
 mod mouse;
+mod touch;
 use std::sync::Arc;
 
 use crate::{
@@ -75,6 +76,7 @@ pub(crate) unsafe extern "system" fn window_proc(
     }) = mouse::mouse_button_input(message, wparam)
         && let Some(dispatch) = dispatch
     {
+        let device = mouse::message_device();
         match state {
             ElementState::Pressed => {
                 unsafe {
@@ -99,6 +101,7 @@ pub(crate) unsafe extern "system" fn window_proc(
         send(PlatformEvent::MouseInput {
             state,
             button,
+            device,
             x,
             y,
             double_click,
@@ -127,6 +130,16 @@ pub(crate) unsafe extern "system" fn window_proc(
                 dispatch.report_failure(error);
             }
             return LRESULT(0);
+        }
+        WM_POINTERDOWN | WM_POINTERUPDATE | WM_POINTERUP | WM_POINTERCAPTURECHANGED => {
+            if dispatch.is_some()
+                && let Err(error) = touch::decode(hwnd, message, wparam, lparam, &send)
+            {
+                send(PlatformEvent::NativeFailure(error.into()));
+            }
+            // Raw observation is separate from Win32's compatibility click. DefWindowProc
+            // still produces the ordinary mouse transaction for unclaimed touches.
+            return unsafe { DefWindowProcW(hwnd, message, wparam, lparam) };
         }
         WM_CAPTURECHANGED => {
             if dispatch.is_some_and(|dispatch| dispatch.pointer_capture.lost()) {
@@ -333,6 +346,7 @@ pub(crate) unsafe extern "system" fn window_proc(
             return LRESULT(0);
         }
         WM_MOUSEMOVE => {
+            let device = mouse::motion_device();
             if let Some(dispatch) = dispatch
                 && !dispatch.tracking_mouse_leave.get()
             {
@@ -342,7 +356,7 @@ pub(crate) unsafe extern "system" fn window_proc(
                 }
             }
             let (x, y) = client_pointer_position(lparam);
-            send(PlatformEvent::CursorMoved { x, y });
+            send(PlatformEvent::CursorMoved { x, y, device });
         }
         WM_MOUSELEAVE => {
             // Tracking is one-shot. Re-arm after re-entry, and retire hover with the real
@@ -351,19 +365,12 @@ pub(crate) unsafe extern "system" fn window_proc(
                 dispatch.tracking_mouse_leave.set(false);
             }
             match mouse::current_client_position(hwnd) {
-                Ok((x, y)) => send(PlatformEvent::CursorMoved { x, y }),
+                Ok((x, y)) => send(PlatformEvent::CursorMoved { x, y, device: None }),
                 Err(error) => send(PlatformEvent::NativeFailure(error.into())),
             }
             return LRESULT(0);
         }
-        WM_MOUSEWHEEL => send(PlatformEvent::MouseWheel {
-            delta_x: 0.0,
-            delta_y: signed_high_word(wparam.0 as isize) as f32 / WHEEL_DELTA as f32,
-        }),
-        WM_MOUSEHWHEEL => send(PlatformEvent::MouseWheel {
-            delta_x: signed_high_word(wparam.0 as isize) as f32 / WHEEL_DELTA as f32,
-            delta_y: 0.0,
-        }),
+        WM_MOUSEWHEEL | WM_MOUSEHWHEEL => send(mouse::wheel_input(message, wparam)),
         WM_KEYDOWN | WM_SYSKEYDOWN | WM_KEYUP | WM_SYSKEYUP => {
             send(PlatformEvent::ModifiersChanged(modifiers()));
             match key_input(

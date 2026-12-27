@@ -67,7 +67,10 @@ unsafe fn subclass_message(
                     .checked_add(1)
                     .ok_or_else(|| anyhow::anyhow!("title-bar top exceeds native coordinates"))?
             };
-            params.rgrc[0].top = top;
+            let client = &mut params.rgrc[0];
+            // Minimize can collapse the native client. Keep the inset from inverting it
+            // before WM_SIZE reads the resulting extent.
+            client.top = top.min(client.bottom);
             Ok(result)
         },
         WM_NCHITTEST => {
@@ -119,6 +122,65 @@ pub(crate) fn hide_title_bar(window: &PlatformWindow) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn client_stays_empty_when_minimized_and_publishes_a_frame_on_restore() {
+        use crate::window::{
+            platform_event::PlatformEvent, platform_event_loop::NativeEventLoop,
+            platform_window::PlatformWindowOptions,
+        };
+
+        let events = NativeEventLoop::<()>::new().unwrap();
+        let window = PlatformWindow::create(
+            events.handle(),
+            PlatformWindowOptions {
+                title: "Custom title-bar minimize regression",
+                inner_size: Some((320, 240)),
+                minimum_inner_size: (0, 0),
+                position: None,
+                resizable: true,
+                transparent: false,
+                custom_title_bar: true,
+                always_on_top: false,
+            },
+        )
+        .unwrap();
+        hide_title_bar(&window).unwrap();
+        let drain = || {
+            std::iter::from_fn(|| events.try_window_event())
+                .map(|event| match event.event {
+                    PlatformEvent::NativeFailure(error) => panic!("native window failed: {error}"),
+                    event => event,
+                })
+                .collect::<Vec<_>>()
+        };
+        window.show().unwrap();
+        window.set_maximized(true).unwrap();
+        let maximized = window.raw_physical_size().unwrap();
+        drain();
+
+        for _ in 0..2 {
+            window.set_minimized(true).unwrap();
+            let resize_events = drain();
+            assert!(
+                !resize_events
+                    .iter()
+                    .any(|event| matches!(event, PlatformEvent::Resized { .. }))
+            );
+            let (width, height) = window.raw_physical_size().unwrap();
+            assert!(width == 0 || height == 0);
+
+            window.set_minimized(false).unwrap();
+            let restored = drain();
+            assert_eq!(window.raw_physical_size().unwrap(), maximized);
+            assert!(restored.iter().any(|event| matches!(event, PlatformEvent::Resized { width, height } if (*width, *height) == maximized)));
+            assert!(
+                restored
+                    .iter()
+                    .any(|event| matches!(event, PlatformEvent::RedrawRequested(_)))
+            );
+        }
+    }
 
     #[test]
     fn failed_hit_test_query_does_not_treat_a_zero_rect_as_window_geometry() {

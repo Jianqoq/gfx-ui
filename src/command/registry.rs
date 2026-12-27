@@ -1,4 +1,4 @@
-use fxhash::FxHashMap;
+use fxhash::{FxHashMap, FxHashSet};
 
 use super::{
     KeymapError, KeymapOverride, KeymapProfile, deduplicated_shortcuts, profile::validate_binding,
@@ -11,10 +11,20 @@ use crate::{
     layout::LayoutTree,
 };
 
+#[derive(Clone, Copy)]
+enum Priority {
+    Authored,
+    Fallback,
+}
+impl Priority {
+    const ALL: [Self; 2] = [Self::Authored, Self::Fallback];
+}
+type Bindings = FxHashMap<ElementId, Vec<Command>>;
+
 /// Window-owned registrations. Lookup remains outside frame/render hot paths.
 #[derive(Default)]
 pub(crate) struct CommandRegistry {
-    bindings: FxHashMap<ElementId, Vec<Command>>,
+    bindings: [Bindings; Priority::ALL.len()],
     keybinding_overrides: FxHashMap<CommandId, Vec<Shortcut>>,
 }
 
@@ -26,32 +36,110 @@ pub(super) enum KeybindingChange {
 
 impl CommandRegistry {
     pub(crate) fn register(&mut self, owner: ElementId, command: &Command) -> anyhow::Result<()> {
+        self.register_at(Priority::Authored, owner, command)
+    }
+
+    pub(crate) fn register_fallback(
+        &mut self,
+        owner: ElementId,
+        command: &Command,
+    ) -> anyhow::Result<()> {
+        self.register_at(Priority::Fallback, owner, command)
+    }
+
+    pub(crate) fn register_batch(
+        &mut self,
+        owner: ElementId,
+        commands: &[Command],
+    ) -> anyhow::Result<()> {
+        self.register_batch_at(Priority::Authored, owner, commands)
+    }
+    pub(crate) fn register_fallback_batch(
+        &mut self,
+        owner: ElementId,
+        commands: &[Command],
+    ) -> anyhow::Result<()> {
+        self.register_batch_at(Priority::Fallback, owner, commands)
+    }
+    /// A conflict in a later action must not leave an earlier action installed, in either tier.
+    fn register_batch_at(
+        &mut self,
+        priority: Priority,
+        owner: ElementId,
+        commands: &[Command],
+    ) -> anyhow::Result<()> {
+        let previous = self.bindings[priority as usize].get(&owner).cloned();
+        for command in commands {
+            if let Err(error) = self.register_at(priority, owner, command) {
+                let bindings = &mut self.bindings[priority as usize];
+                if let Some(previous) = previous {
+                    bindings.insert(owner, previous);
+                } else {
+                    bindings.remove(&owner);
+                }
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
+    fn register_at(
+        &mut self,
+        priority: Priority,
+        owner: ElementId,
+        command: &Command,
+    ) -> anyhow::Result<()> {
         anyhow::ensure!(command.id().is_valid(), "command id must not be empty");
         validate_binding(command.id(), command.shortcut_bindings())?;
         if let Some(existing) = self
-            .bindings
-            .get(&owner)
-            .into_iter()
-            .flatten()
-            .find(|existing| existing.id() == command.id())
+            .commands(owner, priority)
+            .find(|c| c.id() == command.id())
         {
             anyhow::ensure!(
                 existing.shares_definition_with(command),
-                "command '{}' was registered twice with different definitions in one scope",
+                "command '{}' was registered twice with different definitions in one priority layer",
                 command.id()
             );
             return Ok(());
         }
-        self.validate_scope_bindings(owner, command.id(), self.effective_keybindings(command))?;
-        self.bindings
+        self.validate_scope_bindings(
+            priority,
+            owner,
+            command.id(),
+            self.effective_keybindings(command),
+        )?;
+        self.bindings[priority as usize]
             .entry(owner)
             .or_default()
             .push(command.clone());
         Ok(())
     }
 
+    fn commands(&self, owner: ElementId, priority: Priority) -> impl Iterator<Item = &Command> {
+        self.bindings[priority as usize]
+            .get(&owner)
+            .into_iter()
+            .flatten()
+    }
+
+    pub(crate) fn remove_authored_batch(&mut self, owner: ElementId, commands: &[&Command]) {
+        let bindings = &mut self.bindings[Priority::Authored as usize];
+        if let Some(registered) = bindings.get_mut(&owner) {
+            registered.retain(|current| {
+                !commands
+                    .iter()
+                    .any(|command| current.shares_definition_with(command))
+            });
+            if registered.is_empty() {
+                bindings.remove(&owner);
+            }
+        }
+    }
+
     pub(crate) fn remove_owner(&mut self, owner: ElementId) {
-        self.bindings.remove(&owner);
+        for bindings in &mut self.bindings {
+            bindings.remove(&owner);
+        }
     }
 
     pub(super) fn set_keybindings(
@@ -129,23 +217,33 @@ impl CommandRegistry {
         boundary: ElementId,
         owner_available: impl Fn(ElementId) -> bool,
     ) -> Option<(Command, Shortcut)> {
-        walk_route(tree, route_target, boundary, |owner| {
-            if !owner_available(owner) {
-                return None;
-            }
-            self.bindings
-                .get(&owner)?
-                .iter()
-                .filter(|command| command.is_enabled())
-                .filter_map(|command| {
-                    self.effective_keybindings(command)
-                        .iter()
-                        .find(|shortcut| shortcut.matches(input, modifiers))
-                        .map(|shortcut| (command, shortcut))
-                })
-                .min_by_key(|(_, shortcut)| shortcut.resolution_priority())
-                .map(|(command, shortcut)| (command.clone(), shortcut.clone()))
-        })
+        let find = |priority, claimed: &mut bool| {
+            walk_route(tree, route_target, boundary, |owner| {
+                if !owner_available(owner) {
+                    return None;
+                }
+                self.commands(owner, priority)
+                    .filter_map(|command| {
+                        let shortcut = self
+                            .effective_keybindings(command)
+                            .iter()
+                            .find(|shortcut| shortcut.matches(input, modifiers))?;
+                        *claimed = true;
+                        command.is_enabled().then_some((command, shortcut))
+                    })
+                    .min_by_key(|(_, shortcut)| shortcut.resolution_priority())
+                    .map(|(command, shortcut)| (command.clone(), shortcut.clone()))
+            })
+        };
+        let mut claimed = false;
+        let authored = find(Priority::Authored, &mut claimed);
+        // A disabled input still owns its copy gesture. Document defaults must not copy an
+        // older document selection when that input intentionally exposes no enabled action.
+        if authored.is_some() || claimed {
+            authored
+        } else {
+            find(Priority::Fallback, &mut false)
+        }
     }
 
     pub(crate) fn resolve_id(
@@ -156,9 +254,27 @@ impl CommandRegistry {
         boundary: ElementId,
         owner_available: impl Fn(ElementId) -> bool,
     ) -> Option<Command> {
-        self.resolve_command(tree, route_target, boundary, owner_available, |command| {
-            command.id() == id
-        })
+        let find = |priority, claimed: &mut bool| {
+            walk_route(tree, route_target, boundary, |owner| {
+                if !owner_available(owner) {
+                    return None;
+                }
+                self.commands(owner, priority).find_map(|command| {
+                    if command.id() != id {
+                        return None;
+                    }
+                    *claimed = true;
+                    command.is_enabled().then(|| command.clone())
+                })
+            })
+        };
+        let mut claimed = false;
+        let authored = find(Priority::Authored, &mut claimed);
+        if authored.is_some() || claimed {
+            authored
+        } else {
+            find(Priority::Fallback, &mut false)
+        }
     }
 
     pub(crate) fn catalog(
@@ -169,35 +285,25 @@ impl CommandRegistry {
         owner_available: impl Fn(ElementId) -> bool,
     ) -> CommandCatalog {
         let mut entries = Vec::<CommandCatalogEntry>::new();
-        walk_route_all(tree, route_target, boundary, |owner| {
-            if !owner_available(owner) {
-                return;
-            }
-            for command in self.bindings.get(&owner).into_iter().flatten() {
-                entries.push(self.catalog_entry(command));
-            }
-        });
+        let mut authored = FxHashSet::default();
+        for priority in Priority::ALL {
+            walk_route_all(tree, route_target, boundary, |owner| {
+                if !owner_available(owner) {
+                    return;
+                }
+                for command in self.commands(owner, priority) {
+                    match priority {
+                        Priority::Authored => {
+                            authored.insert(command.id().clone());
+                        }
+                        Priority::Fallback if authored.contains(command.id()) => continue,
+                        Priority::Fallback => {}
+                    }
+                    entries.push(self.catalog_entry(command));
+                }
+            });
+        }
         CommandCatalog::from_entries(entries)
-    }
-
-    fn resolve_command(
-        &self,
-        tree: &LayoutTree,
-        route_target: ElementId,
-        boundary: ElementId,
-        owner_available: impl Fn(ElementId) -> bool,
-        matches: impl Fn(&Command) -> bool,
-    ) -> Option<Command> {
-        walk_route(tree, route_target, boundary, |owner| {
-            if !owner_available(owner) {
-                return None;
-            }
-            self.bindings
-                .get(&owner)?
-                .iter()
-                .find(|command| command.is_enabled() && matches(command))
-                .cloned()
-        })
     }
 
     fn catalog_entry(&self, command: &Command) -> CommandCatalogEntry {
@@ -212,10 +318,12 @@ impl CommandRegistry {
         id: &CommandId,
         replacement: Option<&[Shortcut]>,
     ) -> Result<(), KeymapError> {
-        for (owner, commands) in &self.bindings {
-            for command in commands.iter().filter(|command| command.id() == id) {
-                let candidate = replacement.unwrap_or_else(|| command.shortcut_bindings());
-                self.validate_scope_bindings(*owner, id, candidate)?;
+        for priority in Priority::ALL {
+            for (owner, commands) in &self.bindings[priority as usize] {
+                for command in commands.iter().filter(|command| command.id() == id) {
+                    let candidate = replacement.unwrap_or_else(|| command.shortcut_bindings());
+                    self.validate_scope_bindings(priority, *owner, id, candidate)?;
+                }
             }
         }
         Ok(())
@@ -223,16 +331,13 @@ impl CommandRegistry {
 
     fn validate_scope_bindings(
         &self,
+        priority: Priority,
         owner: ElementId,
         id: &CommandId,
         candidate: &[Shortcut],
     ) -> Result<(), KeymapError> {
-        let Some(commands) = self.bindings.get(&owner) else {
-            return Ok(());
-        };
         if let Some((shortcut, existing)) = candidate.iter().find_map(|shortcut| {
-            commands
-                .iter()
+            self.commands(owner, priority)
                 .filter(|existing| existing.id() != id)
                 .find(|existing| self.effective_keybindings(existing).contains(shortcut))
                 .map(|existing| (shortcut, existing))
@@ -262,24 +367,28 @@ impl CommandRegistry {
                 });
             }
         }
-        for commands in self.bindings.values() {
-            let mut claimed = FxHashMap::<Shortcut, CommandId>::default();
-            for command in commands {
-                let shortcuts = candidate
-                    .get(command.id())
-                    .map(Vec::as_slice)
-                    .unwrap_or_else(|| command.shortcut_bindings());
-                for shortcut in shortcuts {
-                    if let Some(first) = claimed.get(shortcut)
-                        && first != command.id()
-                    {
-                        return Err(KeymapError::ShortcutConflict {
-                            shortcut: shortcut.clone(),
-                            first: first.clone(),
-                            second: command.id().clone(),
-                        });
+        // Conflicts are errors within one scope/tier. Overlap across tiers is intentional:
+        // authored commands own their gesture and defaults remain a separate fallback.
+        for bindings in &self.bindings {
+            for commands in bindings.values() {
+                let mut claimed = FxHashMap::<Shortcut, CommandId>::default();
+                for command in commands {
+                    let shortcuts = candidate
+                        .get(command.id())
+                        .map(Vec::as_slice)
+                        .unwrap_or_else(|| command.shortcut_bindings());
+                    for shortcut in shortcuts {
+                        if let Some(first) = claimed.get(shortcut)
+                            && first != command.id()
+                        {
+                            return Err(KeymapError::ShortcutConflict {
+                                shortcut: shortcut.clone(),
+                                first: first.clone(),
+                                second: command.id().clone(),
+                            });
+                        }
+                        claimed.insert(shortcut.clone(), command.id().clone());
                     }
-                    claimed.insert(shortcut.clone(), command.id().clone());
                 }
             }
         }

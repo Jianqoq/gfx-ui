@@ -15,6 +15,7 @@ Read the documents relevant to the code being changed:
   `ElementSetup`, public component design, and module structure.
 - [State, theme, layout, overlays, and portals](docs/development/state-layout-theme.md) — reactive
   bindings, layout invalidation, responsive geometry, and transient-surface placement.
+- [Prepared text flow](docs/development/prepared-text-flow.md) covers shaping, wrapping, inline objects, selection and optical fonts.
 - [Motion](docs/development/motion.md) — independent animation core, native bindings, shared
   frame scheduling, interruption, wrapper geometry, and migration boundaries.
 - [Interaction, automation, and accessibility](docs/development/interaction-automation.md) —

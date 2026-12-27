@@ -402,6 +402,7 @@ impl Scene {
             return true;
         };
         if is_descendant_or_self(tree, id, scope.root)
+            || self.is_in_modal_branch(tree, id, scope.root)
             || self.flags.get(&id).is_some_and(|flags| {
                 flags
                     .interaction_flags
@@ -525,11 +526,7 @@ impl Scene {
         let mut traversal = vec![root];
         while let Some(id) = traversal.pop() {
             if self.focus_target_is_available(tree, id)
-                && (!tabbable
-                    || !self.flags[&id]
-                        .interaction_flags
-                        .get()
-                        .contains(Interaction::SKIP_TAB))
+                && (!tabbable || self.flags[&id].interaction_flags.get().allows_tab_stop())
             {
                 return Some(id);
             }

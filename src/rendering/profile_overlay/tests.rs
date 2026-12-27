@@ -1,11 +1,51 @@
 use super::*;
+use std::time::Duration;
 use tileink::{Bounds, FullRedrawReason, IncrementalOutputMode};
+
+fn frame(stats: IncrementalRenderStats) -> FrameProfile {
+    FrameProfile {
+        materialization: Duration::from_micros(11),
+        preparation: Duration::from_micros(22),
+        encoding: Duration::from_micros(33),
+        submission: Duration::from_micros(44),
+        stats,
+    }
+}
+
+#[test]
+fn timings_and_scroll_copy_follow_only_the_current_submission() {
+    let mut overlay = ProfileOverlayState::new(true, "native/DX12", "GPU");
+    let mut sample = frame(IncrementalRenderStats::default());
+    sample.stats.scroll_reuse = Some(tileink::ScrollReuse {
+        source: [4, 0],
+        destination: [0, 0],
+        extent: [124, 72],
+    });
+    overlay.update_frame(&sample);
+    let lines = overlay.snapshot().unwrap().header_lines();
+    assert!(
+        lines
+            .iter()
+            .any(|s| s == "Tileink CPU 110 us: scene 11, prepare 22, encode 33, submit 44")
+    );
+    assert!(lines.iter().any(|s| s == "scroll copy: 124x72 px"));
+    sample.stats.scroll_reuse = None;
+    overlay.update_frame(&sample);
+    assert!(
+        !overlay
+            .snapshot()
+            .unwrap()
+            .header_lines()
+            .iter()
+            .any(|s| s.contains("scroll copy"))
+    );
+}
 
 #[test]
 fn disabled_native_diagnostics_have_no_snapshot_even_after_a_statistics_update() {
     let mut overlay = ProfileOverlayState::new(false, "native/Metal", "GPU");
     assert!(overlay.snapshot().is_none());
-    overlay.update_incremental_stats(&IncrementalRenderStats::default());
+    overlay.update_frame(&frame(IncrementalRenderStats::default()));
     assert!(overlay.snapshot().is_none());
 }
 
@@ -46,7 +86,8 @@ fn incremental_diagnostics_preserve_native_info_and_include_actual_tiles_output_
     };
     let mut overlay = ProfileOverlayState::new(true, "native/Metal", "GPU");
     let info = overlay.snapshot().unwrap().header_lines().to_vec();
-    overlay.update_incremental_stats(&stats);
+    let sample = frame(stats);
+    overlay.update_frame(&sample);
     let lines = overlay.snapshot().unwrap().header_lines();
     assert_eq!(&lines[..NATIVE_INFO_LINES], info);
     assert!(lines.iter().any(|line| line.contains("ExternalHistory")));
@@ -66,7 +107,7 @@ fn incremental_diagnostics_preserve_native_info_and_include_actual_tiles_output_
             .any(|line| line.contains("CPU 128 B, GPU 64 B"))
     );
     let count = lines.len();
-    overlay.update_incremental_stats(&stats);
+    overlay.update_frame(&sample);
     assert_eq!(
         overlay.snapshot().unwrap().header_lines().len(),
         count,

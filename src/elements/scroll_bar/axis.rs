@@ -13,6 +13,8 @@ pub trait ScrollAxis: Clone + Copy + 'static {
     fn viewport(size: (f32, f32)) -> f32;
     fn content(size: (f32, f32)) -> f32;
     fn cursor_abs(dragging: &Dragging) -> f32;
+    // Recognition may occur well after pointer-down. The gesture retains that press origin;
+    // using recognition coordinates here drops the initial movement and changes drag speed.
     fn cursor_abs_started(started: &DragStarted) -> f32;
     fn cursor_pos(x: f32, y: f32) -> f32;
     fn rect(
@@ -44,7 +46,7 @@ impl ScrollAxis for ScrollVertical {
     }
 
     fn cursor_abs_started(started: &DragStarted) -> f32 {
-        started.y
+        started.start_y
     }
 
     fn cursor_pos(_x: f32, y: f32) -> f32 {
@@ -100,7 +102,7 @@ impl ScrollAxis for ScrollHorizontal {
     }
 
     fn cursor_abs_started(started: &DragStarted) -> f32 {
-        started.x
+        started.start_x
     }
 
     fn cursor_pos(x: f32, _y: f32) -> f32 {

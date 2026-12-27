@@ -160,7 +160,6 @@ impl<C: ?Sized> HandlerRegistry<C> {
     pub(crate) fn contains_key(&self, id: &ElementId) -> bool {
         self.entries.get(id).is_some_and(|list| list.len() != 0)
     }
-    #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }

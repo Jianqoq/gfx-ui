@@ -1,5 +1,11 @@
 use super::*;
 use super::{adapter::ErasedWidget, mutation::*, order_plan::OrderPlan};
+use crate::{
+    text::TextGlyphFill,
+    text_sys::glyph_fill::PlacedGlyphFill,
+    utils::{flags::flag::Flag, state::handle_arg},
+    var::{VarArg, Variable},
+};
 
 const DYN_HOST_CLIP_SLOT: u32 = 4;
 
@@ -45,6 +51,11 @@ impl MountedChild {
     }
 }
 
+struct GlyphFillBinding {
+    source: Variable<Option<TextGlyphFill>>,
+    previous: Option<Option<PlacedGlyphFill>>,
+}
+
 pub(super) struct DynHostCore {
     pub(super) root: Box<Rect>,
     pub(super) state: Rc<RefCell<QueueState>>,
@@ -52,9 +63,15 @@ pub(super) struct DynHostCore {
     pub(super) portal_indices: Vec<usize>,
     interaction_transform: Option<StateCell<Affine>>,
     pub(super) foreground: Option<super::presentation::ForegroundChild>,
+    pub(super) foreground_scope: Option<Rc<[ElementId]>>,
     pub(super) order_revision: u64,
     pub(super) paint_layers: super::presentation::LayerOrder,
     pub(super) order_snapshot: Option<super::DynChildOrder>,
+    pub(super) mounted_children_visible: bool,
+    group_opacity: bool,
+    opacity_depth: usize,
+    presentation_depth: usize,
+    glyph_fill: Option<Box<GlyphFillBinding>>,
 }
 
 impl DynHostCore {
@@ -78,9 +95,15 @@ impl DynHostCore {
             portal_indices: Vec::new(),
             interaction_transform: None,
             foreground: None,
+            foreground_scope: None,
             order_revision: 0,
             paint_layers: Default::default(),
             order_snapshot: None,
+            mounted_children_visible: true,
+            group_opacity: false,
+            opacity_depth: 0,
+            presentation_depth: 0,
+            glyph_fill: None,
         })
     }
 
@@ -99,6 +122,128 @@ impl DynHostCore {
     pub(super) fn set_clip_children(&mut self, clip_children: bool) {
         self.root.clip_children(clip_children);
     }
+    pub(super) fn set_group_opacity(&mut self, enabled: bool) {
+        if self.group_opacity != enabled {
+            self.group_opacity = enabled;
+            self.request_redraw();
+        }
+    }
+
+    pub(super) fn set_text_glyph_fill<'a>(
+        &mut self,
+        source: impl Into<VarArg<'a, Option<TextGlyphFill>>>,
+    ) {
+        let base = self.root.get_base();
+        let binding = self.glyph_fill.get_or_insert_with(|| {
+            Box::new(GlyphFillBinding {
+                source: None.into(),
+                previous: None,
+            })
+        });
+        handle_arg(
+            Widget::id(self.root.as_ref()),
+            &mut binding.source,
+            base.get_dirty(),
+            base.get_redraw_signal(),
+            Flag::EMPTY,
+            source,
+        );
+    }
+
+    pub(super) fn begin_presentation(&mut self, ctx: &mut RenderCtx<'_>) -> Result<bool> {
+        if !self.root.begin_subtree_presentation(ctx)? {
+            return Ok(false);
+        }
+        match self.begin_host_presentation(ctx) {
+            Ok(true) => Ok(true),
+            Ok(false) => {
+                self.root.end_subtree_presentation(ctx)?;
+                Ok(false)
+            }
+            Err(error) => {
+                let mut errors = crate::errors::TeardownErrors::default();
+                errors.record_error(error);
+                errors.record(self.root.end_subtree_presentation(ctx));
+                errors.finish().map(|()| false)
+            }
+        }
+    }
+
+    fn begin_host_presentation(&mut self, ctx: &mut RenderCtx<'_>) -> Result<bool> {
+        if !self.group_opacity && self.glyph_fill.is_none() {
+            return Ok(true);
+        }
+        if self.presentation_depth == 0 {
+            let fill = if let Some(binding) = &self.glyph_fill
+                && let Some(fill) = binding.source.get().as_ref()
+            {
+                let base = self.root.get_base();
+                Some(PlacedGlyphFill {
+                    fill: fill.clone(),
+                    to_window: base
+                        .paint_transform_in_scope(Widget::id(self.root.as_ref()), ctx)?,
+                })
+            } else {
+                None
+            };
+            if self.group_opacity && !self.begin_opacity(ctx)? {
+                return Ok(false);
+            }
+            if let Some(fill) = fill {
+                self.glyph_fill.as_mut().unwrap().previous =
+                    Some(ctx.text_glyph_fill.replace(fill));
+            }
+        }
+        self.presentation_depth += 1;
+        Ok(true)
+    }
+
+    pub(super) fn end_presentation(&mut self, ctx: &mut RenderCtx<'_>) -> Result<()> {
+        let mut errors = crate::errors::TeardownErrors::default();
+        errors.record(self.end_host_presentation(ctx));
+        errors.record(self.root.end_subtree_presentation(ctx));
+        errors.finish()
+    }
+
+    fn end_host_presentation(&mut self, ctx: &mut RenderCtx<'_>) -> Result<()> {
+        if self.presentation_depth == 0 {
+            return Ok(());
+        }
+        self.presentation_depth -= 1;
+        if self.presentation_depth == 0 {
+            if let Some(binding) = &mut self.glyph_fill
+                && let Some(previous) = binding.previous.take()
+            {
+                ctx.text_glyph_fill = previous;
+            }
+            if self.group_opacity {
+                self.end_opacity(ctx)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn begin_opacity(&mut self, ctx: &mut RenderCtx<'_>) -> Result<bool> {
+        if self.opacity_depth == 0 && !self.root.begin_opacity(ctx)? {
+            return Ok(false);
+        }
+        // A generated alias can enter the same host through intrinsic and explicit scopes.
+        // The same surface property must composite only once at the outermost entry.
+        self.opacity_depth = self
+            .opacity_depth
+            .checked_add(1)
+            .expect("opacity scope depth exhausted");
+        Ok(true)
+    }
+
+    pub(super) fn end_opacity(&mut self, ctx: &mut RenderCtx<'_>) -> Result<()> {
+        self.opacity_depth -= 1;
+        if self.opacity_depth == 0 {
+            self.root.end_opacity(ctx)?;
+        }
+        Ok(())
+    }
+
     fn request_redraw(&self) {
         if let Some(redraw) = self.state.borrow().redraw_signal.upgrade() {
             redraw.set(true);
@@ -120,8 +265,11 @@ impl DynHostCore {
     ) -> Result<bool> {
         self.drain_mutations(context);
         let visible = Widget::before_compute_layout(self.root.as_mut(), context, parent_visible)?;
+        let mounted_children_visible = visible && self.mounted_children_visible;
         for child in &mut self.children {
-            child.widget.before_compute_layout(context, visible)?;
+            child
+                .widget
+                .before_compute_layout(context, mounted_children_visible)?;
         }
         Ok(visible)
     }
@@ -155,8 +303,8 @@ impl DynHostCore {
         context: &mut BuildContext<'_>,
         mut batch: QueuedBatch,
     ) -> Vec<crate::errors::AppError> {
-        // Authored component children precede this host's dynamic suffix in layout. Snapshot
-        // before factories run so a callback still cannot change either part during preparation.
+        // Snapshot before factories run. A component may append static children after this
+        // host's contiguous managed range; those retain their independent static ownership.
         let old_roots = match context.tree.children(Widget::id(self.root.as_ref())) {
             Ok(roots) => roots,
             Err(error) => {
@@ -167,25 +315,26 @@ impl DynHostCore {
                 );
             }
         };
-        let static_len = match old_roots.len().checked_sub(self.children.len()) {
-            Some(len)
-                if old_roots[len..]
-                    .iter()
-                    .copied()
-                    .eq(self.children.iter().map(MountedChild::root_id)) =>
-            {
-                len
-            }
-            _ => {
-                return self.reject_without_transaction(
-                    batch,
-                    DynMutationPhase::Prepare,
-                    anyhow::anyhow!(
-                        "dynamic host layout suffix differs from its committed children"
-                    )
+        let dynamic_range =
+            self.children
+                .first()
+                .map_or(Some(old_roots.len()..old_roots.len()), |first| {
+                    let start = old_roots.iter().position(|id| *id == first.root_id())?;
+                    let end = start.checked_add(self.children.len())?;
+                    old_roots
+                        .get(start..end)?
+                        .iter()
+                        .copied()
+                        .eq(self.children.iter().map(MountedChild::root_id))
+                        .then_some(start..end)
+                });
+        let Some(dynamic_range) = dynamic_range else {
+            return self.reject_without_transaction(
+                batch,
+                DynMutationPhase::Prepare,
+                anyhow::anyhow!("dynamic host layout range differs from its committed children")
                     .into(),
-                );
-            }
+            );
         };
         let transaction = match context.begin_candidate_transaction() {
             Ok(transaction) => transaction,
@@ -210,6 +359,10 @@ impl DynHostCore {
                 );
             }
         };
+        let mut tab_order = context
+            .tree
+            .tab_order_edit(Widget::id(self.root.as_ref()), &old_roots);
+        let offset = dynamic_range.start;
         let mut prepared = Vec::<MountedChild>::new();
         let operations = std::mem::take(&mut batch.ops);
         let prepare_result = (|| -> Result<()> {
@@ -226,10 +379,19 @@ impl DynHostCore {
                         let candidate = self.build_candidate(context, transaction, id, factory);
                         let child = retain_failed_candidate(candidate, &mut prepared)?;
                         final_order.insert(index, id)?;
+                        if let Some(edit) = &mut tab_order {
+                            edit.insert(offset + index);
+                        }
                         prepared.push(child);
                     }
                     MutationOp::Move { id, index } => {
-                        final_order.move_child(id, index)?;
+                        let previous = final_order.move_child(id, index)?;
+                        if previous != index
+                            && let Some(edit) = &mut tab_order
+                        {
+                            edit.remove(offset + previous, 1);
+                            edit.insert(offset + index);
+                        }
                     }
                     MutationOp::Replace { old, new, factory } => {
                         if !final_order.contains(old) {
@@ -239,16 +401,33 @@ impl DynHostCore {
                         }
                         let candidate = self.build_candidate(context, transaction, new, factory);
                         let child = retain_failed_candidate(candidate, &mut prepared)?;
+                        if let Some(edit) = &mut tab_order {
+                            let index = offset + final_order.index(old)?;
+                            edit.remove(index, 1);
+                            edit.insert(index);
+                        }
                         final_order.replace(old, new)?;
                         prepared.push(child);
                     }
                     MutationOp::Remove(id) => {
-                        final_order.remove(id)?;
+                        let index = final_order.remove(id)?;
+                        if let Some(edit) = &mut tab_order {
+                            edit.remove(offset + index, 1);
+                        }
                     }
-                    MutationOp::Clear => final_order.clear(),
+                    MutationOp::Clear => {
+                        if let Some(edit) = &mut tab_order {
+                            edit.remove(offset, final_order.len());
+                        }
+                        final_order.clear();
+                    }
                     MutationOp::Set { id, factory } => {
                         let candidate = self.build_candidate(context, transaction, id, factory);
                         let child = retain_failed_candidate(candidate, &mut prepared)?;
+                        if let Some(edit) = &mut tab_order {
+                            edit.remove(offset, final_order.len());
+                            edit.insert(offset);
+                        }
                         final_order.clear();
                         final_order.insert(0, id)?;
                         prepared.push(child);
@@ -284,7 +463,7 @@ impl DynHostCore {
             .enumerate()
             .map(|(index, child)| (child.id, index))
             .collect::<FxHashMap<_, _>>();
-        let final_roots = old_roots[..static_len]
+        let final_roots = old_roots[..dynamic_range.start]
             .iter()
             .copied()
             .chain(final_ids.iter().map(|id| {
@@ -294,6 +473,7 @@ impl DynHostCore {
                     self.children[old_indices[id]].root_id()
                 }
             }))
+            .chain(old_roots[dynamic_range.end..].iter().copied())
             .collect::<Vec<_>>();
         if let Err(error) = context.commit_candidate_children(
             transaction,
@@ -311,6 +491,9 @@ impl DynHostCore {
             );
         }
 
+        if let Some(edit) = tab_order {
+            edit.publish();
+        }
         let mut old = std::mem::take(&mut self.children)
             .into_iter()
             .map(Some)
@@ -511,23 +694,19 @@ impl DynHostCore {
         } else {
             None
         };
-        context.with_child_clip(clip.as_ref(), |context| -> Result<()> {
+        let mut children_context = context.child_ctx((info.x, info.y));
+        children_context.inherit_overflow_mask(self.root.get_base());
+        children_context.with_child_clip(clip.as_ref(), |context| -> Result<()> {
             for child in &mut self.children {
-                child
-                    .widget
-                    .after_compute_layout(&mut context.child_ctx((info.x, info.y)))?;
+                child.widget.after_compute_layout(
+                    &mut context.layout_child_ctx(child.widget.id(), (info.x, info.y)),
+                )?;
             }
             Ok(())
         })?;
         Ok(info)
     }
 
-    fn begin_children_clip(&mut self, context: &mut RenderCtx<'_>) -> Result<bool> {
-        self.root.begin_clip_at_slot(context, DYN_HOST_CLIP_SLOT)
-    }
-    fn end_children_clip(&mut self, context: &mut RenderCtx<'_>) -> Result<()> {
-        self.root.end_clip_at_slot(context, DYN_HOST_CLIP_SLOT)
-    }
     fn children_clip_region(&self) -> Result<ClipRegion> {
         self.root.get_clip_region()
     }
@@ -575,16 +754,106 @@ impl DynHostCore {
         self.for_each_paint_child_mut(|child| child.render(context))
     }
 
-    pub(super) fn render(&mut self, context: &mut RenderCtx<'_>) -> Recording {
-        context.render_widget(self.root.as_mut())?;
-        if !self.root.get_base().clips_children() || self.children.is_empty() {
-            return self.render_children(context);
+    pub(super) fn render_paint_phase(
+        &mut self,
+        ctx: &mut RenderCtx<'_>,
+        phase: ChildPaintPhase,
+    ) -> Recording {
+        // Explicit opacity, a shared glyph fill and promotion own atomic presentation scopes.
+        // Render the whole subtree in its own phase when it can't be split around an ancestor.
+        if self.group_opacity
+            || self.glyph_fill.is_some()
+            || self.foreground.is_some()
+            || self.foreground_scope.is_some()
+            || self.root.get_base().needs_subtree_opacity_group()
+        {
+            let owner_phase = ChildPaintPhase::for_order(self.root.get_base().paint_order());
+            return if phase == owner_phase {
+                self.render(ctx)
+            } else {
+                Recording::Continue(())
+            };
         }
-        if !self.begin_children_clip(context).recording()? {
+        if phase == ChildPaintPhase::BeforeDecoration {
+            ctx.render_widget(self.root.as_mut())?;
+        }
+        if self.children.is_empty() {
             return Recording::Continue(());
         }
-        let render_result = self.render_children(context);
-        render_result.finish_scope(|| self.end_children_clip(context))
+        self.with_child_clip(ctx, phase.clip_slot(), |host, ctx| {
+            host.for_each_paint_child_mut(|child| {
+                if ChildPaintPhase::for_order(child.paint_order()) == phase {
+                    child.render(ctx)
+                } else {
+                    Recording::Continue(())
+                }
+            })
+        })
+    }
+
+    pub(super) fn with_child_clip(
+        &mut self,
+        ctx: &mut RenderCtx<'_>,
+        slot: u32,
+        draw: impl FnOnce(&mut Self, &mut RenderCtx<'_>) -> Recording,
+    ) -> Recording {
+        if !self.root.get_base().clips_children() {
+            return draw(self, ctx);
+        }
+        if !self.root.begin_clip_at_slot(ctx, slot).recording()? {
+            return Recording::Continue(());
+        }
+        draw(self, ctx).finish_scope(|| self.root.end_clip_at_slot(ctx, slot))
+    }
+
+    pub(super) fn render(&mut self, context: &mut RenderCtx<'_>) -> Recording {
+        if self.presentation_depth != 0
+            || !self.group_opacity
+                && self.glyph_fill.is_none()
+                && !self.root.get_base().has_bound_subtree_opacity()
+        {
+            return self.render_body(context);
+        }
+        // Direct rendering (window roots and dynamic children) has no generated outer scope.
+        if !self.begin_presentation(context).recording()? {
+            return Recording::Continue(());
+        }
+        context
+            .with_isolated_foreground(Widget::id(self.root.as_ref()), false, |ctx| {
+                self.render_body(ctx)
+            })
+            .finish_scope(|| self.end_presentation(context))
+    }
+
+    fn render_body(&mut self, context: &mut RenderCtx<'_>) -> Recording {
+        context.render_widget(self.root.as_mut())?;
+        if self.children.is_empty() {
+            if let Some(targets) = &mut self.foreground_scope
+                && !targets.is_empty()
+            {
+                *targets = Rc::from([]);
+            }
+            return Recording::Continue(());
+        }
+        self.with_child_clip(context, DYN_HOST_CLIP_SLOT, |host, ctx| {
+            if host.foreground_scope.is_none() {
+                if host.root.get_base().clips_children() {
+                    return ctx.with_foreground_boundary(
+                        crate::core::foreground::ForegroundBoundary::OwnedClip(Widget::id(
+                            host.root.as_ref(),
+                        )),
+                        |ctx| host.render_children(ctx),
+                    );
+                }
+                return host.render_children(ctx);
+            }
+            let targets = ctx.with_foreground_scope(|ctx| host.render_children(ctx))?;
+            let previous = host.foreground_scope.as_mut().expect("foreground scope");
+            if previous.as_ref() != targets {
+                *previous = Rc::from(targets);
+            }
+            Recording::Continue(())
+        })
     }
 
     pub(super) fn render_portals(&mut self, context: &mut RenderCtx<'_>) -> Recording {
@@ -636,6 +905,31 @@ impl DynHostCore {
     }
 
     pub(super) fn hit_test(
+        &self,
+        result: &mut BoxHitTestResult,
+        pos: (f32, f32),
+        clip_region: Option<&ClipRegion>,
+    ) -> Result<bool> {
+        if let Some(targets) = &self.foreground_scope
+            && result.with_foreground_targets(targets, |result| {
+                self.hit_test_children(result, pos, clip_region)
+            })?
+        {
+            return Ok(true);
+        }
+        if self.root.get_base().clips_children() {
+            result.with_foreground_boundary(
+                crate::core::foreground::ForegroundBoundary::OwnedClip(Widget::id(
+                    self.root.as_ref(),
+                )),
+                |result| self.hit_test_children(result, pos, clip_region),
+            )
+        } else {
+            self.hit_test_children(result, pos, clip_region)
+        }
+    }
+
+    fn hit_test_children(
         &self,
         result: &mut BoxHitTestResult,
         pos: (f32, f32),

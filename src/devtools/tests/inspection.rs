@@ -40,7 +40,7 @@ fn a_trace_of_a_removed_layout_node_reports_an_inspection_error() {
         );
         assert!(
             target
-                .pointer_moved(root.as_ref(), ctx.tree, false, (0.0, 0.0))
+                .pointer_moved(root.as_ref(), ctx.tree, ctx.scene, (0.0, 0.0))
                 .is_err()
         );
     });

@@ -2,6 +2,7 @@ use crate::build::{Recording, RecordingResultExt, RecordingStop};
 use std::{
     cell::{Cell, Ref, RefCell, RefMut},
     rc::Rc,
+    sync::Arc,
 };
 
 use cosmic_text::{Attrs, Buffer};
@@ -15,16 +16,22 @@ use crate::{
         scene_cache::CachedScene,
     },
     hit_test::result::HitTestEntry,
-    input::{CursorIcon, ElementState, Key, NamedKey},
-    interaction::{flags::Interaction, mouse_handler::MouseButton, spatial_index::ClipRegion},
-    layout::{layout::StyleExt, layout_style::Style, measure::TextMeasureContext},
+    interaction::{flags::Interaction, spatial_index::ClipRegion},
+    layout::{
+        layout::StyleExt,
+        layout_style::Style,
+        measure::{MeasureContext, TextMeasureContext},
+    },
     rendering::backend::kurbo::{Affine, Point, Rect as KurboRect},
     scene::scene_ctx::SceneCtx,
     text::{
-        Family, FontFeatures, TextAlign, TextEllipsize, TextSpanPaints, TextStretch, TextUnderline,
-        TextWeight,
+        Family, FontFeatures, TextAlign, TextAlignDirection, TextBaselineFit, TextDirection,
+        TextEllipsize, TextSpanPaints, TextStretch, TextUnderline, TextWeight,
     },
-    text_sys::{overflow::TextOverflow, wrap::TextWrap},
+    text_sys::{
+        overflow::TextOverflow,
+        wrap::{TextWrap, TextWrapStyle},
+    },
     utils::{
         brush::{Brush, sync_image_brush, to_tileink_brush},
         color::Color,
@@ -38,23 +45,37 @@ use crate::{
 mod clamp;
 pub use clamp::TextLineClampMarker;
 mod content;
-use content::{TextContentAuthority, TextSource, buffer_text};
+pub(crate) use content::buffer_text;
+use content::{TextContentAuthority, TextSource};
 mod editing;
+pub(crate) mod flow;
 mod geometry;
+pub use flow::TextPreparedLayout;
 pub use geometry::TextRangeGeometry;
 use geometry::sync_buffer_size_to_bounds;
+mod font_matching;
 #[cfg(test)]
 mod geometry_tests;
 mod inheritance;
 mod inline;
+mod inline_ellipsis;
+mod local_selection;
 mod metrics;
+mod obscuring;
 mod paint;
 mod selection;
+mod underlines;
+mod visual_clusters;
 
 pub use editing::TextEditHandle;
+pub use flow::{TextInlineObject, TextInlinePlacement, TextWrapExclusion};
 
+pub(crate) use selection::document::Registry as TextDocumentRegistry;
 pub use selection::{
-    TextSelection, TextSelectionCommands, TextSelectionHandle, TextWordSelectionRule,
+    TextGroupSelection, TextSelection, TextSelectionBox, TextSelectionCommands,
+    TextSelectionDocument, TextSelectionGroup, TextSelectionHandle, TextSelectionHost,
+    TextSelectionMember, TextSelectionPoint, TextSelectionPolicy, TextSelectionPolicyReading,
+    TextSelectionSeparator, TextSelectionStyle, TextUserSelect, TextWordSelectionRule,
 };
 
 #[derive(Clone)]
@@ -62,13 +83,20 @@ pub(crate) struct TextAttr {
     pub(crate) font_size: VariableCell<f32>,
     pub(crate) line_height: VariableCell<f32>,
     pub(crate) normal_line_height: bool,
+    baseline_fit: TextBaselineFit,
     pub(crate) family: Family,
     pub(crate) weight: VariableCell<TextWeight>,
     pub(crate) stretch: TextStretch,
     pub(crate) letter_spacing: VariableCell<f32>,
     pub(crate) font_features: FontFeatures,
+    fallback_locale: Option<Arc<str>>,
     pub(crate) align: Option<TextAlign>,
+    pub(crate) align_direction: Option<TextAlignDirection>,
+    direction: Option<TextDirection>,
     pub(crate) wrap: TextWrap,
+    pub(crate) wrap_style: TextWrapStyle,
+    pub(crate) wrap_exclusion: Option<TextWrapExclusion>,
+    inline_objects: flow::Objects,
     pub(crate) overflow: TextOverflow,
     pub(crate) ellipsize: VariableCell<TextEllipsize>,
     pub(crate) color: Variable<Brush>,
@@ -89,13 +117,20 @@ impl Default for TextAttr {
             font_size: 16.0.into(),
             line_height: 24.0.into(),
             normal_line_height: false,
+            baseline_fit: TextBaselineFit::default(),
             family: Family::SansSerif, // replaced in Text::build from BuildContext::default_font
             weight: TextWeight::NORMAL.into(),
             stretch: TextStretch::default(),
             letter_spacing: 0.0.into(),
             font_features: FontFeatures::new(),
+            fallback_locale: None,
             align: None,
+            align_direction: None,
+            direction: None,
             wrap: TextWrap::Word,
+            wrap_style: TextWrapStyle::Auto,
+            wrap_exclusion: None,
+            inline_objects: flow::Objects::default(),
             overflow: TextOverflow::Visible,
             ellipsize: TextEllipsize::None.into(),
             color: Brush::Solid(Color::WHITE).into(),
@@ -106,6 +141,11 @@ impl Default for TextAttr {
 }
 
 impl TextAttr {
+    fn cosmic_align(&self) -> Option<cosmic_text::Align> {
+        self.align
+            .unwrap_or(TextAlign::Start)
+            .to_cosmic(self.align_direction)
+    }
     fn effective_font_size(&self) -> f32 {
         if let Some(value) = self
             .devtools_style
@@ -139,6 +179,11 @@ impl TextAttr {
         self.letter_spacing.get()
     }
 
+    fn resolved_cosmic_attrs(&self, fonts: &cosmic_text::FontSystem) -> Attrs<'static> {
+        self.cosmic_attrs()
+            .family(self.family.at_size(self.effective_font_size(), fonts))
+    }
+
     fn cosmic_attrs(&self) -> Attrs<'static> {
         Attrs::new()
             .family(self.family.to_cosmic())
@@ -154,18 +199,25 @@ struct TextSelectionState {
     commands: TextSelectionCommands,
     painting: selection::SelectionPaint,
     events_installed: bool,
+    fallback: Option<local_selection::Fallback>,
 }
 
 impl TextSelectionState {
-    fn new(buffer: Rc<RefCell<Buffer>>, redraw_signal: Rc<Cell<bool>>) -> Self {
-        let handle = TextSelectionHandle::new(buffer, redraw_signal);
+    fn new(
+        buffer: Rc<RefCell<Buffer>>,
+        obscuring: Rc<RefCell<obscuring::Obscuring>>,
+        flow: Rc<RefCell<flow::Prepared>>,
+        redraw_signal: Rc<Cell<bool>>,
+    ) -> Self {
+        let handle = TextSelectionHandle::with_obscuring(buffer, obscuring, flow, redraw_signal);
         let commands = TextSelectionCommands::new(&handle);
-        let painting = selection::SelectionPaint::new(&handle);
+        let painting = selection::SelectionPaint::new();
         Self {
             handle,
             commands,
             painting,
             events_installed: false,
+            fallback: None,
         }
     }
 }
@@ -177,15 +229,21 @@ pub struct Text {
     style: Style,
     pub(crate) buffer: Rc<RefCell<Buffer>>,
     cached_scene: CachedScene,
+    glyph_placement: paint::Placement,
+    repaintable_glyphs: Option<Box<paint::RepaintableGlyphs>>,
     content_box: KurboRect,
-    line_clamp: clamp::LineClamp,
+    flow: Rc<RefCell<flow::Prepared>>,
     // Root-cause fix: BUFFER_EDITED is a one-frame invalidation, while content ownership must
     // persist across later size and style rebuilds until the bound property actually changes.
     content_authority: Rc<Cell<TextContentAuthority>>,
+    obscuring: Option<Rc<RefCell<obscuring::Obscuring>>>,
     selection: Option<TextSelectionState>,
+    document: selection::document::Reading,
 
     pub(crate) props: TextProps,
     inheritance: inheritance::Inheritance,
+    prepared_font: Option<(cosmic_text::Family<'static>, cosmic_text::Weight)>,
+    underlines: underlines::Underlines,
 }
 
 impl Text {
@@ -196,6 +254,19 @@ impl Text {
     const CONTENT_DIRTY: Flag = Flag::new(7);
     const INHERITED_DIRTY: Flag = Flag::new(8);
     const ELLIPSIZE_DIRTY: Flag = Flag::new(9);
+    const UNDERLINE_DIRTY: Flag = Flag::new(10);
+    const REFLOW_DIRTY: Flag = Flag::new(11);
+
+    /// Use the finite available width when intrinsic measurement encounters a soft wrap.
+    /// Short paragraphs and explicit layout widths retain their normal dimensions.
+    pub fn fit_wrapped_width(&mut self, enabled: bool) -> &mut Self {
+        if self.props.fit_wrapped_width != enabled {
+            self.props.fit_wrapped_width = enabled;
+            self.props.base.add_dirty(Self::REFLOW_DIRTY);
+            self.props.base.get_redraw_signal().set(true);
+        }
+        self
+    }
 
     pub fn get_size(&self) -> (f32, f32) {
         self.props.base.get_size()
@@ -203,17 +274,24 @@ impl Text {
     pub fn get_font_size(&self) -> f32 {
         self.props.attr.effective_font_size()
     }
+    /// Current requested weight after preparation, including inheritance and explicit overrides.
+    /// A static font's resolved shaping weight can differ; buffer attributes describe that face.
+    pub fn get_font_weight(&self) -> TextWeight {
+        self.props.attr.weight.get()
+    }
     pub fn measure_text_size(
         &self,
         text: &str,
         font_system: &mut cosmic_text::FontSystem,
     ) -> (f32, f32) {
         let mut buffer = self.buffer.borrow().clone();
+        let mut attrs = self.props.attr.resolved_cosmic_attrs(font_system);
+        font_matching::resolve_weight(&mut attrs, font_system);
         buffer.set_text(
             text,
-            &self.props.attr.cosmic_attrs(),
+            &attrs,
             cosmic_text::Shaping::Advanced,
-            self.props.attr.align.map(|align| align.to_cosmic()),
+            self.props.attr.cosmic_align(),
         );
         buffer.set_metrics(cosmic_text::Metrics::new(
             self.props.attr.effective_font_size(),
@@ -221,6 +299,13 @@ impl Text {
         ));
         buffer.set_wrap(cosmic_text::Wrap::None);
         buffer.set_size(None, None);
+        font_matching::FallbackProjection::default().prepare(
+            &mut buffer,
+            self.props.attr.family,
+            self.props.attr.fallback_locale.as_deref(),
+            &font_matching::InlineFallbacks::default(),
+            font_system,
+        );
         buffer.shape_until_scroll(font_system, false);
         let size = crate::layout::measure::shaped_text_size(&buffer, None);
         (size.width, size.height)
@@ -245,8 +330,9 @@ impl Text {
         Some(TextRangeGeometry {
             transform,
             rects: selection::range_rects(
-                &self.buffer.borrow(),
-                range,
+                &self.display_buffer().borrow(),
+                Some(&self.flow.borrow()),
+                self.display_range(range)?,
                 crate::rendering::backend::kurbo::Affine::IDENTITY,
             )?,
         })
@@ -257,7 +343,7 @@ impl Text {
         if !self.prepared_geometry_is_ready() {
             return None;
         }
-        let mut marker = self.line_clamp.info()?;
+        let mut marker = self.source_marker()?;
         let transform = self.content_transform();
         self.inverse_content_transform()?;
         marker.bounds = geometry::transform_rect(transform, marker.bounds);
@@ -266,15 +352,45 @@ impl Text {
     fn prepared_geometry_is_ready(&self) -> bool {
         // Paint-only changes must not retire prepared geometry or reshape source on hover.
         !(self.props.base.is_dirty(
-            Self::CONTENT_DIRTY | Self::TEXT_DIRTY | Self::BUFFER_EDITED | Self::ELLIPSIZE_DIRTY,
+            Self::CONTENT_DIRTY
+                | Self::TEXT_DIRTY
+                | Self::BUFFER_EDITED
+                | Self::ELLIPSIZE_DIRTY
+                | Self::REFLOW_DIRTY,
         ) || self.props.base.is_common_dirty(Self::LAYOUT_DIRTY)
-            || !self.is_visible())
+            || !self.is_visible()
+            || !self.flow.borrow().is_ready())
+    }
+    /// Read prepared visual lines without shaping or exposing an outstanding RefCell borrow.
+    /// The source buffer retains logical paragraphs; display projections may choose other rows.
+    pub fn with_prepared_layout<R>(
+        &self,
+        read: impl FnOnce(TextPreparedLayout<'_>) -> R,
+    ) -> Option<R> {
+        if !self.prepared_geometry_is_ready() {
+            return None;
+        }
+        let display = self.display_buffer();
+        let buffer = display.borrow();
+        let flow = self.flow.borrow();
+        Some(read(TextPreparedLayout {
+            buffer: &buffer,
+            prepared: &flow,
+            content_to_window: self.content_transform(),
+        }))
     }
     pub fn get_buffer(&self) -> Ref<'_, Buffer> {
         self.buffer.borrow()
     }
     pub fn get_buffer_mut(&mut self) -> RefMut<'_, Buffer> {
-        self.buffer.borrow_mut()
+        let mut buffer = self.buffer.borrow_mut();
+        let mut flow = self.flow.borrow_mut();
+        if flow.restore_fallbacks(&mut buffer) {
+            flow.invalidate();
+            self.props.base.add_dirty(Self::REFLOW_DIRTY);
+            self.props.base.add_common_dirty(Self::LAYOUT_DIRTY);
+        }
+        buffer
     }
     pub fn get_global_pos(&self) -> (f32, f32) {
         self.props.base.get_global_pos()
@@ -309,6 +425,7 @@ impl Text {
     }
     /// Line height in pixels.
     pub fn line_height<'a>(&mut self, line_height: impl Into<VarCellArg<'a, f32>>) -> &mut Self {
+        let previous_rule = self.effective_line_height_rule();
         if self.props.attr.normal_line_height {
             self.props.attr.normal_line_height = false;
             self.props.base.add_dirty(Self::TEXT_DIRTY);
@@ -322,6 +439,9 @@ impl Text {
             Text::TEXT_DIRTY,
             line_height,
         );
+        if self.has_rich_property() && previous_rule != self.effective_line_height_rule() {
+            self.props.base.add_dirty(Self::TEXT_DIRTY);
+        }
         self.props.base.add_common_dirty(Text::LAYOUT_DIRTY);
         self
     }
@@ -330,6 +450,16 @@ impl Text {
         self.props.attr.family = family;
         self.props.base.add_dirty(Text::TEXT_DIRTY);
         self.props.base.add_common_dirty(Text::LAYOUT_DIRTY);
+        self
+    }
+    /// Change the resting vertical glyph fit without reshaping or moving Text's layout box.
+    pub fn baseline_fit(&mut self, fit: TextBaselineFit) -> &mut Self {
+        self.inheritance.declared |= inheritance::BASELINE_FIT;
+        if self.props.attr.baseline_fit != fit {
+            self.props.attr.baseline_fit = fit;
+            self.props.base.add_dirty(Self::PAINT_DIRTY);
+            self.props.base.request_redraw();
+        }
         self
     }
     /// Static OpenType shaping features such as tabular numerals.
@@ -352,7 +482,7 @@ impl Text {
             &mut self.props.attr.underline,
             self.props.base.get_dirty(),
             self.props.base.get_redraw_signal(),
-            Text::PAINT_DIRTY,
+            Text::UNDERLINE_DIRTY,
             underline,
         );
         self
@@ -421,7 +551,37 @@ impl Text {
         self.props.base.add_common_dirty(Text::LAYOUT_DIRTY);
         self
     }
+    /// Inline edge direction for logical alignment; None restores paragraph-auto edges.
+    /// This does not force bidi shaping or change the authored alignment itself.
+    pub fn align_direction(
+        &mut self,
+        direction: impl Into<Option<TextAlignDirection>>,
+    ) -> &mut Self {
+        self.inheritance.declared |= inheritance::ALIGN_DIRECTION;
+        self.props.attr.align_direction = direction.into();
+        self.props.base.add_dirty(Self::TEXT_DIRTY);
+        self.props.base.add_common_dirty(Self::LAYOUT_DIRTY);
+        self
+    }
+    /// Override the base bidi direction. Logical alignment can be authored separately.
+    pub fn direction(&mut self, direction: TextDirection) -> &mut Self {
+        self.inheritance.declared |= inheritance::DIRECTION;
+        self.props.attr.direction = Some(direction);
+        self.buffer
+            .borrow_mut()
+            .set_direction(direction.to_cosmic());
+        self.flow.borrow_mut().invalidate();
+        self.props.base.add_dirty(Self::TEXT_DIRTY);
+        self.props.base.add_common_dirty(Self::LAYOUT_DIRTY);
+        self
+    }
+
     pub fn mark_edited(&mut self) {
+        {
+            let mut flow = self.flow.borrow_mut();
+            flow.inline_fallbacks.clear();
+            flow.invalidate();
+        }
         // A buffer edit is the new content authority. Retiring an older property-content dirty
         // bit prevents first-layout setup (notably Input's initial value) from replacing that
         // buffer with the stale property value. A later reactive property write sets the bit
@@ -440,7 +600,50 @@ impl Text {
         self.props.base.add_dirty(Text::TEXT_DIRTY);
         self.props.base.add_common_dirty(Text::LAYOUT_DIRTY);
     }
-    /// Choose paragraph-local end ellipsis or a global block line-clamp projection.
+    /// Choose the native line-breaking style without changing source or glyph shaping.
+    pub fn wrap_style(&mut self, value: TextWrapStyle) -> &mut Self {
+        self.inheritance.declared |= inheritance::WRAP_STYLE;
+        if self.props.attr.wrap_style != value {
+            self.props.attr.wrap_style = value;
+            self.props.base.add_dirty(Self::REFLOW_DIRTY);
+            self.props.base.add_common_dirty(Self::LAYOUT_DIRTY);
+            self.props.base.get_redraw_signal().set(true);
+        }
+        self
+    }
+    /// Flow word-wrapped, unclamped rows around a separately laid out inline-start box.
+    /// The box starts at the text block's top. Active exclusion uses greedy wrapping; the source
+    /// and shaped clusters are preserved. Pass None to restore the authored wrap style.
+    pub fn wrap_around_start(&mut self, exclusion: Option<TextWrapExclusion>) -> &mut Self {
+        let exclusion = exclusion.filter(|value| value.is_valid());
+        if self.props.attr.wrap_exclusion != exclusion {
+            self.props.attr.wrap_exclusion = exclusion;
+            self.props.base.add_dirty(Self::REFLOW_DIRTY);
+            self.props.base.add_common_dirty(Self::LAYOUT_DIRTY);
+            self.props.base.get_redraw_signal().set(true);
+        }
+        self
+    }
+
+    /// Supply the measured metrics of inline source objects. Place an object in a rich span
+    /// containing U+FFFC with corresponding metadata. The owner reads prepared placements
+    /// to position its own widgets. Updating metrics keeps the text and selection intact.
+    pub fn set_inline_objects(
+        &mut self,
+        objects: impl IntoIterator<Item = TextInlineObject>,
+    ) -> crate::errors::Result<&mut Self> {
+        let objects = flow::Objects::new(objects)?;
+        if self.props.attr.inline_objects != objects {
+            self.props.attr.inline_objects = objects;
+            self.flow.borrow_mut().invalidate();
+            self.props.base.add_dirty(Self::REFLOW_DIRTY);
+            self.props.base.add_common_dirty(Self::LAYOUT_DIRTY);
+            self.props.base.get_redraw_signal().set(true);
+        }
+        Ok(self)
+    }
+
+    /// Choose an inline overflow marker, a paragraph ellipsis or a block line clamp.
     /// The source buffer and explicit accessible name are unchanged; copying retains the source.
     pub fn ellipsize<'a>(&mut self, value: impl Into<VarCellArg<'a, TextEllipsize>>) -> &mut Self {
         self.inheritance.declared |= inheritance::ELLIPSIZE;
@@ -464,6 +667,7 @@ impl Text {
     }
     pub fn editable(&mut self, editable: bool) {
         if editable {
+            self.document.isolate();
             self.props.base.add_interaction(Interaction::EDITABLE);
         } else {
             self.props.base.remove_interaction(Interaction::EDITABLE);
@@ -473,91 +677,20 @@ impl Text {
     fn ensure_selection(&mut self) -> &mut TextSelectionState {
         let transform = self.content_transform();
         let inverse = self.inverse_content_transform();
-        let marker = self.line_clamp.info();
+        let marker = self.source_marker();
+        let obscuring = self.ensure_obscuring();
         let state = self.selection.get_or_insert_with(|| {
-            TextSelectionState::new(Rc::clone(&self.buffer), self.props.base.get_redraw_signal())
+            TextSelectionState::new(
+                Rc::clone(&self.buffer),
+                obscuring,
+                self.flow.clone(),
+                self.props.base.get_redraw_signal(),
+            )
         });
         // Existing and late-created handles both follow the latest prepared content matrix.
         state.handle.set_presentation(transform, inverse);
         state.handle.set_line_clamp_marker(marker);
         state
-    }
-
-    /// Install native pointer selection, focus, and Copy/Select All commands for this text.
-    ///
-    /// A double press selects the Unicode word-bound segment under the pointer and a triple press
-    /// selects its logical line. `edit.select_all` remains the explicit full-buffer operation.
-    ///
-    /// Calling this more than once is a no-op. Editable controls can instead use
-    /// [`Self::selection_handle`] and route their own input surface into the same selection model.
-    pub fn selectable<'a>(
-        &'a mut self,
-        ctx: &mut BuildContext<'_>,
-    ) -> crate::errors::Result<&'a mut Self> {
-        let selection_state = self.ensure_selection();
-        if selection_state.events_installed {
-            return Ok(self);
-        }
-        let selection = selection_state.handle.clone();
-        let commands = selection_state.commands.clone();
-        commands.register(self, ctx)?;
-        self.cursor_icon(CursorIcon::Text);
-
-        let focused_selection = selection.clone();
-        self.on_focused(ctx, move |_| {
-            focused_selection.set_visible(true);
-            Ok(())
-        });
-        let blurred_selection = selection.clone();
-        self.on_blurred(ctx, move |_| {
-            blurred_selection.set_visible(false);
-            blurred_selection.reset_pointer_sequence();
-            Ok(())
-        });
-
-        let pressed_selection = selection.clone();
-        self.on_mouse_down(ctx, MouseButton::Left, move |event_ctx| {
-            pressed_selection.pointer_pressed(event_ctx.event.x, event_ctx.event.y)?;
-            event_ctx.request_redraw();
-            Ok(())
-        });
-
-        let drag_started_selection = selection.clone();
-        self.on_drag_started(ctx, move |event_ctx| {
-            drag_started_selection.pointer_drag_started(
-                event_ctx.event.start_x,
-                event_ctx.event.start_y,
-                event_ctx.event.x,
-                event_ctx.event.y,
-            );
-            event_ctx.request_redraw();
-            Ok(())
-        });
-        let drag_selection = selection.clone();
-        self.on_drag(ctx, move |event_ctx| {
-            drag_selection.extend_to(event_ctx.event.x, event_ctx.event.y);
-            event_ctx.request_redraw();
-            Ok(())
-        });
-
-        self.on_keyboard_input(ctx, move |event_ctx, _| {
-            if event_ctx.event.state == ElementState::Pressed {
-                selection.reset_pointer_sequence();
-                if !event_ctx.event.repeat
-                    && event_ctx.event.logical_key == Key::Named(NamedKey::Copy)
-                {
-                    selection.copy_to_clipboard()?;
-                    event_ctx.request_redraw();
-                }
-            }
-            Ok(())
-        });
-
-        self.selection
-            .as_mut()
-            .expect("selection was initialized before event registration")
-            .events_installed = true;
-        Ok(self)
     }
 
     /// Return the shared selection model owned and painted by this text.
@@ -567,10 +700,12 @@ impl Text {
 
     /// Share the existing shaped buffer and selection with an external editable control.
     /// Edits invalidate layout only when content changes; cursor movement is paint-only.
-    /// Creating the handle materializes a pending property value before its first edit.
+    /// Creating the handle materializes pending characters before its first edit. Font-dependent
+    /// inline attributes are resolved during preparation; reading a handle never requires fonts.
     pub fn editing_handle(&mut self) -> TextEditHandle {
+        self.document.isolate();
         if self.props.base.is_dirty(Self::CONTENT_DIRTY) {
-            self.materialize_property_content();
+            self.materialize_logical_content();
         }
         let selection = self.selection_handle();
         TextEditHandle::new(self, selection)
@@ -623,6 +758,21 @@ impl Text {
         self
     }
 
+    /// Override glyph ink only inside the visible selection.
+    pub fn selection_foreground(&mut self, brush: impl Into<Brush>) -> &mut Self {
+        self.ensure_selection()
+            .handle
+            .foreground_state()
+            .set(Some(brush.into()));
+        self
+    }
+
+    /// Restore each span's original ink inside the selection.
+    pub fn clear_selection_foreground(&mut self) -> &mut Self {
+        self.ensure_selection().handle.foreground_state().set(None);
+        self
+    }
+
     /// Return the selected text, if the range is nonempty and valid.
     pub fn selected_text(&self) -> Option<String> {
         self.selection
@@ -634,11 +784,9 @@ impl Text {
 fn cached_text_scene_depends_on_size(attr: &TextAttr, buffer: &Buffer) -> bool {
     buffer.lines.len() != 1
         || !matches!(attr.wrap, TextWrap::None)
-        // Default alignment follows the actual prepared paragraph base direction.
-        // Read the prepared paragraph instead of assuming that an omitted alignment means left.
-        || !(attr.align == Some(TextAlign::Left)
-            || attr.align.is_none()
-                && !buffer.layout_runs().next().is_some_and(|run|run.rtl))
+        // Even physical left alignment can move an overwide RTL row as its host resizes.
+        || buffer.layout_runs().next().is_some_and(|run| run.rtl)
+        || !matches!(attr.cosmic_align(), None | Some(cosmic_text::Align::Left))
         || attr.overflow == TextOverflow::Clip
         || attr.ellipsize.get() != TextEllipsize::None
         || !matches!(*attr.color.get(), Brush::Solid(_))
@@ -648,6 +796,7 @@ fn cached_text_scene_depends_on_size(attr: &TextAttr, buffer: &Buffer) -> bool {
 pub(crate) struct TextProps {
     content: TextSource,
     span_paints: Variable<TextSpanPaints>,
+    fit_wrapped_width: bool,
     pub(crate) base: ElementBase,
     attr: TextAttr,
 }
@@ -659,6 +808,7 @@ impl Default for TextProps {
         Self {
             content: TextSource::default(),
             span_paints: TextSpanPaints::default().into(),
+            fit_wrapped_width: false,
             base,
             attr: TextAttr::default(),
         }
@@ -771,18 +921,27 @@ impl Widget for Text {
                 props.attr.effective_line_height(),
             );
             let mut buffer = Buffer::new(build_context.font_system, metrics);
-            props.content.apply(&mut buffer, &props.attr);
+            props
+                .content
+                .apply_text(&mut buffer, &props.attr.cosmic_attrs(), &props.attr);
+            buffer.set_wrap(props.attr.wrap.to_cosmic());
             let buffer = Rc::new(RefCell::new(buffer));
             let text_edit = Text {
                 id,
                 style,
                 buffer,
                 cached_scene: CachedScene::new(build_context.scale_factor),
+                glyph_placement: paint::Placement::default(),
+                repaintable_glyphs: None,
                 content_box: KurboRect::ZERO,
-                line_clamp: clamp::LineClamp::default(),
+                flow: Rc::default(),
                 content_authority: Rc::new(Cell::new(TextContentAuthority::Property)),
+                obscuring: None,
                 selection: None,
+                document: selection::document::Reading::default(),
                 inheritance: inheritance::Inheritance::new(build_context),
+                prepared_font: None,
+                underlines: underlines::Underlines::new(build_context),
                 props,
             };
 
@@ -798,31 +957,81 @@ impl Widget for Text {
         self.resolve_inherited_style(build_context)?;
         self.resolve_normal_line_height(build_context.font_system)?;
         self.parent_visible(parent_visible);
-        let layout_inputs =
-            Text::CONTENT_DIRTY | Text::TEXT_DIRTY | Text::BUFFER_EDITED | Text::ELLIPSIZE_DIRTY;
+        let content_changed = self
+            .props
+            .base
+            .is_dirty(Self::CONTENT_DIRTY | Self::BUFFER_EDITED);
+        let layout_inputs = Text::CONTENT_DIRTY
+            | Text::TEXT_DIRTY
+            | Text::BUFFER_EDITED
+            | Text::ELLIPSIZE_DIRTY
+            | Self::REFLOW_DIRTY;
         if self.props.base.is_dirty(layout_inputs) {
-            self.line_clamp.invalidate();
-            if self.props.base.is_dirty(Text::CONTENT_DIRTY) {
-                self.materialize_property_content();
-            } else if self.props.base.is_dirty(Text::TEXT_DIRTY) {
-                self.rebuild_style_content();
+            let new_property = self.props.base.is_dirty(Text::CONTENT_DIRTY);
+            let new_style = self.props.base.is_dirty(Text::TEXT_DIRTY);
+            let masked = self
+                .obscuring
+                .as_ref()
+                .is_some_and(|value| value.borrow().enabled.get());
+            {
+                let mut flow = self.flow.borrow_mut();
+                if new_property || new_style || masked {
+                    flow.restore_fallbacks(&mut self.buffer.borrow_mut());
+                }
+                let inline_leading = !masked && self.props.content.composes_inline_leading();
+                flow.configure(&self.props.attr, build_context.font_system, inline_leading);
             }
-            // Ellipsizing changes shaped layout only. Keep the original text and rich spans.
-            self.buffer
+            if new_property {
+                self.materialize_property_content(build_context.font_system)?;
+            } else if self.props.base.is_dirty(Text::TEXT_DIRTY) {
+                self.rebuild_style_content(build_context.font_system)?;
+            }
+            if let Some(direction) = self.props.attr.direction {
+                self.buffer
+                    .borrow_mut()
+                    .set_direction(direction.to_cosmic());
+            }
+            if !masked {
+                self.flow
+                    .borrow_mut()
+                    .prepare_fallbacks(&mut self.buffer.borrow_mut(), build_context.font_system);
+            }
+            if let Some(obscuring) = &self.obscuring {
+                obscuring.borrow_mut().prepare(
+                    &self.buffer.borrow(),
+                    &self.props.attr,
+                    build_context.font_system,
+                );
+            }
+            // Ellipsizing and obscuring affect prepared glyphs without replacing the source.
+            self.display_buffer()
                 .borrow_mut()
                 .set_ellipsize(self.props.attr.ellipsize.get().to_cosmic());
             build_context.tree.set_node_context(
                 self.id,
-                TextMeasureContext {
-                    buffer: self.buffer.clone(),
-                    line_limit: self.props.attr.ellipsize.get().line_limit(),
-                },
+                Some(MeasureContext::Text(
+                    TextMeasureContext::new(
+                        self.display_buffer(),
+                        self.props.attr.ellipsize.get().line_limit(),
+                        self.flow.clone(),
+                        self.props.attr.wrap,
+                    )
+                    .with_obscured_text(masked)
+                    .with_fit_wrapped_width(self.props.fit_wrapped_width),
+                )),
             )?;
             // Root-cause fix: hidden/zero-area text may not paint for many frames. Consume
             // prepared inputs now so they cannot repeatedly reset shaping and layout caches;
             // keep the scene invalid until a visible, non-empty paint actually rebuilds it.
             self.props.base.remove_dirty(layout_inputs);
             self.props.base.add_dirty(Text::PAINT_DIRTY);
+            // Publish selection changes only after consuming these prepared inputs. Reentrant
+            // source/binding updates then remain pending for their own preparation.
+            if new_property {
+                self.clear_property_selection();
+            } else if new_style {
+                self.reconcile_content_selection();
+            }
         }
         if self.props.base.is_common_dirty(Self::LAYOUT_DIRTY) {
             build_context
@@ -830,6 +1039,9 @@ impl Widget for Text {
                 .set_widget_style(self.id(), &self.style)?;
             self.props.base.remove_common_dirty(Self::LAYOUT_DIRTY);
         }
+        self.underlines
+            .prepare(build_context, self.id, &mut self.props.base)?;
+        self.prepare_document_selection(build_context, content_changed)?;
         Ok(self.is_visible())
     }
 
@@ -844,213 +1056,273 @@ impl Widget for Text {
                 // fragments must use the content box before semantic/range consumers or paint.
                 // The buffer reuses prepared lines when its size and shaping inputs are unchanged.
                 sync_buffer_size_to_bounds(self);
-                self.buffer
+                self.display_buffer()
                     .borrow_mut()
                     .shape_until_scroll(ctx.font_system, false);
             }
-            self.line_clamp.prepare(
-                ctx.font_system,
-                &self.buffer.borrow(),
-                &self.props.attr,
-                self.content_box.width() as f32,
-            );
+            self.flow
+                .borrow_mut()
+                .prepare(ctx.font_system, &mut self.display_buffer().borrow_mut());
         }
+        self.prepare_selection_paint(ctx.font_system);
         self.sync_selection_presentation();
         if let Some(selection) = &self.selection {
-            selection
-                .handle
-                .set_line_clamp_marker(self.line_clamp.info());
+            selection.handle.set_line_clamp_marker(self.source_marker());
         }
         Ok(info)
     }
 
     fn render(&mut self, ctx: &mut RenderCtx<'_>) -> Recording {
-        if self.get_base().is_common_dirty(Self::LAYOUT_DIRTY)
-            || self
+        let clips = self.get_base().positioning_clips.clone();
+        ctx.with_positioning_clips(clips.as_deref(), |ctx| {
+            if self.get_base().is_common_dirty(Self::LAYOUT_DIRTY)
+                || self
+                    .props
+                    .base
+                    .is_dirty(Self::INHERITED_DIRTY | Self::ELLIPSIZE_DIRTY | Self::REFLOW_DIRTY)
+                || self.inheritance.registry_changed()
+                || self.underlines.registry_changed()
+            {
+                return Recording::Break(RecordingStop::Retry(
+                    crate::errors::FrameRetryReason::WidgetSceneNotUpdated {
+                        widget: "Text",
+                        id: self.id(),
+                    },
+                ));
+            }
+            if !self.is_visible()
+                || !self.get_base().is_paint_visible()
+                || !self
+                    .get_base()
+                    .has_presentation_area(self.id())
+                    .recording()?
+            {
+                return Recording::Continue(());
+            }
+            if ctx.renderer_resources_are_fresh()
+                || self.props.base.is_common_dirty(Self::UNINITIALIZED)
+                || self.props.base.is_dirty(Self::COLOR_DIRTY)
+            {
+                sync_image_brush(ctx.renderer, &self.props.attr.color.get()).recording()?;
+            }
+            let width = self.props.base.width.max(0.0).round() as u32;
+            let height = self.props.base.height.max(0.0).round() as u32;
+
+            if width == 0 || height == 0 {
+                return Recording::Continue(());
+            }
+
+            let ellipsize = self.props.attr.ellipsize.get();
+            let overflow = if matches!(ellipsize, TextEllipsize::End(_) | TextEllipsize::InlineEnd)
+            {
+                TextOverflow::Clip
+            } else {
+                self.props.attr.overflow
+            };
+            let content_bounds =
+                KurboRect::from_origin_size(Point::ORIGIN, self.content_box.size());
+            // A first noncollapsed range can arrive after scene finalization. Prepare its lazy
+            // paint metrics in this frame too; this never reshapes or invalidates prepared flow.
+            self.prepare_selection_paint(ctx.font_system);
+            let placement = self
                 .props
                 .base
-                .is_dirty(Self::INHERITED_DIRTY | Self::ELLIPSIZE_DIRTY)
-            || self.inheritance.registry_changed()
-        {
-            return Recording::Break(RecordingStop::Retry(
-                crate::errors::FrameRetryReason::WidgetSceneNotUpdated {
-                    widget: "Text",
-                    id: self.id(),
-                },
-            ));
-        }
-        if !self.is_visible()
-            || !self
-                .get_base()
-                .has_presentation_area(self.id())
-                .recording()?
-        {
-            return Recording::Continue(());
-        }
-        if ctx.renderer_resources_are_fresh()
-            || self.props.base.is_common_dirty(Self::UNINITIALIZED)
-            || self.props.base.is_dirty(Self::COLOR_DIRTY)
-        {
-            sync_image_brush(ctx.renderer, &self.props.attr.color.get()).recording()?;
-        }
-        let width = self.props.base.width.max(0.0).round() as u32;
-        let height = self.props.base.height.max(0.0).round() as u32;
-
-        if width == 0 || height == 0 {
-            return Recording::Continue(());
-        }
-
-        let overflow = if matches!(self.props.attr.ellipsize.get(), TextEllipsize::End(_)) {
-            TextOverflow::Clip
-        } else {
-            self.props.attr.overflow
-        };
-        let size_dirty = self.props.base.is_common_dirty(Text::SIZE_DIRTY);
-        let cached_scene_size_dependent = size_dirty
-            && cached_text_scene_depends_on_size(&self.props.attr, &self.buffer.borrow());
-        let needs_rebuild = !self
-            .cached_scene
-            .is_ready_for(ctx.target_canvas.scale_factor())
-            || self.props.base.is_common_dirty(Text::UNINITIALIZED)
-            || cached_scene_size_dependent
-            || self.props.base.is_dirty(
-                Text::TEXT_DIRTY
-                    | Text::BUFFER_EDITED
-                    | Text::COLOR_DIRTY
-                    | Text::PAINT_DIRTY
-                    | Text::CONTENT_DIRTY,
-            );
-
-        if needs_rebuild {
-            sync_buffer_size_to_bounds(self);
-            let span_paints = self.props.span_paints.get();
-            let layout = {
-                let mut buffer = self.buffer.borrow_mut();
-                if matches!(self.props.content, TextSource::Rich(_))
-                    || self.content_authority.get() == TextContentAuthority::Buffer
-                    || self.line_clamp.info().is_some()
-                    || !span_paints.entries().is_empty()
-                {
-                    // The uniform layout has one brush and discards span paint identities.
-                    // Reuse prepared glyphs instead of flattening colors or reshaping each span.
-                    buffer.shape_until_scroll(ctx.font_system, false);
-                    paint::PreparedText::Runs(ctx.text_context.layout_buffer_runs_filtered(
-                        ctx.font_system,
-                        &buffer,
-                        |line, glyph| self.line_clamp.includes(line, glyph),
-                    ))
-                } else {
-                    paint::PreparedText::Uniform(
-                        ctx.text_context.layout_buffer(ctx.font_system, &mut buffer),
-                    )
-                }
+                .content_paint_plan(self.id(), self.content_box.origin(), ctx)
+                .recording()?;
+            let paint = placement.transform;
+            let dpi = ctx.target_canvas.scale_factor();
+            let fit_baselines = self.props.attr.baseline_fit == TextBaselineFit::LayoutThenDevice;
+            let glyph_placement = paint::Placement {
+                glyph_x_phase: placement.glyph_x_phase(dpi),
+                baseline_grid: fit_baselines
+                    .then(|| placement.layout_baseline_grid(dpi))
+                    .flatten(),
             };
-            let text_brush = self.props.attr.color.get();
-            let text_brush = to_tileink_brush(
-                &text_brush,
-                0.,
-                0.,
-                self.content_box.width() as f32,
-                self.content_box.height() as f32,
-            )
-            .recording()?;
-            let marker = self.line_clamp.paint(ctx.font_system, ctx.text_context);
-            let mut underlines = match self.props.attr.underline.get() {
-                Some(underline) => crate::text_sys::decoration::underline_rects(
-                    &self.buffer.borrow(),
-                    underline,
-                    |line, glyph| self.line_clamp.includes(line, glyph),
-                )
-                .recording()?,
-                None => Vec::new(),
-            };
-            if let Some(underline) = self.props.attr.underline.get()
-                && let Some(rect) = self.line_clamp.underline(underline)
-            {
-                underlines.push(rect);
-            }
-            let span_underlines = crate::text_sys::decoration::span_underline_rects(
-                &self.buffer.borrow(),
-                &span_paints,
-                |line, glyph| self.line_clamp.includes(line, glyph),
-            )
-            .recording()?;
-            let content_box = KurboRect::from_origin_size(Point::ORIGIN, self.content_box.size());
-            self.cached_scene
-                .rebuild(
-                    width as f32,
-                    height as f32,
+            let phase_changed = glyph_placement != self.glyph_placement;
+            let selection_reading = self.selection.as_ref().map(|selection| {
+                selection::PaintReading::new(
+                    &selection.handle,
+                    content_bounds,
+                    overflow,
                     ctx.target_canvas.scale_factor(),
-                    |scene| {
-                        layout.record(
-                            scene,
-                            &text_brush,
-                            (overflow == TextOverflow::Clip).then_some(content_box),
-                            marker.as_ref(),
-                            &span_paints,
-                        );
-                        paint::span_underlines(
-                            scene,
-                            &span_underlines,
-                            &text_brush,
-                            (overflow == TextOverflow::Clip).then_some(content_box),
-                        );
-                        for &rect in &underlines {
-                            paint::underline(
-                                scene,
-                                rect,
-                                &text_brush,
-                                (overflow == TextOverflow::Clip).then_some(content_box),
-                            );
-                        }
-                    },
+                    glyph_placement,
+                    self.inheritance.selection_colors_for(ctx.window_focused),
+                    self.inheritance.selection_underline,
+                )
+            });
+            let glyph_fill = ctx
+                .text_glyph_fill
+                .as_ref()
+                .and_then(|scope| scope.project(paint));
+            let needs_glyph_cache = glyph_fill.is_some()
+                || selection_reading.as_ref().is_some_and(|reading| {
+                    reading.foreground.is_some() || reading.decoration.is_some()
+                });
+            let size_dirty = self.props.base.is_common_dirty(Text::SIZE_DIRTY);
+            let cached_scene_size_dependent = size_dirty
+                && cached_text_scene_depends_on_size(
+                    &self.props.attr,
+                    &self.display_buffer().borrow(),
+                );
+            let needs_rebuild = !self
+                .cached_scene
+                .is_ready_for(ctx.target_canvas.scale_factor())
+                || self.props.base.is_common_dirty(Text::UNINITIALIZED)
+                || cached_scene_size_dependent
+                || (needs_glyph_cache || phase_changed) && self.repaintable_glyphs.is_none()
+                || self.props.base.is_dirty(
+                    Text::TEXT_DIRTY
+                        | Text::BUFFER_EDITED
+                        | Text::COLOR_DIRTY
+                        | Text::PAINT_DIRTY
+                        | Text::UNDERLINE_DIRTY
+                        | Text::CONTENT_DIRTY,
+                );
+
+            if needs_rebuild {
+                sync_buffer_size_to_bounds(self);
+                let span_paints = self.props.span_paints.get();
+                let mut line_baselines = smallvec::SmallVec::new();
+                let (layout, mut inline_ellipsis) = {
+                    let display_buffer = self.display_buffer();
+                    let mut buffer = display_buffer.borrow_mut();
+                    let flow = self.flow.borrow();
+                    let uses_runs = matches!(self.props.content, TextSource::Rich(_))
+                        || self.content_authority.get() == TextContentAuthority::Buffer
+                        || flow.has_projection()
+                        || flow.clamp.info().is_some()
+                        || !span_paints.entries().is_empty()
+                        || fit_baselines;
+                    if uses_runs || ellipsize == TextEllipsize::InlineEnd {
+                        buffer.shape_until_scroll(ctx.font_system, false);
+                    }
+                    let inline_ellipsis = flow.inline_ellipsis(ctx.font_system, &buffer);
+                    let layout = if uses_runs || !inline_ellipsis.is_empty() {
+                        // The uniform layout has one brush and discards span paint identities.
+                        // Reuse prepared glyphs instead of flattening colors or reshaping each span.
+                        paint::PreparedText::Runs(ctx.text_context.layout_runs_filtered(
+                            ctx.font_system,
+                            flow.runs(&buffer).inspect(|run| {
+                                if fit_baselines {
+                                    line_baselines.push(run.line_y);
+                                }
+                            }),
+                            |line, glyph| {
+                                flow.includes(line, glyph) && inline_ellipsis.includes(line, glyph)
+                            },
+                        ))
+                    } else {
+                        paint::PreparedText::Uniform(
+                            ctx.text_context.layout_buffer(ctx.font_system, &mut buffer),
+                        )
+                    };
+                    (layout, inline_ellipsis)
+                };
+                let text_brush = self.props.attr.color.get();
+                let text_brush = to_tileink_brush(
+                    &text_brush,
+                    0.,
+                    0.,
+                    self.content_box.width() as f32,
+                    self.content_box.height() as f32,
                 )
                 .recording()?;
-            self.props
-                .base
-                .remove_common_dirty(Text::UNINITIALIZED | Text::SIZE_DIRTY);
-            self.props.base.remove_dirty(
-                Text::TEXT_DIRTY
-                    | Text::BUFFER_EDITED
-                    | Text::COLOR_DIRTY
-                    | Text::PAINT_DIRTY
-                    | Text::CONTENT_DIRTY,
-            );
-        } else if size_dirty {
-            // Root-cause optimization: exactly one left-aligned, unwrapped, visible solid-color
-            // glyph run has no size-dependent draw data. Explicit line breaks remain dependent on
-            // height because Cosmic Text filters layout runs to the current buffer bounds.
-            sync_buffer_size_to_bounds(self);
-            self.buffer
-                .borrow_mut()
-                .shape_until_scroll(ctx.font_system, false);
-            self.props.base.remove_common_dirty(Text::SIZE_DIRTY);
-        }
+                let marker = inline_ellipsis
+                    .paint(ctx.font_system, ctx.text_context)
+                    .or_else(|| {
+                        self.flow
+                            .borrow_mut()
+                            .clamp
+                            .paint(ctx.font_system, ctx.text_context)
+                    });
+                let underlines = self
+                    .underline_fragments(&span_paints, &inline_ellipsis)
+                    .recording()?;
+                let prepared = paint::PreparedPaint {
+                    layout,
+                    line_baselines,
+                    brush: text_brush,
+                    clip: (overflow == TextOverflow::Clip).then_some(content_bounds),
+                    marker,
+                    paints: span_paints.clone(),
+                    underlines,
+                };
+                if needs_glyph_cache {
+                    // A paint-only change reuses both positioned glyphs and authored span ink.
+                    self.repaintable_glyphs =
+                        Some(Box::new(paint::RepaintableGlyphs::new(prepared)));
+                } else {
+                    self.cached_scene
+                        .rebuild(
+                            width as f32,
+                            height as f32,
+                            ctx.target_canvas.scale_factor(),
+                            |scene| prepared.record(scene, glyph_placement, None, None, None),
+                        )
+                        .recording()?;
+                    self.repaintable_glyphs = None;
+                }
+                self.props
+                    .base
+                    .remove_common_dirty(Text::UNINITIALIZED | Text::SIZE_DIRTY);
+                self.props.base.remove_dirty(
+                    Text::TEXT_DIRTY
+                        | Text::BUFFER_EDITED
+                        | Text::COLOR_DIRTY
+                        | Text::PAINT_DIRTY
+                        | Text::UNDERLINE_DIRTY
+                        | Text::CONTENT_DIRTY,
+                );
+            } else if size_dirty {
+                // Root-cause optimization: exactly one left-aligned, unwrapped, visible solid-color
+                // glyph run has no size-dependent draw data. Explicit line breaks remain dependent on
+                // height because Cosmic Text filters layout runs to the current buffer bounds.
+                sync_buffer_size_to_bounds(self);
+                self.buffer
+                    .borrow_mut()
+                    .shape_until_scroll(ctx.font_system, false);
+                self.props.base.remove_common_dirty(Text::SIZE_DIRTY);
+            }
 
-        let paint = self
-            .props
-            .base
-            .paint_transform_from_origin_in_scope(self.id(), self.content_box.origin(), ctx)
-            .recording()?;
-        let content_transform = self.content_transform();
-        let content_inverse = self.inverse_content_transform();
-        let content_bounds = KurboRect::from_origin_size(Point::ORIGIN, self.content_box.size());
-        let id = self.id();
-        if let Some(selection) = &mut self.selection {
-            selection
-                .handle
-                .set_presentation(content_transform, content_inverse);
-            selection
-                .painting
-                .record(&selection.handle, ctx, id, content_bounds, paint, overflow)
+            let content_transform = self.content_transform();
+            let content_inverse = self.inverse_content_transform();
+            if let Some(glyphs) = &mut self.repaintable_glyphs {
+                glyphs
+                    .repaint(
+                        ctx,
+                        &mut self.cached_scene,
+                        selection_reading.as_ref(),
+                        glyph_fill,
+                        paint::Geometry {
+                            size: (width as f32, height as f32),
+                            content: content_bounds,
+                            placement: glyph_placement,
+                            phase_changed,
+                        },
+                    )
+                    .recording()?;
+                if !needs_glyph_cache {
+                    self.repaintable_glyphs = None;
+                }
+            }
+            let id = self.id();
+            if let (Some(selection), Some(reading)) = (&mut self.selection, &selection_reading) {
+                selection
+                    .handle
+                    .set_presentation(content_transform, content_inverse);
+                selection
+                    .painting
+                    .record(reading, ctx, id, content_bounds, paint)
+                    .recording()?;
+            }
+            self.cached_scene
+                .prepared(ctx.target_canvas.scale_factor())
+                .recording()?
+                .append_to_transform(ctx, self.id(), paint)
                 .recording()?;
-        }
-        self.cached_scene
-            .prepared(ctx.target_canvas.scale_factor())
-            .recording()?
-            .append_to_transform(ctx, self.id(), paint)
-            .recording()?;
-        Recording::Continue(())
+            self.glyph_placement = glyph_placement;
+            Recording::Continue(())
+        })
     }
 
     fn drop_widget(&mut self, build_context: &mut BuildContext) -> crate::errors::Result<()> {
@@ -1059,10 +1331,17 @@ impl Widget for Text {
     }
     fn drop_events(&mut self, build_context: &mut BuildContext) -> crate::errors::Result<()> {
         build_context.remove_events(self.id())?;
+        let document_owned = self.document.owns_selection();
         if let Some(selection) = &mut self.selection {
+            if let Some(fallback) = selection.fallback.take() {
+                fallback.deactivate(&mut self.props.base);
+            }
             selection.events_installed = false;
             selection.handle.reset_pointer_sequence();
-            selection.handle.set_visible(false);
+            // Local handler teardown does not retire the document root's selection adapter.
+            if !document_owned {
+                selection.handle.set_visible(false);
+            }
         }
         Ok(())
     }
@@ -1081,7 +1360,7 @@ impl Widget for Text {
         pos: (f32, f32),
         clip_region: Option<&ClipRegion>,
     ) -> crate::errors::Result<bool> {
-        if !self.can_target_pointer(result) {
+        if !self.can_target_pointer_at(result, pos) {
             return Ok(false);
         }
         self.sync_selection_presentation();
@@ -1171,14 +1450,19 @@ mod tests {
             text.get_base_mut().remove_common_dirty(Text::LAYOUT_DIRTY);
             underline.set(Some(decoration));
             assert!(!text.get_base().is_common_dirty(Text::LAYOUT_DIRTY));
-            assert!(text.get_base().is_dirty(Text::PAINT_DIRTY));
+            assert!(text.get_base().is_dirty(Text::UNDERLINE_DIRTY));
+            assert!(!text.get_base().is_dirty(Text::TEXT_DIRTY));
             let buffer = text.get_buffer();
-            let rects =
-                crate::text_sys::decoration::underline_rects(&buffer, decoration, |_, _| true)
-                    .unwrap();
+            let rects = crate::text_sys::decoration::underline_rects(
+                tileink::text_layout_runs(&buffer),
+                decoration,
+                |_, _| true,
+            )
+            .unwrap();
             let runs: Vec<_> = tileink::text_layout_runs(&buffer).collect();
             assert_eq!(rects.len(), 2);
-            for (rect, run) in rects.iter().zip(runs) {
+            for ((_, baseline, rect), run) in rects.iter().zip(runs) {
+                assert_eq!(*baseline, run.line_y);
                 assert_eq!(rect.y0, f64::from(run.line_y) + 4.0);
                 assert_eq!(rect.height(), 1.0);
                 assert!(rect.width() > 0.0);

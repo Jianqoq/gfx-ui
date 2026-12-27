@@ -92,10 +92,13 @@ pub(crate) fn measure_layout(
         if ancestor.is_dirty() || !ancestor.is_visible() {
             return Ok(None);
         }
-        let location = ancestor.layout().location;
+        let location = ancestor.location_in_parent();
         x += f64::from(location.x);
         y += f64::from(location.y);
         root = ancestor.id();
+        if tree.is_window_layout_root(root) {
+            break;
+        }
     }
     Ok(Some(LayoutGeometry {
         root,

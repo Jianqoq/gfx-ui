@@ -227,7 +227,7 @@ fn format_semantic_node(
     };
     let _ = writeln!(
         output,
-        "{}- node={} role={:?} orientation={:?} automation_id={:?} name={:?} value={:?} numeric_range={:?} bounds=({}, {}, {}, {}) enabled={} focused={} invokable={} clickable={} checked={:?} pressed={:?} selected={:?} expanded={:?} expandable={} active_descendant={:?} item_count={:?} index_scrollable={} clips_children={} modal={} controls={:?} labelled_by={:?} described_by={:?} error_message={:?} read_only={:?} required={:?} multiline={:?} has_popup={:?} multiselectable={:?}",
+        "{}- node={} role={:?} orientation={:?} automation_id={:?} name={:?} value={:?} value_text={:?} numeric_range={:?} bounds=({}, {}, {}, {}) enabled={} focused={} invokable={} clickable={} checked={:?} pressed={:?} selected={:?} expanded={:?} expandable={} active_descendant={:?} item_count={:?} index_scrollable={} clips_children={} modal={} controls={:?} labelled_by={:?} described_by={:?} error_message={:?} read_only={:?} required={:?} multiline={:?} has_popup={:?} multiselectable={:?}",
         "  ".repeat(depth),
         id.as_u64(),
         node.role,
@@ -235,6 +235,7 @@ fn format_semantic_node(
         node.automation_id,
         node.name,
         node.value,
+        node.value_text,
         node.numeric_range,
         node.bounds.x,
         node.bounds.y,
@@ -307,6 +308,7 @@ mod tests {
                 node(root, None, vec![child]),
                 node(child, Some(root), vec![]),
             ],
+            ..Default::default()
         };
 
         let dump = format_semantic_snapshot(&snapshot);
@@ -314,6 +316,10 @@ mod tests {
         assert!(dump.contains("  - node=2"));
         assert!(dump.contains("orientation=Some(Horizontal)"));
         assert!(dump.contains("active_descendant=None"));
+        snapshot.nodes[1].value_text = Some("25 start range".into());
+        assert!(
+            format_semantic_snapshot(&snapshot).contains("value_text=Some(\"25 start range\")")
+        );
         for required in [Some(true), Some(false), None] {
             snapshot.nodes[1].required = required;
             assert!(

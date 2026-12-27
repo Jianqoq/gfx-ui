@@ -64,15 +64,20 @@ pub(crate) fn run() {
         }
         #[cfg(feature = "metal")]
         gpu.backend.verify_content_opacity(false);
+        super::peer_order_tests::verify(&mut gpu, &event_loop);
         super::opacity_tests::verify(&mut gpu, &window);
         super::motion_tests::verify(&mut gpu, &window);
         super::icon_pixel_tests::verify(&mut gpu, &window);
+        super::pixel_reference_tests::verify(&mut gpu, &window);
         super::current_color_tests::verify(&mut gpu, &window);
         super::text_content_box_tests::verify(&mut gpu, &window);
+        super::text_selection_paint_tests::verify(&mut gpu, &window);
         super::text_transform_tests::verify(&mut gpu, &window);
         super::rich_text_pixel_tests::verify(&mut gpu, &window);
+        super::text_glyph_fill_tests::verify(&mut gpu, &window);
         super::shadow_pixel_tests::verify(&mut gpu);
         super::backdrop_pixel_tests::verify(&mut gpu);
+        super::backdrop_pixel_tests::verify_saturation_preserves_gaussian_halo(&mut gpu);
         super::backdrop_pixel_tests::verify_shadow_exclusion(&mut gpu);
         super::backdrop_widget_tests::verify(&mut gpu, &window);
         #[cfg(feature = "metal")]

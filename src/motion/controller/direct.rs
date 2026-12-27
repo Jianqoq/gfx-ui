@@ -212,6 +212,7 @@ impl MotionController {
                         handle,
                         target: declaration.value,
                         transition: declaration.transition,
+                        css_tween: None,
                     },
                 );
             }

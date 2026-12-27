@@ -19,6 +19,12 @@ pub enum LayoutSlot {
     After,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct ExplicitLayout {
+    pub width: bool,
+    pub horizontal_margins: [bool; 2],
+}
+
 #[derive(Clone)]
 pub struct Style {
     pub(crate) motion: Option<Box<crate::motion::native_style::NativeStyles>>,
@@ -37,6 +43,7 @@ pub struct Style {
     pub(crate) box_sizing: VariableCell<BoxSizing>,
     /// Sets the direction of text, table and grid columns, and horizontal overflow.
     pub(crate) direction: VariableCell<Direction>,
+    pub(crate) contain_inline_size: VariableCell<bool>,
 
     // Overflow properties
     /// How children overflowing their container should affect layout
@@ -62,6 +69,8 @@ pub struct Style {
     // Size properties
     /// Sets the initial size of the item
     pub(crate) width: VariableCell<Dimension>,
+    pub(crate) width_explicit: bool,
+    pub(crate) default_width: Option<Box<VariableCell<Dimension>>>,
     pub(crate) height: VariableCell<Dimension>,
 
     /// Controls the minimum size of the item
@@ -79,6 +88,7 @@ pub struct Style {
     /// How large should the margin be on each side?
     pub(crate) margin_left: VariableCell<LengthPercentageAuto>,
     pub(crate) margin_right: VariableCell<LengthPercentageAuto>,
+    pub(crate) horizontal_margins_explicit: [bool; 2],
     pub(crate) margin_top: VariableCell<LengthPercentageAuto>,
     pub(crate) margin_bottom: VariableCell<LengthPercentageAuto>,
     /// How large should the padding be on each side?
@@ -132,6 +142,7 @@ pub struct Style {
     ///
     /// 1.0 is the default value, and this value must be positive.
     pub(crate) flex_shrink: VariableCell<f32>,
+    pub(crate) flex_shrink_declared: bool,
 
     // Grid container properies
     /// Defines the track sizing functions (heights) of the grid rows
@@ -164,6 +175,27 @@ pub struct Style {
 }
 
 impl Style {
+    pub(crate) fn preferred_width(&self) -> Dimension {
+        if !self.width_explicit
+            && let Some(default) = &self.default_width
+        {
+            return default.get();
+        }
+        self.width.get()
+    }
+
+    pub(crate) fn explicit_layout(&self) -> ExplicitLayout {
+        use crate::motion::Property;
+        let [left, right] = self.horizontal_margins_explicit;
+        ExplicitLayout {
+            width: self.width_explicit || self.motion_dimension(Property::Width).is_some(),
+            horizontal_margins: [
+                left || self.motion_number(Property::MarginLeft).is_some(),
+                right || self.motion_number(Property::MarginRight).is_some(),
+            ],
+        }
+    }
+
     /// Update inherited scene visibility without changing this node's Taffy display state.
     ///
     /// Manually positioned composite visuals use this after their owner has measured layout.
@@ -190,6 +222,7 @@ impl Default for Style {
             item_is_replaced: taffy_style.item_is_replaced.into(),
             box_sizing: taffy_style.box_sizing.into(),
             direction: taffy_style.direction.into(),
+            contain_inline_size: false.into(),
             overflow_x: taffy_style.overflow.x.into(),
             overflow_y: taffy_style.overflow.y.into(),
             scrollbar_width: taffy_style.scrollbar_width.into(),
@@ -203,6 +236,8 @@ impl Default for Style {
             inset_top: taffy_style.inset.top.into(),
             inset_bottom: taffy_style.inset.bottom.into(),
             width: taffy_style.size.width.into(),
+            width_explicit: false,
+            default_width: None,
             height: taffy_style.size.height.into(),
             min_width: taffy_style.min_size.width.into(),
             min_height: taffy_style.min_size.height.into(),
@@ -211,6 +246,7 @@ impl Default for Style {
             aspect_ratio: taffy_style.aspect_ratio.into(),
             margin_left: taffy_style.margin.left.into(),
             margin_right: taffy_style.margin.right.into(),
+            horizontal_margins_explicit: [false; 2],
             margin_top: taffy_style.margin.top.into(),
             margin_bottom: taffy_style.margin.bottom.into(),
             padding_left: taffy_style.padding.left.into(),
@@ -235,6 +271,7 @@ impl Default for Style {
             flex_basis: taffy_style.flex_basis.into(),
             flex_grow: taffy_style.flex_grow.into(),
             flex_shrink: taffy_style.flex_shrink.into(),
+            flex_shrink_declared: false,
             grid_template_rows: taffy_style.grid_template_rows.into(),
             grid_template_columns: taffy_style.grid_template_columns.into(),
             grid_auto_rows: taffy_style.grid_auto_rows.into(),
@@ -274,7 +311,7 @@ impl From<Style> for taffy::Style<String> {
                 bottom: val.inset_bottom.get(),
             },
             size: taffy::Size {
-                width: val.width.get(),
+                width: val.preferred_width(),
                 height: val.height.get(),
             },
             min_size: taffy::Size {

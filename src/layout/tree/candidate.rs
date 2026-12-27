@@ -21,6 +21,7 @@ impl LayoutTree {
         Ok(LayoutCandidateTransaction {
             token,
             structure_generation: self.structure_generation,
+            flow_generation: self.flow_generation,
             removed_nodes_len: self.removed_nodes.len(),
         })
     }
@@ -135,6 +136,7 @@ impl LayoutTree {
         }
         self.removed_nodes.truncate(transaction.removed_nodes_len);
         self.structure_generation = transaction.structure_generation;
+        self.flow_generation = transaction.flow_generation;
         Ok(candidate.created)
     }
 
@@ -153,6 +155,16 @@ impl LayoutTree {
         {
             anyhow::bail!("candidate construction cannot mutate a committed layout node");
         }
+        Ok(())
+    }
+
+    // Window resources have no candidate owner to retire on rollback. Reject publication
+    // before mutation rather than letting a failed dynamic factory alter committed content.
+    pub(crate) fn validate_window_resource_mutation(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.candidate.is_none(),
+            "candidate construction cannot mutate window resources"
+        );
         Ok(())
     }
 

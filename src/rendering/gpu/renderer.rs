@@ -23,12 +23,16 @@ impl FrameRenderer {
     pub fn new(backend: BackendRenderer) -> Self {
         Self { backend }
     }
-    pub fn incremental_render_config(&self) -> tileink::IncrementalRenderConfig {
-        self.backend.incremental_render_config()
-    }
-    pub fn set_incremental_render_config(&mut self, config: tileink::IncrementalRenderConfig) {
+    pub fn enable_frame_diagnostics(&mut self) {
+        self.backend.set_profile_capacity(1);
+        let mut config = self.backend.incremental_render_config();
+        config.capture_active_tiles = true;
         self.backend.set_incremental_render_config(config);
     }
+    pub fn latest_profile(&self) -> Option<&backend::FrameProfile> {
+        self.backend.frame_profiles().back()
+    }
+    #[cfg(test)]
     pub fn incremental_render_stats(&self) -> backend::IncrementalRenderStats {
         self.backend.incremental_render_stats()
     }

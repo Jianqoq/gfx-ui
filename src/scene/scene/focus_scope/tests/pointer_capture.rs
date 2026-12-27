@@ -5,6 +5,7 @@ fn press(f: &mut Fixture, button: MouseButton) {
         button,
         Some(MouseDownState {
             component_id: Some(f.outside),
+            click_origin: None,
             x: 1.,
             y: 2.,
             button,
@@ -30,9 +31,12 @@ fn pointer_passthrough_preserves_the_live_trigger_press_when_its_modal_opens() {
             "{button:?} must keep the explicit live cutout press"
         );
         assert!(f.scene.handle_captured_pointer_move(&f.tree).is_none());
-        let event =
-            f.scene
-                .handle_mouse_up(button, crate::input::ModifiersState::SHIFT, &[f.first]);
+        let event = f.scene.handle_mouse_up(
+            button,
+            crate::input::ModifiersState::SHIFT,
+            &[f.first],
+            None,
+        );
         assert!(
             matches!(event,SceneEvent::MouseUp(crate::interaction::component_event::MouseUp{press_target,released_over_target:false,cancelled:false,..}) if press_target==f.outside)
         );

@@ -1,5 +1,7 @@
 //! Buffer-sharing edit operations for independent native input surfaces.
-use super::{Text, TextContentAuthority, TextSelection, TextSelectionHandle, buffer_text};
+use super::{
+    Text, TextContentAuthority, TextSelection, TextSelectionHandle, buffer_text, flow::CaretColumn,
+};
 use crate::{
     build::Widget,
     utils::flags::{common::CommonFlag, flag::Flag},
@@ -15,7 +17,8 @@ use std::{
 /// Shared access to the owning Text's buffer, layout invalidation and selection.
 ///
 /// This is an editing primitive, not an input widget: callers own validation, input routing,
-/// clipboard policy, history and IME transactions. No second buffer or editor is retained.
+/// clipboard policy, history and IME transactions. The source buffer is never cloned per edit;
+/// obscured Text alone retains a derived glyph buffer for its password presentation.
 #[derive(Clone)]
 pub struct TextEditHandle {
     buffer: Rc<RefCell<Buffer>>,
@@ -24,7 +27,8 @@ pub struct TextEditHandle {
     common_dirty: Rc<Cell<CommonFlag>>,
     redraw: Rc<Cell<bool>>,
     selection: TextSelectionHandle,
-    preferred_x: Rc<Cell<Option<i32>>>,
+    column: Rc<Cell<CaretColumn>>,
+    layout_revision: Rc<Cell<u64>>,
     last_selection: Rc<Cell<TextSelection>>,
 }
 fn clamped(buffer: &Buffer, cursor: Option<Cursor>) -> Cursor {
@@ -41,6 +45,7 @@ fn clamped(buffer: &Buffer, cursor: Option<Cursor>) -> Cursor {
 }
 impl TextEditHandle {
     pub(super) fn new(text: &Text, selection: TextSelectionHandle) -> Self {
+        let revision = selection.flow.borrow().revision();
         Self {
             buffer: text.buffer.clone(),
             authority: text.content_authority.clone(),
@@ -49,7 +54,8 @@ impl TextEditHandle {
             redraw: text.get_base().get_redraw_signal(),
             last_selection: Rc::new(Cell::new(selection.get())),
             selection,
-            preferred_x: Rc::default(),
+            column: Rc::default(),
+            layout_revision: Rc::new(Cell::new(revision)),
         }
     }
     /// Exact current contents, including empty lines and their original line endings.
@@ -85,6 +91,11 @@ impl TextEditHandle {
         if equal {
             return false;
         }
+        {
+            let mut flow = self.selection.flow.borrow_mut();
+            flow.restore_fallbacks(&mut buffer);
+            flow.inline_fallbacks.clear();
+        }
         let attrs = AttrsOwned::new(
             &buffer
                 .lines
@@ -97,7 +108,7 @@ impl TextEditHandle {
         drop(buffer);
         self.mark_content_changed();
         self.selection.clear();
-        self.preferred_x.set(None);
+        self.column.set(CaretColumn::None);
         self.last_selection.set(self.selection.get());
         true
     }
@@ -115,32 +126,65 @@ impl TextEditHandle {
         self.edit(|editor| editor.action(font_system, action))
     }
     /// Move using the shaped buffer's visual and bidirectional layout. Vertical moves retain their
-    /// preferred x position until another edit or an external selection change resets it.
+    /// preferred visual column until an edit, external selection change or relayout resets it.
     pub fn move_cursor(&self, font_system: &mut FontSystem, motion: Motion, extend: bool) {
         let selection = self.selection.get();
         if selection != self.last_selection.get() {
-            self.preferred_x.set(None);
+            self.column.set(CaretColumn::None);
+        }
+        let mut flow = self.selection.flow.borrow_mut();
+        if self.layout_revision.replace(flow.revision()) != flow.revision() || !flow.is_ready() {
+            self.column.set(CaretColumn::None);
         }
         let mut buffer = self.buffer.borrow_mut();
         let active = clamped(&buffer, selection.active().or(selection.anchor()));
         let anchor = clamped(&buffer, selection.anchor().or(Some(active)));
-        let Some((cursor, preferred_x)) =
-            buffer.cursor_motion(font_system, active, self.preferred_x.get(), motion)
-        else {
+        let next = if self.selection.is_obscured() {
+            if !extend && selection.has_range() && matches!(motion, Motion::Left | Motion::Right) {
+                let (start, end) = if (anchor.line, anchor.index) <= (active.line, active.index) {
+                    (anchor, active)
+                } else {
+                    (active, anchor)
+                };
+                Some((
+                    if motion == Motion::Left { start } else { end },
+                    CaretColumn::None,
+                ))
+            } else {
+                self.selection.obscuring.borrow().motion(
+                    &buffer,
+                    font_system,
+                    active,
+                    self.column.get(),
+                    motion,
+                    &mut flow,
+                )
+            }
+        } else {
+            flow.prepare_fallbacks(&mut buffer, font_system);
+            flow.motion(font_system, &mut buffer, active, self.column.get(), motion)
+        };
+        let Some((cursor, column)) = next else {
             return;
         };
         drop(buffer);
+        drop(flow);
         let next = if extend {
             TextSelection::new(Some(anchor), Some(cursor))
         } else {
             TextSelection::collapsed(cursor)
         };
-        self.preferred_x.set(preferred_x);
+        self.column.set(column);
         self.selection.set(next);
         self.last_selection.set(next);
     }
     fn edit(&self, operation: impl FnOnce(&mut Editor<'_>)) -> bool {
         let mut buffer = self.buffer.borrow_mut();
+        let restored = self
+            .selection
+            .flow
+            .borrow_mut()
+            .restore_fallbacks(&mut buffer);
         let selection = self.selection.get();
         let active = clamped(&buffer, selection.active().or(selection.anchor()));
         let anchor = clamped(&buffer, selection.anchor().or(Some(active)));
@@ -153,9 +197,10 @@ impl TextEditHandle {
         });
         editor.start_change();
         operation(&mut editor);
-        let changed = editor
+        let change = editor
             .finish_change()
-            .is_some_and(|change| !change.items.is_empty());
+            .filter(|change| !change.items.is_empty());
+        let changed = change.is_some();
         let cursor = editor.cursor();
         let next = match editor.selection() {
             Selection::Normal(anchor) => TextSelection::new(Some(anchor), Some(cursor)),
@@ -167,19 +212,34 @@ impl TextEditHandle {
         };
         drop(editor);
         drop(buffer);
-        if changed {
+        if let Some(change) = change {
+            self.selection
+                .flow
+                .borrow_mut()
+                .inline_fallbacks
+                .apply_edits(&change.items);
             self.mark_content_changed();
         } else {
-            self.dirty.set(self.dirty.get() | Text::PAINT_DIRTY);
+            let mut dirty = self.dirty.get() | Text::PAINT_DIRTY;
+            if restored {
+                self.selection.flow.borrow_mut().invalidate();
+                dirty.add(Text::REFLOW_DIRTY);
+                self.common_dirty
+                    .set(self.common_dirty.get() | CommonFlag::LAYOUT_DIRTY);
+            }
+            self.dirty.set(dirty);
             self.redraw.set(true);
         }
         self.selection.reset_pointer_sequence();
         self.selection.set(next);
         self.last_selection.set(next);
-        self.preferred_x.set(None);
+        self.column.set(CaretColumn::None);
         changed
     }
     fn mark_content_changed(&self) {
+        // An edit can be followed by another key or pointer event before the next frame.
+        // Retire display rows now; stale source indices must not survive until layout.
+        self.selection.flow.borrow_mut().invalidate();
         let mut dirty = self.dirty.get();
         dirty.remove(Text::CONTENT_DIRTY);
         dirty.add(Text::BUFFER_EDITED | Text::PAINT_DIRTY);

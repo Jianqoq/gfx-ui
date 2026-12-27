@@ -768,7 +768,7 @@ dependencies = [
 [[package]]
 name = "gfx_motion"
 version = "0.1.0"
-source = "git+https://github.com/Jianqoq/gfx_motion.git?rev=ed9807a0d35ecf6eb7270b73649fed67b7fce72f#ed9807a0d35ecf6eb7270b73649fed67b7fce72f"
+source = "git+https://github.com/Jianqoq/gfx_motion.git?rev=395d744485fa5b99e21445f72d6b216a8b11e9c6#395d744485fa5b99e21445f72d6b216a8b11e9c6"
 
 [[package]]
 name = "gfx_ui"
@@ -813,6 +813,8 @@ dependencies = [
  "tileink",
  "tokio",
  "tokio-util",
+ "unicode-linebreak",
+ "unicode-script",
  "unicode-segmentation",
  "usvg",
  "windows",
@@ -2136,9 +2138,9 @@ dependencies = [
 
 [[package]]
 name = "taffy"
-version = "0.15.0"
+version = "0.15.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3c8480887e8803986d96a7173729565520d4bbb721ad6b7ad6941a22897207aa"
+checksum = "31f7bd2d97198df05186f93a3a3c306845f40e8b3c22bf9279cdd7e5cf5fea7d"
 dependencies = [
  "serde",
  "slotmap",
@@ -2182,7 +2184,7 @@ dependencies = [
 [[package]]
 name = "tileink"
 version = "0.1.2"
-source = "git+https://github.com/Jianqoq/tileink.git?rev=d534fb31d7f6f6eabb5c4f69905ae8ff544db2fa#d534fb31d7f6f6eabb5c4f69905ae8ff544db2fa"
+source = "git+https://github.com/Jianqoq/tileink.git?rev=93529ce449650ab7dbabadc959e105e1c4f16f93#93529ce449650ab7dbabadc959e105e1c4f16f93"
 dependencies = [
  "ash",
  "block2 0.6.2",

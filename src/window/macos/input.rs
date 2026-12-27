@@ -3,6 +3,7 @@
 use super::ffi;
 use crate::{
     input::*,
+    interaction::PointerDevice,
     window::platform_event::{PlatformEvent, RedrawSource},
 };
 use anyhow::Context;
@@ -48,8 +49,13 @@ pub(super) fn translate(e: &ffi::Event) -> anyhow::Result<Option<PlatformEvent>>
         4 => PlatformEvent::ScaleFactorChanged,
         5 => PlatformEvent::Moved,
         6 => PlatformEvent::WindowFocused(e.a != 0),
-        7 => PlatformEvent::CursorMoved { x: e.x, y: e.y },
+        7 => PlatformEvent::CursorMoved {
+            x: e.x,
+            y: e.y,
+            device: Some(PointerDevice::Mouse),
+        },
         8 => PlatformEvent::MouseInput {
+            device: PointerDevice::Mouse,
             state: if e.a != 0 {
                 ElementState::Pressed
             } else {

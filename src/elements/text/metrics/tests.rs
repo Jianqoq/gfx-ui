@@ -9,7 +9,7 @@ fn load_fonts(ctx: &mut BuildContext) {
     ctx.font_system
         .db_mut()
         .load_font_data(include_bytes!("../../../../tests/fonts/Inter.ttf").to_vec());
-    crate::text_sys::font_defaults::configure_default_families(ctx.font_system);
+    crate::text_sys::font_defaults::configure_default_families(ctx.font_system, &[]);
 }
 fn frame(text: &mut Text, ctx: &mut BuildContext) {
     text.before_compute_layout(ctx, true).unwrap();
@@ -24,7 +24,7 @@ fn normal_height_tracks_inherited_fonts_and_retires_pixel_bindings_until_explici
         ctx.add_child(root.id(), text.id()).unwrap();
         let style = State::new(TextStyle {
             font_size: Some(14.),
-            line_height: Some(70.),
+            line_height: Some(70.0.into()),
             ..Default::default()
         });
         ctx.provide_text_style(root.id(), &style).unwrap();
@@ -119,7 +119,7 @@ fn inherited_style_resolution_allows_font_relative_layout_without_materializing_
         ctx.add_child(root.id(), text.id()).unwrap();
         let style = State::new(TextStyle {
             font_size: Some(22.),
-            line_height: Some(80.),
+            line_height: Some(80.0.into()),
             ..Default::default()
         });
         ctx.provide_text_style(root.id(), &style).unwrap();

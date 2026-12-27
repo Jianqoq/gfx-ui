@@ -6,12 +6,14 @@ pub mod keyboard;
 pub mod mouse_handler;
 pub mod spatial_index;
 
-pub use flags::ActivationKeys;
+pub use flags::{ActivationKeys, FocusPolicy};
 mod pointer_events;
 pub use pointer_events::PointerEvents;
 
 pub(crate) mod observer;
+pub(crate) mod touch;
 pub use observer::{
     KeyboardObserver, PointerButtonChange, PointerButtonEvent, PointerButtonObserver,
-    PointerObserver, WindowKeyEvent, WindowPointer,
+    PointerDevice, PointerObserver, TouchObserver, WindowKeyEvent, WindowPointer,
 };
+pub use touch::{TouchContact, TouchPhase, TouchPoint, WindowTouch};

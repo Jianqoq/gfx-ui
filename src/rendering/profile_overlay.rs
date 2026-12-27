@@ -1,5 +1,5 @@
-//! Native render diagnostics report work counts without timing instrumentation.
-use super::backend::IncrementalRenderStats;
+//! Diagnostics use the submitted frame's CPU measurements without a GPU wait.
+use super::backend::{FrameProfile, IncrementalRenderStats};
 
 const NATIVE_INFO_LINES: usize = 2;
 
@@ -23,11 +23,26 @@ impl ProfileOverlayState {
         self.snapshot.as_ref()
     }
 
-    pub(crate) fn update_incremental_stats(&mut self, stats: &IncrementalRenderStats) {
+    pub(crate) fn update_frame(&mut self, frame: &FrameProfile) {
         if let Some(snapshot) = &mut self.snapshot {
             // Native information is immutable. Reuse it and the line-vector allocation while
             // replacing current metrics, rather than cloning the adapter header every frame.
             snapshot.header_lines.truncate(NATIVE_INFO_LINES);
+            snapshot.header_lines.push(format!(
+                "Tileink CPU {} us: scene {}, prepare {}, encode {}, submit {}",
+                frame.cpu_time().as_micros(),
+                frame.materialization.as_micros(),
+                frame.preparation.as_micros(),
+                frame.encoding.as_micros(),
+                frame.submission.as_micros(),
+            ));
+            let stats = &frame.stats;
+            if let Some(copy) = stats.scroll_reuse {
+                let [width, height] = copy.extent;
+                snapshot
+                    .header_lines
+                    .push(format!("scroll copy: {width}x{height} px"));
+            }
             snapshot
                 .header_lines
                 .extend(incremental_diagnostic_lines(stats));

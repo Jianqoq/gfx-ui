@@ -95,7 +95,16 @@ fn notify(
     available: impl Fn(ElementId) -> bool,
 ) -> crate::errors::Result<()> {
     let tree = crate::layout::LayoutTree::new();
-    registry.notify(WindowPointer::new(point, None, &tree, &[]), available)
+    registry.notify(
+        WindowPointer::new(
+            point,
+            None,
+            &tree,
+            &[],
+            crate::input::ModifiersState::empty(),
+        ),
+        available,
+    )
 }
 #[test]
 fn pointer_ancestry_uses_the_actual_frontmost_hit_instead_of_guessing_from_bounds() {
@@ -106,12 +115,27 @@ fn pointer_ancestry_uses_the_actual_frontmost_hit_instead_of_guessing_from_bound
     let label = tree.new_leaf(Default::default()).unwrap();
     tree.set_children(root, &[covered, overlay]).unwrap();
     tree.set_children(overlay, &[label]).unwrap();
-    let event = WindowPointer::new((10.0, 10.0), Some(label), &tree, &[]);
+    let event = WindowPointer::new(
+        (10.0, 10.0),
+        Some(label),
+        &tree,
+        &[],
+        crate::input::ModifiersState::empty(),
+    );
     assert!(event.is_within(label));
     assert!(event.is_within(overlay));
     assert!(event.is_within(root));
     assert!(!event.is_within(covered));
-    assert!(!WindowPointer::new((10.0, 10.0), None, &tree, &[]).is_within(root));
+    assert!(
+        !WindowPointer::new(
+            (10.0, 10.0),
+            None,
+            &tree,
+            &[],
+            crate::input::ModifiersState::empty()
+        )
+        .is_within(root)
+    );
 }
 
 #[test]
@@ -145,12 +169,22 @@ fn button_observation_preserves_borrowed_snapshot_and_is_independent_of_moves() 
         assert_eq!(event.pointer.buttons.as_ptr() as usize, address);
         assert_eq!(event.pointer.position, (30., 40.));
         assert_eq!(event.pointer.target, None);
+        assert_eq!(
+            event.pointer.modifiers,
+            crate::input::ModifiersState::CONTROL | crate::input::ModifiersState::SHIFT
+        );
         output.set(output.get() + 1);
         Ok(())
     });
     let tree = crate::layout::LayoutTree::new();
     let event = PointerButtonEvent {
-        pointer: WindowPointer::new((30., 40.), None, &tree, &held),
+        pointer: WindowPointer::new(
+            (30., 40.),
+            None,
+            &tree,
+            &held,
+            crate::input::ModifiersState::CONTROL | crate::input::ModifiersState::SHIFT,
+        ),
         change: PointerButtonChange::Released {
             button: MouseButton::Right,
             last: false,
@@ -191,7 +225,13 @@ fn button_cleanup_runs_independent_observers_after_failures_and_retires_owned_re
     }
     let tree = crate::layout::LayoutTree::new();
     let event = PointerButtonEvent {
-        pointer: WindowPointer::new((0., 0.), None, &tree, &[]),
+        pointer: WindowPointer::new(
+            (0., 0.),
+            None,
+            &tree,
+            &[],
+            crate::input::ModifiersState::empty(),
+        ),
         change: PointerButtonChange::Cancelled { button: None },
     };
     assert!(registry.notify(event, |_| true).is_err());
@@ -228,7 +268,13 @@ fn reenabled_button_listener_cannot_receive_a_stale_copied_transition() {
     second.handle().set_enabled(true);
     let tree = crate::layout::LayoutTree::new();
     let event = PointerButtonEvent {
-        pointer: WindowPointer::new((0., 0.), None, &tree, &[]),
+        pointer: WindowPointer::new(
+            (0., 0.),
+            None,
+            &tree,
+            &[],
+            crate::input::ModifiersState::empty(),
+        ),
         change: PointerButtonChange::Cancelled { button: None },
     };
     registry.notify(event, |_| true).unwrap();

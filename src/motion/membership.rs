@@ -4,6 +4,7 @@ use crate::{
     build::{BuildContext, Widget},
     ids::ElementId,
     layout::{Style, StyleExt},
+    scene::scene::RetainedPresentation,
     utils::flags::common::CommonFlag,
 };
 use std::{cell::RefCell, rc::Rc};
@@ -16,17 +17,19 @@ pub(super) struct MemberState {
     pub present: bool,
     pub pop: bool,
     pub applied: bool,
+    exit_presentation: RetainedPresentation,
     pub group: gfx_motion::presence::ExitGroup,
     pub redraw: std::rc::Weak<std::cell::Cell<bool>>,
 }
 impl Member {
-    pub(super) fn new(generation: u64) -> Self {
+    pub(super) fn new(generation: u64, exit_presentation: RetainedPresentation) -> Self {
         Self(Rc::new(RefCell::new(MemberState {
             root: None,
             generation,
             present: true,
             pop: false,
             applied: false,
+            exit_presentation,
             group: Default::default(),
             redraw: Default::default(),
         })))
@@ -61,17 +64,25 @@ impl Membership {
         ctx: &mut BuildContext<'_>,
         control: &MotionController,
     ) -> anyhow::Result<()> {
-        let (present, pop, applied) = {
+        let (present, pop, applied, exit_presentation) = {
             let state = self.signal.0.borrow();
-            (state.present, state.pop, state.applied)
+            (
+                state.present,
+                state.pop,
+                state.applied,
+                state.exit_presentation,
+            )
         };
         if applied {
             return Ok(());
         }
         control.0.borrow().validate(ctx)?;
         Registry::get(ctx).exit(ctx, view.id(), !present)?;
-        ctx.scene
-            .set_presentation_only(ctx.tree, view.id(), !present);
+        ctx.scene.set_presentation_only(
+            ctx.tree,
+            view.id(),
+            (!present).then_some(exit_presentation),
+        );
         if pop && self.popped.is_none() {
             let layout = *ctx.tree.layout(view.id())?;
             // A clone reads the same state but deliberately does not own its subscription.
@@ -84,6 +95,7 @@ impl Membership {
             std::mem::swap(&mut saved.inset_top, &mut style.inset_top);
             std::mem::swap(&mut saved.inset_bottom, &mut style.inset_bottom);
             std::mem::swap(&mut saved.width, &mut style.width);
+            saved.width_explicit = style.width_explicit;
             std::mem::swap(&mut saved.height, &mut style.height);
             std::mem::swap(&mut saved.margin_left, &mut style.margin_left);
             std::mem::swap(&mut saved.margin_right, &mut style.margin_right);
@@ -109,6 +121,7 @@ impl Membership {
             style.inset_top = saved.inset_top;
             style.inset_bottom = saved.inset_bottom;
             style.width = saved.width;
+            style.width_explicit = saved.width_explicit;
             style.height = saved.height;
             style.margin_left = saved.margin_left;
             style.margin_right = saved.margin_right;

@@ -8,4 +8,8 @@ pub(crate) mod visibility;
 
 pub use crate::layout::layout::StyleExt;
 pub use crate::layout::layout_style::{LayoutSlot, Style};
-pub use crate::layout::tree::{LayoutAncestors, LayoutNode, LayoutTree, LayoutTreeScope};
+pub use crate::layout::tree::{
+    BlockInlineLayout, IntrinsicInlineSizes, LayoutAncestors, LayoutNode, LayoutTree,
+    LayoutTreeScope,
+};
+pub use crate::layout::visibility::PaintVisibility;

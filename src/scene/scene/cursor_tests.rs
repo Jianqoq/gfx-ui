@@ -42,7 +42,7 @@ fn dynamic_cursor_survives_press_and_the_first_drag_move() {
             native_crosshair
         );
         ctx.scene
-            .refresh_pointer_hover_after_input(ctx.tree, &window, root.as_ref())
+            .refresh_pointer_hover(ctx.tree, &window, root.as_ref())
             .unwrap();
         trace.push(ctx.scene.get_current_cursor());
         assert_eq!(
@@ -179,7 +179,7 @@ fn dynamic_cursor_retires_on_exit_disable_or_static_cursor_change() {
         root.cursor_icon(CursorIcon::Pointer);
         ctx.scene.request_pointer_hover_refresh();
         ctx.scene
-            .refresh_pointer_hover_after_input(ctx.tree, &window, root.as_ref())
+            .refresh_pointer_hover(ctx.tree, &window, root.as_ref())
             .unwrap();
         assert_eq!(ctx.scene.get_current_cursor(), CursorIcon::Pointer);
         ctx.scene.set_current_cursor(CursorIcon::Crosshair);
@@ -187,7 +187,7 @@ fn dynamic_cursor_retires_on_exit_disable_or_static_cursor_change() {
         root.interaction_handle().set_enabled(false);
         ctx.scene.request_pointer_hover_refresh();
         ctx.scene
-            .refresh_pointer_hover_after_input(ctx.tree, &window, root.as_ref())
+            .refresh_pointer_hover(ctx.tree, &window, root.as_ref())
             .unwrap();
         assert_eq!(ctx.scene.get_current_cursor(), CursorIcon::Default);
         assert_eq!(ctx.scene.hover_cursor_override, None);
@@ -215,7 +215,7 @@ fn authored_cursor_changes_refresh_a_stationary_pointer_without_geometry_or_move
             .handle_mouse_event_with_root(MouseEvent::Move, ctx.tree, &window, root.as_ref())
             .unwrap();
         ctx.scene
-            .refresh_pointer_hover_after_input(ctx.tree, &window, root.as_ref())
+            .refresh_pointer_hover(ctx.tree, &window, root.as_ref())
             .unwrap();
         let redraw = root.get_base().get_redraw_signal();
         redraw.set(false);
@@ -226,7 +226,7 @@ fn authored_cursor_changes_refresh_a_stationary_pointer_without_geometry_or_move
         );
         semantic_snapshot(root.as_mut(), ctx, (200., 200.)).unwrap();
         ctx.scene
-            .refresh_pointer_hover_after_input(ctx.tree, &window, root.as_ref())
+            .refresh_pointer_hover(ctx.tree, &window, root.as_ref())
             .unwrap();
         assert_eq!(ctx.scene.get_current_cursor(), CursorIcon::NotAllowed);
         redraw.set(false);
@@ -238,7 +238,7 @@ fn authored_cursor_changes_refresh_a_stationary_pointer_without_geometry_or_move
         root.clear_cursor_icon();
         semantic_snapshot(root.as_mut(), ctx, (200., 200.)).unwrap();
         ctx.scene
-            .refresh_pointer_hover_after_input(ctx.tree, &window, root.as_ref())
+            .refresh_pointer_hover(ctx.tree, &window, root.as_ref())
             .unwrap();
         assert_eq!(ctx.scene.get_current_cursor(), CursorIcon::Default);
     });
@@ -321,6 +321,48 @@ fn an_explicit_auto_disabled_surface_supplies_only_its_cursor_and_blocks_click_t
                 view.as_ref(),
             )
             .unwrap();
+        view.child
+            .interaction_handle()
+            .set_blur_on_disabled_pointer_press(true);
+        let event = ctx
+            .scene
+            .handle_mouse_event_with_root(
+                MouseEvent::Down {
+                    button: MouseButton::Left,
+                },
+                ctx.tree,
+                &window,
+                view.as_ref(),
+            )
+            .unwrap();
+        assert!(
+            matches!(event, SceneEvent::MultiEvent(events) if events.iter().any(|event| matches!(event, SceneEvent::Blurred(e) if e.id == view.id())))
+        );
+        assert!(!ctx.scene.is_focused(view.id()));
+        assert!(ctx.scene.pointer_input_blocked);
+        assert!(
+            ctx.scene
+                .mouse_down_state(MouseButton::Left)
+                .unwrap()
+                .component_id
+                .is_none()
+        );
+        let event = ctx
+            .scene
+            .handle_mouse_event_with_root(
+                MouseEvent::Up {
+                    button: MouseButton::Left,
+                },
+                ctx.tree,
+                &window,
+                view.as_ref(),
+            )
+            .unwrap();
+        assert!(matches!(
+            event,
+            SceneEvent::None | SceneEvent::MultiEvent(_)
+        ));
+
         for policy in [PointerEvents::Inherit, PointerEvents::None] {
             view.child.set_pointer_events(policy);
             ctx.scene
@@ -384,7 +426,7 @@ fn retained_availability_and_pointer_policy_refresh_a_stationary_cursor() {
             .handle_mouse_event_with_root(MouseEvent::Move, ctx.tree, &window, root.as_ref())
             .unwrap();
         ctx.scene
-            .refresh_pointer_hover_after_input(ctx.tree, &window, root.as_ref())
+            .refresh_pointer_hover(ctx.tree, &window, root.as_ref())
             .unwrap();
         let handle = root.interaction_handle();
         for (enabled, policy, expected) in [
@@ -398,7 +440,7 @@ fn retained_availability_and_pointer_policy_refresh_a_stationary_cursor() {
             handle.set_pointer_events(policy);
             semantic_snapshot(root.as_mut(), ctx, (200., 200.)).unwrap();
             ctx.scene
-                .refresh_pointer_hover_after_input(ctx.tree, &window, root.as_ref())
+                .refresh_pointer_hover(ctx.tree, &window, root.as_ref())
                 .unwrap();
             assert_eq!(
                 ctx.scene.get_current_cursor(),

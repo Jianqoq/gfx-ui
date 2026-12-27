@@ -1536,7 +1536,7 @@ SOFTWARE.
 
 MIT
 
-gfx_motion 0.1.0 @ ed9807a0d35ecf6eb7270b73649fed67b7fce72f
+gfx_motion 0.1.0 @ 395d744485fa5b99e21445f72d6b216a8b11e9c6
 
 The MIT License (MIT)
 
@@ -2154,7 +2154,7 @@ THE SOFTWARE.
 
 MIT
 
-taffy 0.15.0
+taffy 0.15.1
 
 MIT License
 
@@ -2211,7 +2211,7 @@ SOFTWARE.
 
 MIT
 
-tileink 0.1.2 @ d534fb31d7f6f6eabb5c4f69905ae8ff544db2fa
+tileink 0.1.2 @ 93529ce449650ab7dbabadc959e105e1c4f16f93
 
 MIT License
 

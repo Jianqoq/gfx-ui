@@ -2,15 +2,20 @@ mod backdrop;
 mod border;
 pub use border::BorderStyle;
 mod background;
-mod clip;
+pub(crate) mod clip;
 mod corners;
+pub(crate) use corners::Corners;
+mod outline;
 mod ring;
 use crate::build::{Recording, RecordingResultExt, RecordingStop};
 pub use background::BackgroundClip;
+pub use outline::RectOutlineLayer;
+mod layout_layer;
 mod liquid_glass;
 mod opacity;
 mod props;
 pub(crate) mod shadow;
+mod transition;
 
 use std::rc::Rc;
 
@@ -22,6 +27,7 @@ use crate::elements::retained_layer_revision::RetainedLayerRevision;
 use crate::elements::scene_cache::CachedScene;
 use crate::layout::layout::StyleExt;
 use crate::layout::layout_style::Style;
+use crate::layout::measure::{MeasureContext, project_natural_aspect};
 use crate::rendering::backend::{
     Brush as TileinkBrush, Canvas, Radius, StrokeWidths,
     kurbo::{Affine, Point, Rect as KurboRect},
@@ -37,9 +43,22 @@ use crate::{
     elements::build::{BuildContext, Widget},
 };
 
+use super::pixel_snap::PixelSnapPlan;
 pub use liquid_glass::LiquidGlass;
 pub use props::{BorderRadius, BorderWidths, RectProps};
 pub use shadow::{RectShadow, RectShadowKind, RectShadowLayer};
+
+/// Coordinate grid used when pixel snapping is enabled on a rectangle.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RectPixelSnapGrid {
+    /// Fit the presented rectangle to the target's physical pixels.
+    #[default]
+    Device,
+    /// Fit the layout edges before presentation transforms and device scaling.
+    Layout,
+    /// Fit the layout edges first, then align the projected paint to backing pixels.
+    LayoutThenDevice,
+}
 
 use liquid_glass::draw_liquid_glass;
 use shadow::draw_rect_shadow;
@@ -69,10 +88,9 @@ impl DevtoolsRectStyleOverrides {
     }
 }
 
-/// Resolve authored corner geometry once so paint, effects, clipping, and hit testing agree.
-///
-/// Fixed radii reject non-finite and negative values and clamp each corner to half the shortest
-/// side. Pill geometry is explicit and always resolves to exactly half the shortest side.
+/// Resolve one CSS-style corner silhouette for paint, effects, clipping and hit testing.
+/// Adjacent corner sums constrain a shared scale; a lone corner may exceed half a side.
+/// Pill geometry remains explicit and resolves to half the shortest side.
 pub(crate) fn resolved_border_radius(
     authored: BorderRadius,
     mode: BorderRadiusMode,
@@ -80,15 +98,42 @@ pub(crate) fn resolved_border_radius(
     height: f32,
 ) -> anyhow::Result<BorderRadius> {
     use super::geometry::non_negative;
-    let limit = 0.5 * non_negative(width, "Rect.width")?.min(non_negative(height, "Rect.height")?);
+    let width = f64::from(non_negative(width, "Rect.width")?);
+    let height = f64::from(non_negative(height, "Rect.height")?);
     if mode == BorderRadiusMode::Pill {
-        return Ok(BorderRadius::all(limit));
+        return Ok(BorderRadius::all((0.5 * width.min(height)) as f32));
     }
+    let tl = f64::from(non_negative(authored.top_left, "Rect.radius.top_left")?);
+    let tr = f64::from(non_negative(authored.top_right, "Rect.radius.top_right")?);
+    let bl = f64::from(non_negative(
+        authored.bottom_left,
+        "Rect.radius.bottom_left",
+    )?);
+    let br = f64::from(non_negative(
+        authored.bottom_right,
+        "Rect.radius.bottom_right",
+    )?);
+    // Use f64 for sums and the shared ratio: valid f32 extremes must not overflow or
+    // underflow before multiplication returns the fitted logical-pixel radii.
+    let factor = [
+        (tl + tr, width),
+        (bl + br, width),
+        (tl + bl, height),
+        (tr + br, height),
+    ]
+    .into_iter()
+    .fold(1.0_f64, |factor, (sum, extent)| {
+        if sum > extent {
+            factor.min(extent / sum)
+        } else {
+            factor
+        }
+    });
     Ok(BorderRadius {
-        top_left: non_negative(authored.top_left, "Rect.radius.top_left")?.min(limit),
-        top_right: non_negative(authored.top_right, "Rect.radius.top_right")?.min(limit),
-        bottom_left: non_negative(authored.bottom_left, "Rect.radius.bottom_left")?.min(limit),
-        bottom_right: non_negative(authored.bottom_right, "Rect.radius.bottom_right")?.min(limit),
+        top_left: (tl * factor) as f32,
+        top_right: (tr * factor) as f32,
+        bottom_left: (bl * factor) as f32,
+        bottom_right: (br * factor) as f32,
     })
 }
 
@@ -125,7 +170,7 @@ fn has_border_widths(widths: BorderWidths) -> bool {
 }
 
 fn border_has_paint(props: &RectProps) -> bool {
-    let border = props.border_color.get();
+    let border = props.paint_border();
     // Fully transparent borders reserve layout space but must not create invisible SDF draws.
     if matches!(&*border, Brush::Solid(color) if color.a == 0) {
         return false;
@@ -135,7 +180,7 @@ fn border_has_paint(props: &RectProps) -> bool {
     if !props.liquid_glass_enabled && props.background_clip.get() == BackgroundClip::PaddingBox {
         return true;
     }
-    *props.color.get() != *border
+    *props.paint_color() != *border
 }
 
 #[inline]
@@ -175,7 +220,7 @@ fn build_background_brush(
     w: f32,
     h: f32,
 ) -> anyhow::Result<Option<TileinkBrush>> {
-    let brush = props.color.get();
+    let brush = props.paint_color();
     if matches!(&*brush, Brush::Solid(color) if color.a == 0) {
         Ok(None)
     } else {
@@ -190,11 +235,18 @@ pub struct Rect {
     pub(crate) props: RectProps,
     pub(crate) style: Style,
     cached_scene: CachedScene,
+    layout_layer: Option<Box<layout_layer::LayoutLayer>>,
+    layout_group: Option<ElementId>,
     clip_revision: RetainedLayerRevision<18>,
-    opacity_revision: RetainedLayerRevision<18>,
+    clip_positioned_overflow: bool,
+    clip_children_follows_positioning: bool,
+    opacity_revision: RetainedLayerRevision<19>,
     opacity_layer_active: bool,
     backdrop_delegated: bool,
     cached_backdrop_delegated: bool,
+    transitions: Option<Box<transition::Runtime>>,
+    image_content: bool,
+    image_size: Option<taffy::Size<f32>>,
 }
 
 impl Rect {
@@ -214,6 +266,7 @@ impl Rect {
                 | Self::GEOMETRY_VALIDATION_DIRTY,
         );
     }
+    const STYLE_TRANSITION_DIRTY: Flag = Flag::new(12);
     const COLOR_DIRTY: Flag = Flag::new(0);
     const BORDER_DIRTY: Flag = Flag::new(1);
     const BUBBLE_DIRTY: Flag = Flag::new(2);
@@ -227,6 +280,7 @@ impl Rect {
     const BORDER_WIDTHS_DIRTY: Flag = Flag::new(9);
     const BACKDROP_DIRTY: Flag = Flag::new(10);
     const RING_DIRTY: Flag = Flag::new(11);
+    const IMAGE_CONTENT_DIRTY: Flag = Flag::new(13);
 
     fn validate_authored_geometry_if_dirty(&mut self) -> anyhow::Result<()> {
         if self.props.base.is_dirty(Self::GEOMETRY_VALIDATION_DIRTY) {
@@ -240,12 +294,47 @@ impl Rect {
 
     /// Declare a rounded padding-box boundary for ordinary dynamic or statically composed children.
     /// The surface's own background, ring and shadow remain outside that child boundary.
+    /// By default this follows ownership. A component can opt into positioning ancestry with
+    /// [Self::clip_children_follow_positioning].
     pub fn clip_children(&mut self, enabled: bool) -> &mut Self {
+        if self.clip_children_follows_positioning {
+            return self.clip_positioned_overflow(enabled);
+        }
         if self.props.base.set_clips_children(enabled) {
             self.semantic_clips_children(enabled);
         }
         self
     }
+    /// Select the ancestry used by [Self::clip_children] without changing its enabled state.
+    ///
+    /// Positioning ancestry lets a child anchored outside the surface escape its overflow mask.
+    /// Ownership ancestry clips all ordinary descendants, regardless of their containing block.
+    /// Select one policy when composing a surface. Use [Self::clip_positioned_overflow] directly
+    /// when an independent overflow mask and an explicit ownership clip must coexist.
+    pub fn clip_children_follow_positioning(&mut self, follow: bool) -> &mut Self {
+        if follow != self.clip_children_follows_positioning {
+            let enabled = if follow {
+                self.props.base.clips_children()
+            } else {
+                self.clip_positioned_overflow
+            };
+            self.clip_children(false);
+            self.clip_children_follows_positioning = follow;
+            self.clip_children(enabled);
+        }
+        self
+    }
+
+    /// Clip descendant overflow whose positioning chain passes through this padding box.
+    /// Absolute or fixed descendants anchored beyond this box can extend outside it.
+    pub fn clip_positioned_overflow(&mut self, enabled: bool) -> &mut Self {
+        if enabled != self.clip_positioned_overflow {
+            self.clip_positioned_overflow = enabled;
+            self.props.base.request_redraw();
+        }
+        self
+    }
+
     pub fn get_width(&self) -> f32 {
         self.props.base.width
     }
@@ -267,15 +356,57 @@ impl Rect {
     }
     /// Surface background color or theme token.
     pub fn color<'a>(&mut self, brush: impl Into<VarArg<'a, Brush>>) -> &mut Self {
+        if self.props.color_space != crate::motion::StyleColorSpace::Srgb {
+            self.props.base.add_dirty(Self::STYLE_TRANSITION_DIRTY);
+            self.props.base.get_redraw_signal().set(true);
+        }
+        self.props.color_space = crate::motion::StyleColorSpace::Srgb;
         handle_arg(
             self.id(),
             &mut self.props.color,
             self.props.base.get_dirty(),
             self.props.base.get_redraw_signal(),
-            Rect::COLOR_DIRTY,
+            Self::COLOR_DIRTY | Self::IMAGE_CONTENT_DIRTY,
             brush,
         );
         self
+    }
+
+    /// Use the image brush as intrinsic content for a leaf surface. Its decoded dimensions
+    /// contribute to automatic layout. Explicit box sizes and aspect ratios take precedence.
+    /// Path-backed content may decode on the first layout; pass decoded pixels to avoid I/O.
+    pub fn image_content(&mut self, enabled: bool) -> &mut Self {
+        if self.image_content != enabled {
+            self.image_content = enabled;
+            self.props.base.add_dirty(Self::IMAGE_CONTENT_DIRTY);
+            self.props.base.request_redraw();
+        }
+        self
+    }
+
+    fn prepare_image_content(&mut self, ctx: &mut BuildContext) -> anyhow::Result<()> {
+        if !self.props.base.is_dirty(Self::IMAGE_CONTENT_DIRTY) {
+            return Ok(());
+        }
+        let size = if self.image_content
+            && let Brush::Image(image) = &*self.props.color.get()
+        {
+            let (width, height) = image.dimensions()?;
+            Some(taffy::Size {
+                width: width as f32,
+                height: height as f32,
+            })
+        } else {
+            None
+        };
+        if size != self.image_size {
+            ctx.tree
+                .set_node_context(self.id(), size.map(MeasureContext::Replaced))?;
+            self.image_size = size;
+            self.props.base.add_common_dirty(Self::LAYOUT_DIRTY);
+        }
+        self.props.base.remove_dirty(Self::IMAGE_CONTENT_DIRTY);
+        Ok(())
     }
 
     /// Clip only the color/image background; border, layout, hit target and effects keep their box.
@@ -334,8 +465,83 @@ impl Rect {
         self.props.base.get_redraw_signal().set(true);
         self
     }
+    /// Read the fitted corner radii in the surface's logical coordinates after layout.
+    ///
+    /// Includes the effective native style and capsule sizing, before any target pixel-grid
+    /// snapping or presentation transform. Decorations can share the surface's geometry
+    /// without binding or duplicating its authored border style.
+    pub fn resolved_border_radius(&self) -> anyhow::Result<BorderRadius> {
+        let (width, height) = self.get_size();
+        let (radius, mode) = self.props.effective_border_radius(width, height);
+        resolved_border_radius(radius, mode, width, height)
+    }
+
+    /// Select the coordinate grid for this rectangle's paint and clip.
+    ///
+    /// Layout, accessibility and hit testing retain their original coordinates. This choice
+    /// doesn't enable snapping when the widget or an enclosing scope has opted out.
+    pub fn pixel_snap_grid(&mut self, grid: RectPixelSnapGrid) -> &mut Self {
+        if self.props.pixel_snap_grid != grid {
+            self.props.pixel_snap_grid = grid;
+            self.props.base.get_redraw_signal().set(true);
+        }
+        self
+    }
+
+    /// Sample the fitted background and border at their fractional backing-layer origin.
+    ///
+    /// Applies to paint using the Layout grid under translation. Integer layer origins and
+    /// surfaces with overflowing decorations or backdrop effects keep direct rasterization.
+    /// Layout, child paint, clipping and pointer targeting retain their original coordinates.
+    pub fn sample_fractional_layout_layer(&mut self, enabled: bool) -> &mut Self {
+        if let Some(layer) = &mut self.layout_layer {
+            if layer.enabled == enabled {
+                return self;
+            }
+            layer.enabled = enabled;
+        } else if enabled {
+            self.layout_layer = Some(Box::default());
+        } else {
+            return self;
+        }
+        self.props.base.get_redraw_signal().set(true);
+        self
+    }
+
+    /// Mark this track-like surface as sharing a fractional sample with other
+    /// surfaces that have the same owner. The owner is a live element in this window.
+    /// Only paint is collected; this leaves the Rect's hit and layout state intact.
+    pub fn share_fractional_layout_layer(&mut self, owner: Option<ElementId>) -> &mut Self {
+        if self.layout_group != owner {
+            self.layout_group = owner;
+            self.props.base.get_redraw_signal().set(true);
+        }
+        self
+    }
+
+    fn rect_paint_plan(&self, ctx: &RenderCtx<'_>) -> crate::errors::Result<PixelSnapPlan> {
+        let base = &self.props.base;
+        match self.props.pixel_snap_grid {
+            RectPixelSnapGrid::Device => base.paint_plan_for_context(self.id(), ctx),
+            RectPixelSnapGrid::Layout => {
+                base.layout_pixel_plan(self.id(), ctx.pixel_snap_allowed())
+            }
+            RectPixelSnapGrid::LayoutThenDevice => base.layout_then_device_pixel_plan(
+                self.id(),
+                ctx.target_canvas.scale_factor(),
+                ctx.pixel_snap_allowed(),
+                ctx.pixel_snap_reference.as_ref(),
+            ),
+        }
+    }
+
     /// Border color or theme token.
     pub fn border_color<'a>(&mut self, brush: impl Into<VarArg<'a, Brush>>) -> &mut Self {
+        if self.props.border_color_space != crate::motion::StyleColorSpace::Srgb {
+            self.props.base.add_dirty(Self::STYLE_TRANSITION_DIRTY);
+            self.props.base.get_redraw_signal().set(true);
+        }
+        self.props.border_color_space = crate::motion::StyleColorSpace::Srgb;
         handle_arg(
             self.id(),
             &mut self.props.border_color,
@@ -512,6 +718,42 @@ impl Rect {
     pub fn get_ring_width(&self) -> Option<f32> {
         self.props.ring.as_ref().map(|ring| ring.width.get())
     }
+    /// Paint independent outline strokes in front-to-back order after the surface background
+    /// and border. They reserve no layout space and do not replace rings or shadows.
+    pub fn outlines<'a>(
+        &mut self,
+        layers: impl Into<VarArg<'a, Vec<RectOutlineLayer>>>,
+    ) -> &mut Self {
+        let id = self.id();
+        let dirty = self.props.base.get_dirty();
+        let redraw = self.props.base.get_redraw_signal();
+        let target = self.props.outlines.get_or_insert_with(|| Vec::new().into());
+        handle_arg(
+            id,
+            target,
+            dirty,
+            redraw,
+            Self::RING_DIRTY | Self::GEOMETRY_VALIDATION_DIRTY,
+            layers,
+        );
+        self
+    }
+    /// Snapshot all authored outline layers without changing their source ownership.
+    pub fn get_outlines(&self) -> Vec<RectOutlineLayer> {
+        self.props
+            .outlines
+            .as_ref()
+            .map_or_else(Vec::new, |v| v.get().clone())
+    }
+    pub fn clear_outlines(&mut self) -> &mut Self {
+        if self.props.outlines.take().is_some() {
+            self.props
+                .base
+                .add_dirty(Self::RING_DIRTY | Self::GEOMETRY_VALIDATION_DIRTY);
+            self.props.base.request_redraw();
+        }
+        self
+    }
     /// Read the first (frontmost) authored geometry, including a bound animation sample.
     /// Use `get_shadows` to inspect every independently colored layer.
     pub fn get_shadow(&self) -> Option<RectShadow> {
@@ -594,9 +836,17 @@ impl RectProps {
         if let Some(ring) = &self.ring {
             non_negative(ring.width.get(), "Rect.ring.width")?;
         }
+        if let Some(outlines) = &self.outlines {
+            for layer in outlines.get().iter() {
+                layer.validate()?;
+            }
+        }
         finite(self.effective_opacity(), "Rect.opacity")?;
         if let Some(sigma) = &self.backdrop_blur {
             non_negative(sigma.get(), "Rect.backdrop_blur")?;
+        }
+        if let Some(saturation) = &self.backdrop_saturation {
+            non_negative(saturation.get(), "Rect.backdrop_saturation")?;
         }
         if let Some(shadows) = &self.shadows {
             shadows.try_for_each(|shadow, _| {
@@ -632,7 +882,7 @@ impl RectProps {
         {
             return opacity;
         }
-        self.opacity.get()
+        self.paint_opacity()
     }
 
     pub(crate) fn effective_border_radius(
@@ -644,7 +894,7 @@ impl RectProps {
         let authored = if self.border_radius_mode == BorderRadiusMode::Pill {
             BorderRadius::all(0.5 * width.min(height))
         } else {
-            self.border_radius.get()
+            self.paint_radius()
         };
         use crate::motion::Property;
         let value = |property, fallback| {
@@ -778,13 +1028,15 @@ impl Widget for Rect {
         ctx: &mut RenderCtx<'_>,
     ) -> crate::errors::Result<Option<bool>> {
         if self.props.base.clips_children() {
-            self.begin_clip_at_slot(ctx, 2).map(Some)
+            let id = ctx.declared_clip_layer_id(self.id);
+            self.begin_clip_layer(ctx, id).map(Some)
         } else {
             Ok(None)
         }
     }
     fn end_declared_children_clip(&mut self, ctx: &mut RenderCtx<'_>) -> crate::errors::Result<()> {
-        self.end_clip_at_slot(ctx, 2)
+        let id = ctx.declared_clip_layer_id(self.id);
+        self.end_clip_layer(ctx, id)
     }
     fn devtools_style_snapshot(&self) -> crate::devtools::DevtoolsStyleSnapshot {
         use crate::devtools::DevtoolsStyleProperty;
@@ -884,7 +1136,9 @@ impl Widget for Rect {
         self.props.border_widths_source = None;
         self.props.shadows = None;
         self.props.ring = None;
+        self.props.outlines = None;
         self.props.backdrop_blur = None;
+        self.props.backdrop_saturation = None;
         build_context.remove(self.id)?;
         Ok(())
     }
@@ -913,11 +1167,18 @@ impl Widget for Rect {
                 id,
                 style,
                 cached_scene: CachedScene::new(build_context.scale_factor),
+                layout_layer: None,
+                layout_group: None,
                 clip_revision: RetainedLayerRevision::new(),
+                clip_positioned_overflow: false,
+                clip_children_follows_positioning: false,
                 opacity_revision: RetainedLayerRevision::new(),
                 opacity_layer_active: false,
                 backdrop_delegated: false,
                 cached_backdrop_delegated: false,
+                transitions: None,
+                image_content: false,
+                image_size: None,
             }))
         })
     }
@@ -930,10 +1191,19 @@ impl Widget for Rect {
         self.sync_motion_style();
         self.sync_border_widths()?;
         self.validate_authored_geometry_if_dirty()?;
+        self.prepare_style_transition(build_context)?;
+        self.prepare_image_content(build_context)?;
         if self.props.base.is_common_dirty(Self::LAYOUT_DIRTY) {
-            build_context
-                .tree
-                .set_widget_style(self.id(), &self.style)?;
+            let style = self.transitioned_layout();
+            build_context.tree.set_projected_widget_style(
+                self.id(),
+                style.as_ref().unwrap_or(&self.style),
+                |layout| {
+                    if let Some(size) = self.image_size {
+                        project_natural_aspect(layout, size);
+                    }
+                },
+            )?;
             self.props.base.remove_common_dirty(Self::LAYOUT_DIRTY);
         }
         Ok(self.is_visible())
@@ -953,94 +1223,87 @@ impl Widget for Rect {
         }
         self.validate_authored_geometry_if_dirty()?;
         self.props.validate_layout_geometry()?;
+        self.prepare_positioning_mask()?;
         Ok(info)
     }
     fn render(&mut self, ctx: &mut RenderCtx<'_>) -> Recording {
-        if self.get_base().is_common_dirty(Self::LAYOUT_DIRTY)
-            || self.props.base.is_dirty(Self::BORDER_WIDTHS_DIRTY)
-        {
-            return Recording::Break(RecordingStop::Retry(
-                crate::errors::FrameRetryReason::WidgetSceneNotUpdated {
-                    widget: "Rect",
-                    id: self.id(),
-                },
-            ));
-        }
-        if !self.is_visible()
-            || !self
-                .get_base()
-                .has_presentation_area(self.id())
-                .recording()?
-        {
-            return Recording::Continue(());
-        }
+        let clips = self.get_base().positioning_clips.clone();
+        ctx.with_positioning_clips(clips.as_deref(), |ctx| {
+            if self.get_base().is_common_dirty(Self::LAYOUT_DIRTY)
+                || self.props.base.is_dirty(Self::BORDER_WIDTHS_DIRTY)
+            {
+                return Recording::Break(RecordingStop::Retry(
+                    crate::errors::FrameRetryReason::WidgetSceneNotUpdated {
+                        widget: "Rect",
+                        id: self.id(),
+                    },
+                ));
+            }
+            if !self.is_visible()
+                || !self.get_base().is_paint_visible()
+                || !self
+                    .get_base()
+                    .has_presentation_area(self.id())
+                    .recording()?
+            {
+                return Recording::Continue(());
+            }
 
-        sync_rect_image_resource(ctx, &mut self.props).recording()?;
+            sync_rect_image_resource(ctx, &mut self.props).recording()?;
 
-        let plan = self
-            .props
-            .base
-            .paint_plan_in_scope(
-                self.id(),
-                ctx.target_canvas.scale_factor(),
-                ctx.pixel_snap_allowed(),
-            )
-            .recording()?;
-        self.cached_scene
-            .set_pixel_geometry(plan.grid, plan.size(self.props.base.get_size()));
-        let needs_rebuild = self.backdrop_delegated != self.cached_backdrop_delegated
-            || !self
-                .cached_scene
-                .is_ready_for(ctx.target_canvas.scale_factor())
-            || self
-                .props
-                .base
-                .is_common_dirty(Self::UNINITIALIZED | Self::SIZE_DIRTY)
-            || self.props.base.is_dirty(
-                Self::COLOR_DIRTY
-                    | Self::BORDER_DIRTY
-                    | Self::OPACITY_DIRTY
-                    | Self::SHADOW_DIRTY
-                    | Self::LIQUID_GLASS_DIRTY
-                    | Self::BACKDROP_DIRTY
-                    | Self::RING_DIRTY,
-            );
-
-        if needs_rebuild {
-            let (w, h) = self.props.base.get_size();
-            self.cached_scene
-                .rebuild_with_size(w, h, ctx.target_canvas.scale_factor(), |scene| {
-                    render_rect_at(
-                        &mut self.props,
-                        true,
-                        scene,
-                        0.0,
-                        0.0,
-                        self.backdrop_delegated,
-                    )
-                })
+            let plan = self.rect_paint_plan(ctx).recording()?;
+            self.update_positioning_paint(plan, ctx.transform_drag_preview_affine(plan.transform))
                 .recording()?;
-            self.cached_backdrop_delegated = self.backdrop_delegated;
-            self.props
-                .base
-                .remove_common_dirty(Self::UNINITIALIZED | Self::SIZE_DIRTY);
-            self.props.base.remove_dirty(
-                Self::COLOR_DIRTY
-                    | Self::BORDER_DIRTY
-                    | Self::OPACITY_DIRTY
-                    | Self::SHADOW_DIRTY
-                    | Self::LIQUID_GLASS_DIRTY
-                    | Self::BACKDROP_DIRTY
-                    | Self::RING_DIRTY,
-            );
-        }
+            self.cached_scene
+                .set_pixel_geometry(plan.grid, plan.size(self.props.base.get_size()));
+            let needs_rebuild = self.backdrop_delegated != self.cached_backdrop_delegated
+                || !self
+                    .cached_scene
+                    .is_ready_for(ctx.target_canvas.scale_factor())
+                || self
+                    .props
+                    .base
+                    .is_common_dirty(Self::UNINITIALIZED | Self::SIZE_DIRTY)
+                || self.props.base.is_dirty(
+                    Self::COLOR_DIRTY
+                        | Self::BORDER_DIRTY
+                        | Self::OPACITY_DIRTY
+                        | Self::SHADOW_DIRTY
+                        | Self::LIQUID_GLASS_DIRTY
+                        | Self::BACKDROP_DIRTY
+                        | Self::RING_DIRTY,
+                );
 
-        self.cached_scene
-            .prepared(ctx.target_canvas.scale_factor())
-            .recording()?
-            .append_to_transform(ctx, self.id(), plan.transform)
-            .recording()?;
-        Recording::Continue(())
+            if needs_rebuild {
+                let (w, h) = self.props.base.get_size();
+                self.cached_scene
+                    .rebuild_with_size(w, h, ctx.target_canvas.scale_factor(), |scene| {
+                        render_fitted_rect(
+                            &mut self.props,
+                            scene,
+                            (0.0, 0.0),
+                            plan,
+                            self.backdrop_delegated,
+                        )
+                    })
+                    .recording()?;
+                self.cached_backdrop_delegated = self.backdrop_delegated;
+                self.props
+                    .base
+                    .remove_common_dirty(Self::UNINITIALIZED | Self::SIZE_DIRTY);
+                self.props.base.remove_dirty(
+                    Self::COLOR_DIRTY
+                        | Self::BORDER_DIRTY
+                        | Self::OPACITY_DIRTY
+                        | Self::SHADOW_DIRTY
+                        | Self::LIQUID_GLASS_DIRTY
+                        | Self::BACKDROP_DIRTY
+                        | Self::RING_DIRTY,
+                );
+            }
+
+            self.paint_surface(ctx, plan)
+        })
     }
     fn contains_point(&self, pos: (f32, f32)) -> crate::errors::Result<bool> {
         self.props.validate_geometry()?;
@@ -1084,10 +1347,10 @@ fn sync_rect_image_resource(ctx: &mut RenderCtx<'_>, props: &mut RectProps) -> a
     let [background, border, shadow] =
         rect_image_sync_flags(props, ctx.renderer_resources_are_fresh());
     if background {
-        sync_image_brush(ctx.renderer, &props.color.get())?;
+        sync_image_brush(ctx.renderer, &props.paint_color())?;
     }
     if border {
-        sync_image_brush(ctx.renderer, &props.border_color.get())?;
+        sync_image_brush(ctx.renderer, &props.paint_border())?;
     }
     if shadow && let Some(shadows) = &props.shadows {
         shadows.try_for_each_paint(|_, brush| sync_image_brush(ctx.renderer, brush))?;
@@ -1100,12 +1363,22 @@ fn sync_rect_image_resource(ctx: &mut RenderCtx<'_>, props: &mut RectProps) -> a
     {
         sync_image_brush(ctx.renderer, &ring.color.get())?;
     }
+    if let Some(outlines) = &props.outlines
+        && (ctx.renderer_resources_are_fresh()
+            || props.base.is_common_dirty(Rect::UNINITIALIZED)
+            || props.base.is_dirty(Rect::RING_DIRTY))
+    {
+        for layer in outlines.get().iter().filter(|l| l.width > 0.) {
+            sync_image_brush(ctx.renderer, &layer.color)?;
+        }
+    }
     Ok(())
 }
 
 fn rect_image_sync_flags(props: &RectProps, fresh_renderer_resources: bool) -> [bool; 3] {
     let uninitialized = props.base.is_common_dirty(Rect::UNINITIALIZED);
-    let border_visible = has_border_widths(props.border_widths) && border_has_paint(props);
+    // Layout and paint share the sampled widths; the authored target stays bound separately.
+    let border_visible = has_border_widths(props.paint_border_widths()) && border_has_paint(props);
     let shadow_visible = props
         .shadows
         .as_ref()
@@ -1134,12 +1407,23 @@ pub(crate) fn render_rect_at(
     if !visible {
         return Ok(());
     }
-    props.validate_geometry()?;
     let plan = super::pixel_snap::plan(
         props.base.world_transform(),
         scene.scale_factor(),
         props.base.pixel_snap_enabled(),
     );
+    render_fitted_rect(props, scene, (x, y), plan, backdrop_in_scope)
+}
+
+fn render_fitted_rect(
+    props: &mut RectProps,
+    scene: &mut Canvas,
+    (x, y): (f32, f32),
+    plan: PixelSnapPlan,
+    backdrop_in_scope: bool,
+) -> crate::errors::Result<()> {
+    // The recording transform, cached geometry, border and clip must use the same fitted box.
+    props.validate_geometry()?;
     let (w, h) = plan.size(props.base.get_size());
     if w <= 0.0 || h <= 0.0 {
         return Ok(());
@@ -1154,7 +1438,7 @@ pub(crate) fn render_rect_at(
             f64::from(w),
             f64::from(h),
         )?,
-        border_widths: fitted_border_widths(props.border_widths, plan),
+        border_widths: fitted_border_widths(props.paint_border_widths(), plan),
         x,
         y,
         width: w,
@@ -1177,7 +1461,6 @@ pub(crate) fn render_rect_at(
     // The backdrop contains prior surfaces, never this surface's own shadow/foreground.
     let backdrop = !backdrop_in_scope && backdrop::begin(props, scene, &geometry);
     draw_rect_shadow(props, x, y, w, h, scene)?;
-    ring::draw(props.ring.as_ref(), &geometry, scene)?;
 
     if props.liquid_glass_enabled {
         draw_liquid_glass(props, scene, &geometry, patterned_border.as_ref())?;
@@ -1190,9 +1473,22 @@ pub(crate) fn render_rect_at(
                 geometry.corners,
                 geometry.border_widths,
                 patterned_border.as_ref(),
-                to_tileink_brush(&props.border_color.get(), x, y, w, h)?,
+                to_tileink_brush(&props.paint_border(), x, y, w, h)?,
             );
         }
+    }
+    // The ring geometry already excludes the surface. Drawing its coverage after
+    // the fill prevents fractional edge pixels from being attenuated a second time.
+    ring::draw(props.ring.as_ref(), &geometry, scene)?;
+    // Outline is foreground paint, including the part straddling the border box.
+    // Painting with the outer ring before the background would erase its interior half.
+    if let Some(outlines) = &props.outlines {
+        outline::draw(
+            &outlines.get(),
+            &geometry,
+            props.base.projection_scale(),
+            scene,
+        )?;
     }
     if backdrop {
         scene.pop_layer();

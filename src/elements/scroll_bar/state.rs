@@ -7,6 +7,7 @@ use std::{
 use super::{
     ScrollAxis,
     geometry::{ScrollBarGeometry, calculate as calculate_geometry},
+    press::PressMotion,
 };
 use crate::var::StateCell;
 
@@ -59,10 +60,12 @@ pub(super) struct ScrollBarInner {
     pub rail_size: StateCell<Option<(f32, f32)>>,
     pub content_size: StateCell<(f32, f32)>,
     pub min_thumb: StateCell<f32>,
+    pub round_thumb_length: StateCell<bool>,
     pub interaction_thickness: StateCell<f32>,
     /// `None` derives the wheel multiplier from the live viewport extent.
     pub sensitivity: StateCell<Option<f32>>,
     pub line_step: StateCell<f32>,
+    pub page_step: StateCell<Option<f32>>,
     pub show_endpoints: StateCell<bool>,
     pub endpoint_extent: StateCell<f32>,
     pub endpoint_gap: StateCell<f32>,
@@ -71,6 +74,7 @@ pub(super) struct ScrollBarInner {
     pub thumb_axis_range: StateCell<(f32, f32)>,
     pub spring: StateCell<Option<SpringState>>,
     pub redraw_signal: Rc<Cell<bool>>,
+    pub press_motion: RefCell<Option<Rc<PressMotion>>>,
     measured: Cell<u8>,
     motion_readiness: RefCell<Option<StateCell<()>>>,
 }
@@ -91,9 +95,11 @@ impl ScrollBarState {
             rail_size: StateCell::new(None),
             content_size: StateCell::new((0.0, 0.0)),
             min_thumb: StateCell::new(20.0),
+            round_thumb_length: StateCell::new(false),
             interaction_thickness: StateCell::new(6.0),
             sensitivity: StateCell::new(None),
             line_step: StateCell::new(40.0),
+            page_step: StateCell::new(None),
             show_endpoints: StateCell::new(false),
             endpoint_extent: StateCell::new(16.0),
             endpoint_gap: StateCell::new(0.0),
@@ -102,9 +108,16 @@ impl ScrollBarState {
             thumb_axis_range: StateCell::new((0.0, 0.0)),
             spring: StateCell::new(None),
             redraw_signal,
+            press_motion: RefCell::new(None),
             measured: Cell::new(0),
             motion_readiness: RefCell::default(),
         }))
+    }
+
+    pub fn cancel_press(&self) {
+        if let Some(press) = self.press_motion.borrow().as_ref() {
+            press.cancel();
+        }
     }
 
     pub fn mark_measured(&self, viewport: bool, content: bool) {
@@ -165,6 +178,9 @@ impl ScrollBarState {
         if let Some(sensitivity) = self.sensitivity.get_val() {
             finite(sensitivity, "ScrollBar.sensitivity")?;
         }
+        if let Some(step) = self.page_step.get_val() {
+            non_negative(step, "ScrollBar.page_step")?;
+        }
         Ok(())
     }
 
@@ -190,11 +206,14 @@ impl ScrollBarState {
         }
         self.validate_parameters()?;
         let show_endpoints = self.show_endpoints.get_val();
-        calculate_geometry(
-            D::viewport(viewport_size),
+        let viewport = D::viewport(viewport_size);
+        let content = D::content(content_size);
+        let offset = self.visual_offset();
+        let geometry = calculate_geometry(
+            viewport,
             D::viewport(rail_size.unwrap_or(viewport_size)),
-            D::content(content_size),
-            self.visual_offset(),
+            content,
+            offset,
             self.min_thumb.get_val(),
             if show_endpoints {
                 self.endpoint_extent.get_val()
@@ -206,7 +225,14 @@ impl ScrollBarState {
             } else {
                 0.0
             },
-        )
+        )?;
+        Ok(geometry.map(|geometry| {
+            if self.round_thumb_length.get_val() {
+                geometry.with_rounded_thumb(offset, content - viewport)
+            } else {
+                geometry
+            }
+        }))
     }
 }
 

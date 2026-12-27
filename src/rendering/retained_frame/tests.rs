@@ -353,3 +353,78 @@ fn replacing_layer_reparents_surviving_child_before_removing_subtree() {
         Affine::translate((8.0, 0.0))
     );
 }
+
+#[test]
+fn positioning_clip_runs_share_masks_without_reordering_direct_or_effect_paint() {
+    use peniko::kurbo::Shape;
+    let mut direct = Canvas::new(64, 64, 1.0);
+    let mut recorder = RetainedFrameRecorder::new((64, 64), 1.0);
+    let descriptor = RetainedLayerDescriptor::ClipPath {
+        path: Rect::new(0.0, 0.0, 28.0, 28.0).to_path(0.1),
+        transform: Affine::IDENTITY,
+        rule: tileink::FillRule::NonZero,
+        tolerance: 0.1,
+    };
+    let draw = leaf(Color::WHITE);
+    let first = RetainedNodeId::new(18, 1);
+    let second = RetainedNodeId::new(19, 1);
+    let third = RetainedNodeId::new(20, 1);
+    let effect = RetainedNodeId::new(21, 1);
+
+    let mask = recorder
+        .begin_overflow_layer(&mut direct, 1, &descriptor)
+        .unwrap();
+    recorder
+        .append_cached(&mut direct, first, &draw, Affine::IDENTITY)
+        .unwrap();
+    recorder.end_layer(&mut direct, mask).unwrap();
+    assert_eq!(
+        recorder
+            .begin_overflow_layer(&mut direct, 1, &descriptor)
+            .unwrap(),
+        mask
+    );
+    recorder
+        .append_cached(&mut direct, second, &draw, Affine::IDENTITY)
+        .unwrap();
+    recorder.end_layer(&mut direct, mask).unwrap();
+
+    // An intervening direct draw outside the clip requires a new run, even before a cached leaf.
+    direct.push_rect(
+        Rect::new(14.0, 14.0, 30.0, 30.0),
+        tileink::Radius::ZERO,
+        Color::BLACK,
+    );
+    let next = recorder
+        .begin_overflow_layer(&mut direct, 1, &descriptor)
+        .unwrap();
+    assert_ne!(mask, next);
+    recorder
+        .append_cached(&mut direct, third, &draw, Affine::IDENTITY)
+        .unwrap();
+    recorder.end_layer(&mut direct, next).unwrap();
+
+    recorder
+        .begin_layer(
+            &mut direct,
+            effect,
+            1,
+            RetainedLayerDescriptor::OpacityGroup { opacity: 0.6 },
+        )
+        .unwrap();
+    let nested = recorder
+        .begin_overflow_layer(&mut direct, 1, &descriptor)
+        .unwrap();
+    recorder.end_layer(&mut direct, nested).unwrap();
+    recorder.end_layer(&mut direct, effect).unwrap();
+
+    let storage = recorder.finish(direct).unwrap().storage;
+    assert_eq!(
+        storage.root_order,
+        [mask, RetainedNodeId::new(u64::MAX, 1), next, effect]
+    );
+    assert_eq!(storage.non_root_children[&mask], [first, second]);
+    assert_eq!(storage.non_root_children[&next], [third]);
+    assert_eq!(storage.non_root_children[&effect], [nested]);
+    assert_eq!(storage.layers.len(), 4);
+}

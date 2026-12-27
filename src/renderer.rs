@@ -157,18 +157,15 @@ impl Renderer {
         self.surface.scale_factor()
     }
 
-    pub(crate) fn incremental_render_stats(&self) -> backend::IncrementalRenderStats {
-        self.resources.stats()
-    }
-
     fn render_tileink(
         &mut self,
         font_system: &mut cosmic_text::FontSystem,
         target: crate::rendering::gpu::renderer::Target<'_>,
     ) -> crate::errors::Result<crate::rendering::gpu::renderer::Submission> {
         let submission = self.resources.render(font_system, target)?;
-        let stats = self.incremental_render_stats();
-        self.profile_overlay.update_incremental_stats(&stats);
+        if let Some(profile) = self.resources.latest_profile() {
+            self.profile_overlay.update_frame(profile);
+        }
         Ok(submission)
     }
 }
@@ -209,6 +206,11 @@ impl HookDispatch<'_, '_> {
             window: self.window,
             event,
             remaining_scroll_delta: (0.0, 0.0),
+            focus_reveal_translation: peniko::kurbo::Vec2::ZERO,
+            click_propagation_stopped: false,
+            keyboard_activation_prevented: false,
+            activation_cancellation: Default::default(),
+            release_click_device: None,
             async_executor: self.async_executor,
             redraw_signal: self.redraw_signal,
         }

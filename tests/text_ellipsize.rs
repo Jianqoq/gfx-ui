@@ -87,7 +87,7 @@ fn live_ellipsis_can_be_overridden_and_ancestry_defaults_can_resume() {
         row.root.width(px(160.));
         let inherited = State::new(TextStyle {
             font_size: Some(14.),
-            line_height: Some(21.),
+            line_height: Some(21.0.into()),
             ellipsize: Some(TextEllipsize::End(NonZeroUsize::new(2).unwrap())),
             ..Default::default()
         });

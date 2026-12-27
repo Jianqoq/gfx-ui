@@ -110,7 +110,7 @@ impl OrderPlan {
         Ok(())
     }
 
-    pub(super) fn move_child(&mut self, id: DynChildId, index: usize) -> Result<()> {
+    pub(super) fn move_child(&mut self, id: DynChildId, index: usize) -> Result<usize> {
         let Some(&node) = self.by_id.get(&id) else {
             return Err(anyhow::anyhow!("dynamic move target is not mounted").into());
         };
@@ -124,7 +124,15 @@ impl OrderPlan {
         let (left, right) = self.split(root, index);
         let left = self.merge(left, Some(node));
         self.root = self.merge(left, right);
-        Ok(())
+        Ok(old_index)
+    }
+
+    pub(super) fn index(&self, id: DynChildId) -> Result<usize> {
+        let node = *self
+            .by_id
+            .get(&id)
+            .ok_or_else(|| anyhow::anyhow!("dynamic order target is not mounted"))?;
+        self.rank(node)
     }
 
     pub(super) fn replace(&mut self, old: DynChildId, new: DynChildId) -> Result<()> {
@@ -140,7 +148,7 @@ impl OrderPlan {
         Ok(())
     }
 
-    pub(super) fn remove(&mut self, id: DynChildId) -> Result<()> {
+    pub(super) fn remove(&mut self, id: DynChildId) -> Result<usize> {
         let Some(&node) = self.by_id.get(&id) else {
             return Err(anyhow::anyhow!("dynamic remove target is not mounted").into());
         };
@@ -148,7 +156,7 @@ impl OrderPlan {
         let detached = self.detach_at(index)?;
         debug_assert_eq!(detached, node);
         self.by_id.remove(&id);
-        Ok(())
+        Ok(index)
     }
 
     pub(super) fn clear(&mut self) {

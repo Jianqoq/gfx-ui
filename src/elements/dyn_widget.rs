@@ -95,6 +95,37 @@ impl DynChildren {
         self
     }
 
+    /// Set whether the host's own runtime children participate in layout and presentation.
+    /// Statically composed children keep their ordinary visibility. Hidden runtime children
+    /// retain their identities, event registrations, and individual visibility declarations.
+    pub fn mounted_children_visible(&mut self, visible: bool) -> &mut Self {
+        if self.host.mounted_children_visible != visible {
+            self.host.mounted_children_visible = visible;
+            self.host.root.get_base().request_redraw();
+        }
+        self
+    }
+
+    /// Apply the surface opacity to the composed surface and all ordinary children.
+    ///
+    /// This scope crosses generated component aliases, including externally declared children.
+    /// It retains overflow unless child clipping is configured separately.
+    pub fn group_opacity(&mut self, enabled: bool) -> &mut Self {
+        self.host.set_group_opacity(enabled);
+        self
+    }
+
+    /// Paint descendant glyphs using a single gradient in this host's local coordinates.
+    /// Authored text colors, SVGs, selection highlights and other paint remain independent.
+    /// A live brush update requests paint only. Portals escape this ordinary paint scope.
+    pub fn text_glyph_fill<'a>(
+        &mut self,
+        fill: impl Into<crate::var::VarArg<'a, Option<crate::text::TextGlyphFill>>>,
+    ) -> &mut Self {
+        self.host.set_text_glyph_fill(fill);
+        self
+    }
+
     /// Opt into a read-only committed-order projection, published before child preparation.
     /// No projection/list allocation is retained by hosts that do not request it. The snapshot
     /// publishes empty on retirement and does not react to foreground-only presentation changes.
@@ -143,6 +174,78 @@ impl DynChildren {
         self
     }
 
+    /// Present marked descendants above the ordinary children of this host.
+    /// Sibling order is preserved within each tier. Nested native compositing
+    /// layers and separate Portal passes retain their own presentation.
+    pub fn foreground_scope(&mut self, enabled: bool) -> &mut Self {
+        if self.host.foreground_scope.is_some() != enabled {
+            self.host.foreground_scope = enabled.then(|| Rc::from([]));
+            self.host.root.get_base().request_redraw();
+        }
+        self
+    }
+
+    /// Paint this surface and an externally composed child subtree around a local decoration.
+    ///
+    /// The child callback receives each phase under the ordinary child clip. The decoration is
+    /// painted between them outside that clip, in this surface's existing presentation scope.
+    /// The callbacks do not change layout, hit order, keyboard order or the portal pass.
+    pub fn render_interleaved_children(
+        &mut self,
+        ctx: &mut RenderCtx<'_>,
+        mut draw_children: impl FnMut(&mut RenderCtx<'_>, ChildPaintPhase) -> Recording,
+        decoration: impl FnOnce(&mut RenderCtx<'_>, &Rect) -> Recording,
+    ) -> Recording {
+        let id = self.id();
+        if ctx.should_defer_drag_preview(id)
+            || !self
+                .get_base()
+                .has_subtree_presentation_area(id)
+                .recording()?
+        {
+            return Recording::Continue(());
+        }
+        ctx.with_pixel_snap_scope(self.get_base().pixel_snap_scope_enabled(), |ctx| {
+            if !self.begin_subtree_presentation(ctx).recording()? {
+                return Recording::Continue(());
+            }
+            let record = (|| {
+                self.render(ctx)?;
+                let before = ChildPaintPhase::BeforeDecoration;
+                self.host
+                    .with_child_clip(ctx, before.clip_slot(), |_, ctx| {
+                        draw_children(ctx, before)
+                    })?;
+                decoration(ctx, self.surface())?;
+                let after = ChildPaintPhase::AfterDecoration;
+                self.host
+                    .with_child_clip(ctx, after.clip_slot(), |_, ctx| draw_children(ctx, after))
+            })();
+            record.finish_scope(|| self.end_subtree_presentation(ctx))
+        })
+    }
+
+    /// Paint the matching dynamic children in their normal order. The surface is painted once
+    /// with the first phase. Existing atomic presentation scopes stay together.
+    pub fn render_child_paint_phase(
+        &mut self,
+        ctx: &mut RenderCtx<'_>,
+        phase: ChildPaintPhase,
+    ) -> Recording {
+        let id = self.id();
+        if ctx.should_defer_drag_preview(id)
+            || !self
+                .get_base()
+                .has_subtree_presentation_area(id)
+                .recording()?
+        {
+            return Recording::Continue(());
+        }
+        ctx.with_pixel_snap_scope(self.get_base().pixel_snap_scope_enabled(), |ctx| {
+            self.host.render_paint_phase(ctx, phase)
+        })
+    }
+
     /// Return a cloneable UI-thread-local mutation handle for this host.
     pub fn handle(&self) -> DynChildrenHandle {
         DynChildrenHandle(DynHostHandle {
@@ -175,6 +278,31 @@ impl DynChildren {
     }
 }
 
+/// One range of ordinary child painting around its parent's decoration.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChildPaintPhase {
+    BeforeDecoration,
+    AfterDecoration,
+}
+
+impl ChildPaintPhase {
+    fn for_order((layer, positioned): (i32, bool)) -> Self {
+        if layer > 0 || positioned {
+            Self::AfterDecoration
+        } else {
+            Self::BeforeDecoration
+        }
+    }
+
+    fn clip_slot(self) -> u32 {
+        // The two retained clips share geometry but each opens around a disjoint paint range.
+        match self {
+            Self::BeforeDecoration => 34,
+            Self::AfterDecoration => 35,
+        }
+    }
+}
+
 /// Zero-or-one heterogeneous runtime child under one real layout root.
 ///
 /// This is the page/region replacement specialization of [`DynChildren`]. It preserves the same
@@ -200,6 +328,14 @@ impl DynSlot {
     /// child-source drag preview still escape the host clip, matching generated static components.
     pub fn clip_children(&mut self, clip_children: bool) -> &mut Self {
         self.host.set_clip_children(clip_children);
+        self
+    }
+
+    /// Apply the surface opacity to the composed surface and ordinary child subtree.
+    ///
+    /// This includes externally declared children and preserves ordinary overflow.
+    pub fn group_opacity(&mut self, enabled: bool) -> &mut Self {
+        self.host.set_group_opacity(enabled);
         self
     }
 
@@ -229,10 +365,10 @@ macro_rules! impl_dynamic_host_widget {
         // structural ancestry and miss statically authored siblings of runtime children.
         impl Opacitable for $ty {
             fn begin_opacity(&mut self, ctx: &mut RenderCtx<'_>) -> Result<bool> {
-                self.host.root.begin_opacity(ctx)
+                self.host.begin_opacity(ctx)
             }
             fn end_opacity(&mut self, ctx: &mut RenderCtx<'_>) -> Result<()> {
-                self.host.root.end_opacity(ctx)
+                self.host.end_opacity(ctx)
             }
         }
         impl StyleExt for $ty {
@@ -276,6 +412,14 @@ macro_rules! impl_dynamic_host_widget {
 
             fn after_compute_layout(&mut self, context: &mut SceneCtx<'_>) -> Result<SceneInfo> {
                 self.host.after_compute_layout(context)
+            }
+
+            fn begin_subtree_presentation(&mut self, ctx: &mut RenderCtx<'_>) -> Result<bool> {
+                self.host.begin_presentation(ctx)
+            }
+
+            fn end_subtree_presentation(&mut self, ctx: &mut RenderCtx<'_>) -> Result<()> {
+                self.host.end_presentation(ctx)
             }
 
             fn render(&mut self, context: &mut RenderCtx<'_>) -> Recording {

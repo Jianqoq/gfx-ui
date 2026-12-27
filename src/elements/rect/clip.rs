@@ -2,100 +2,230 @@ use std::rc::Rc;
 
 use crate::build::Clippable;
 use crate::core::RenderCtx;
-use crate::elements::base::ElementBase;
-use crate::interaction::spatial_index::{ClipRegion, Region as SpatialRegion};
+use crate::elements::pixel_snap::PixelSnapPlan;
+use crate::interaction::{
+    hit_test::shape::Empty,
+    spatial_index::{ClipRegion, Region},
+};
 use crate::layout::layout::StyleExt;
-use crate::rendering::backend::{RetainedLayerDescriptor, Sdf, SdfRect, kurbo::Point};
+use crate::rendering::backend::{
+    FillRule, RENDER_TOLERANCE, RetainedLayerDescriptor, Sdf, SdfRect,
+    kurbo::{Affine, Point, Rect as Bounds},
+};
 
-use super::{Rect, inner_border_radius, resolved_border_radius, tileink_radius};
+use super::{
+    BorderRadiusMode, BorderWidths, Rect,
+    corners::{Corners, HitShape},
+    inner_border_radius, resolved_border_radius, tileink_radius,
+};
 
-impl Rect {
-    pub(crate) fn basic_info(base: &ElementBase) -> (f32, f32, f32, f32) {
-        let (width, height) = base.get_size();
-        (0.0, 0.0, width, height)
+/// One rounded padding box supplies both pointer geometry and the paint mask.
+/// Native pixel fitting supplies different inputs for paint; it does not move pointer bounds.
+struct ClipOutline {
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    corners: Corners,
+}
+
+impl ClipOutline {
+    fn bounds(&self) -> Bounds {
+        Bounds::new(
+            f64::from(self.x),
+            f64::from(self.y),
+            f64::from(self.x + self.width),
+            f64::from(self.y + self.height),
+        )
     }
 
-    fn inner_clip_info(&self) -> (f32, f32, f32, f32) {
-        let (x, y, w, h) = Rect::basic_info(&self.props.base);
-        let bw = self.props.border_widths;
-        (
-            x + bw.left,
-            y + bw.top,
-            (w - bw.left - bw.right).max(0.0),
-            (h - bw.top - bw.bottom).max(0.0),
-        )
+    fn hit_region(&self, transform: Affine, has_area: bool) -> ClipRegion {
+        ClipRegion {
+            region: Region {
+                x: self.x,
+                y: self.y,
+                width: self.width,
+                height: self.height,
+                transform,
+                shape: if has_area {
+                    Rc::new(HitShape {
+                        rect: self.bounds(),
+                        corners: self.corners,
+                    })
+                } else {
+                    Rc::new(Empty)
+                },
+            },
+        }
+    }
+
+    fn layer(&self, transform: Affine) -> RetainedLayerDescriptor {
+        let bounds = self.bounds();
+        if let Some(radius) = self.corners.circular() {
+            RetainedLayerDescriptor::ClipSdf {
+                sdf: Sdf::Rect(SdfRect {
+                    start: Point::new(bounds.x0, bounds.y0),
+                    end: Point::new(bounds.x1, bounds.y1),
+                    radius: tileink_radius(radius),
+                }),
+                transform,
+            }
+        } else {
+            RetainedLayerDescriptor::ClipPath {
+                path: self.corners.path(bounds),
+                transform,
+                rule: FillRule::NonZero,
+                tolerance: RENDER_TOLERANCE,
+            }
+        }
+    }
+
+    fn revision_bits(&self, transform: Affine) -> [u32; 18] {
+        let mut bits = [0; 18];
+        bits[..4].copy_from_slice(&[self.x, self.y, self.width, self.height].map(f32::to_bits));
+        bits[4..12].copy_from_slice(&self.corners.bits());
+        bits[12..].copy_from_slice(&transform.as_coeffs().map(|value| (value as f32).to_bits()));
+        bits
     }
 }
 
-impl Clippable for Rect {
-    fn begin_clip(&mut self, ctx: &mut RenderCtx<'_>) -> crate::errors::Result<bool> {
-        self.begin_clip_at_slot(ctx, 2)
-    }
-    fn end_clip(&mut self, ctx: &mut RenderCtx<'_>) -> crate::errors::Result<()> {
-        self.end_clip_at_slot(ctx, 2)
-    }
-    fn get_clip_region(&self) -> crate::errors::Result<ClipRegion> {
-        self.props.validate_geometry()?;
-        let has_area = self.props.base.hit_inverse(self.id)?.is_some();
-        let (x, y, width, height) = self.inner_clip_info();
-        let (outer_width, outer_height) = self.props.base.get_size();
-        let (authored_radius, radius_mode) = self
+impl Rect {
+    fn clip_outline(
+        &self,
+        size: (f32, f32),
+        widths: BorderWidths,
+        css_padding_edge: bool,
+    ) -> crate::errors::Result<ClipOutline> {
+        let (outer_width, outer_height) = size;
+        let (x, y) = (widths.left, widths.top);
+        let width = (outer_width - x - widths.right).max(0.0);
+        let height = (outer_height - y - widths.bottom).max(0.0);
+        let (radii, mode) = self
             .props
             .effective_border_radius(outer_width, outer_height);
-        let outer_radius = resolved_border_radius(
-            authored_radius,
-            radius_mode,
-            self.props.base.width,
-            self.props.base.height,
-        )?;
-        let border_radius = resolved_border_radius(
-            inner_border_radius(outer_radius, self.props.border_widths),
-            super::BorderRadiusMode::Fixed,
-            width,
-            height,
-        )?;
+        let outer = resolved_border_radius(radii, mode, outer_width, outer_height)?;
         let scale = self.props.base.projection_scale();
-        let corners = if scale == [1.0, 1.0] {
-            super::corners::Corners::new(border_radius, scale, f64::from(width), f64::from(height))?
-        } else {
-            super::corners::Corners::new(
-                outer_radius,
+        let corners = if css_padding_edge {
+            Corners::new(
+                outer,
                 scale,
                 f64::from(outer_width),
                 f64::from(outer_height),
             )?
-            .inset(self.props.border_widths)
-        };
-        Ok(ClipRegion {
-            region: SpatialRegion {
-                x,
-                y,
+            .inset(widths)
+            .fit(f64::from(width), f64::from(height))
+        } else if scale == [1.0, 1.0] {
+            let inner = resolved_border_radius(
+                inner_border_radius(outer, widths),
+                BorderRadiusMode::Fixed,
                 width,
                 height,
-                transform: self.props.base.world_transform(),
-                shape: if has_area {
-                    Rc::new(super::corners::HitShape {
-                        rect: crate::rendering::backend::kurbo::Rect::new(
-                            f64::from(x),
-                            f64::from(y),
-                            f64::from(x + width),
-                            f64::from(y + height),
-                        ),
-                        corners,
-                    })
-                } else {
-                    Rc::new(crate::interaction::hit_test::shape::Empty)
-                },
-            },
+            )?;
+            Corners::new(inner, scale, f64::from(width), f64::from(height))?
+        } else {
+            Corners::new(
+                outer,
+                scale,
+                f64::from(outer_width),
+                f64::from(outer_height),
+            )?
+            .inset(widths)
+        };
+        Ok(ClipOutline {
+            x,
+            y,
+            width,
+            height,
+            corners,
         })
     }
-}
 
-impl Rect {
+    pub(super) fn prepare_positioning_mask(&mut self) -> crate::errors::Result<()> {
+        use crate::scene::positioning_clip::{OverflowMask, PositioningClips, same_chain};
+        let base = &self.props.base;
+        if !self.clip_positioned_overflow || !self.is_visible() {
+            self.props.base.child_positioning_clips = None;
+            return Ok(());
+        }
+        let has_area = base.hit_inverse(self.id)?.is_some();
+        let outline = self.clip_outline(base.get_size(), self.props.border_widths, true)?;
+        let transform = base.world_transform();
+        let key = outline.revision_bits(transform);
+        let paints = has_area && outline.width > 0.0 && outline.height > 0.0;
+        let previous = base.child_positioning_clips.as_ref();
+        let mask = if let Some(previous) = previous
+            && previous.mask.key == key
+            && previous.mask.region.region.transform == transform
+            && previous.mask.has_hit_area == has_area
+        {
+            if same_chain(&previous.outer, &base.positioning_clips) {
+                return Ok(());
+            }
+            previous.mask.clone()
+        } else {
+            Rc::new(OverflowMask::new(
+                self.id,
+                outline.hit_region(transform, has_area),
+                has_area,
+                paints.then(|| outline.layer(transform)),
+                key,
+            ))
+        };
+        self.props.base.child_positioning_clips = Some(Rc::new(PositioningClips {
+            mask,
+            outer: base.positioning_clips.clone(),
+        }));
+        Ok(())
+    }
+
+    pub(super) fn update_positioning_paint(
+        &self,
+        plan: PixelSnapPlan,
+        transform: Affine,
+    ) -> crate::errors::Result<()> {
+        let Some(clip) = &self.props.base.child_positioning_clips else {
+            return Ok(());
+        };
+        // Hit geometry is committed by layout. The owner supplies the paint mask
+        // when drawn, using its effective pixel fit before descendants record.
+        let outline = self.fitted_clip_outline(plan, true)?;
+        let has_area = outline.width > 0.0 && outline.height > 0.0;
+        clip.mask.update_paint(
+            outline.revision_bits(transform),
+            transform,
+            has_area,
+            || outline.layer(transform),
+        );
+        Ok(())
+    }
+
+    fn fitted_clip_outline(
+        &self,
+        plan: PixelSnapPlan,
+        css_padding_edge: bool,
+    ) -> crate::errors::Result<ClipOutline> {
+        let size = plan.size(self.props.base.get_size());
+        crate::elements::geometry::validate_size(size)?;
+        let mut widths = super::fitted_border_widths(self.props.border_widths, plan);
+        widths.left = widths.left.max(0.0);
+        widths.top = widths.top.max(0.0);
+        widths.right = widths.right.max(0.0);
+        widths.bottom = widths.bottom.max(0.0);
+        self.clip_outline(size, widths, css_padding_edge)
+    }
+
     pub(crate) fn begin_clip_at_slot(
         &mut self,
         ctx: &mut RenderCtx<'_>,
         slot: u32,
+    ) -> crate::errors::Result<bool> {
+        self.begin_clip_layer(ctx, self.id.retained(slot))
+    }
+
+    pub(crate) fn begin_clip_layer(
+        &mut self,
+        ctx: &mut RenderCtx<'_>,
+        id: tileink::RetainedNodeId,
     ) -> crate::errors::Result<bool> {
         if !self.is_visible() {
             return Ok(false);
@@ -104,103 +234,19 @@ impl Rect {
         if !self.props.base.has_presentation_area(self.id)? {
             return Ok(false);
         }
-        let plan = self.props.base.paint_plan_in_scope(
-            self.id,
-            ctx.target_canvas.scale_factor(),
-            ctx.pixel_snap_allowed(),
-        )?;
-        let (width, height) = plan.size(self.props.base.get_size());
-        crate::elements::geometry::validate_size((width, height))?;
-        let bw = super::fitted_border_widths(self.props.border_widths, plan);
-        let (x, y) = (bw.left.max(0.0), bw.top.max(0.0));
-        let (w, h) = (
-            width - x - bw.right.max(0.0),
-            height - y - bw.bottom.max(0.0),
-        );
-        let Some((x, y, w, h)) = (w > 0.0 && h > 0.0).then_some((x, y, w, h)) else {
+        let plan = self.rect_paint_plan(ctx)?;
+        let outline = self.fitted_clip_outline(plan, false)?;
+        if outline.width <= 0.0 || outline.height <= 0.0 {
             return Ok(false);
-        };
-        let (authored_radius, radius_mode) = self.props.effective_border_radius(width, height);
-        let outer_radius = resolved_border_radius(authored_radius, radius_mode, width, height)?;
-        let radius = resolved_border_radius(
-            inner_border_radius(outer_radius, bw),
-            super::BorderRadiusMode::Fixed,
-            w,
-            h,
-        )?;
-        let scale = self.props.base.projection_scale();
-        let corners = if scale == [1.0, 1.0] {
-            super::corners::Corners::new(radius, scale, f64::from(w), f64::from(h))?
-        } else {
-            super::corners::Corners::new(outer_radius, scale, f64::from(width), f64::from(height))?
-                .inset(bw)
-        };
-        let corner_bits = corners.bits();
-        let transform = ctx.transform_drag_preview_affine(plan.transform);
-        let [a, b, c, d, e, f] = transform.as_coeffs();
-        let revision = self.clip_revision.update([
-            x.to_bits(),
-            y.to_bits(),
-            w.to_bits(),
-            h.to_bits(),
-            corner_bits[0],
-            corner_bits[1],
-            corner_bits[2],
-            corner_bits[3],
-            corner_bits[4],
-            corner_bits[5],
-            corner_bits[6],
-            corner_bits[7],
-            (a as f32).to_bits(),
-            (b as f32).to_bits(),
-            (c as f32).to_bits(),
-            (d as f32).to_bits(),
-            (e as f32).to_bits(),
-            (f as f32).to_bits(),
-        ]);
-        let id = self.id.retained(slot);
-        if corners.circular().is_none() {
-            use crate::rendering::backend::{FillRule, RENDER_TOLERANCE, kurbo::Rect};
-            let path = corners.path(Rect::new(
-                f64::from(x),
-                f64::from(y),
-                f64::from(x + w),
-                f64::from(y + h),
-            ));
-            if !ctx.begin_retained_layer(
-                id,
-                revision,
-                RetainedLayerDescriptor::ClipPath {
-                    path: path.clone(),
-                    transform,
-                    rule: FillRule::NonZero,
-                    tolerance: RENDER_TOLERANCE,
-                },
-            )? {
-                ctx.target_canvas.push_clip_layer(
-                    path,
-                    transform,
-                    FillRule::NonZero,
-                    RENDER_TOLERANCE,
-                );
-            }
-            return Ok(true);
         }
-        let radius = corners.circular().expect("circular corner branch");
-        let sdf = Sdf::Rect(SdfRect {
-            start: Point::new(x as f64, y as f64),
-            end: Point::new((x + w) as f64, (y + h) as f64),
-            radius: tileink_radius(radius),
-        });
-        if !ctx.begin_retained_layer(
-            id,
-            revision,
-            RetainedLayerDescriptor::ClipSdf { sdf, transform },
-        )? && !ctx
-            .target_canvas
-            .push_clip_sdf_layer_transformed(sdf, transform)
-        {
-            return Err(crate::errors::AppError::InvalidTransform { id: self.id });
+        let transform = ctx.transform_drag_preview_affine(plan.transform);
+        let revision = self.clip_revision.update(outline.revision_bits(transform));
+        let layer = outline.layer(transform);
+        if ctx.retained_frame.is_some() {
+            ctx.begin_retained_layer(id, revision, layer)?;
+        } else {
+            ctx.flush_deferred_layout()?;
+            record_direct_clip(ctx.target_canvas, layer, self.id)?;
         }
         Ok(true)
     }
@@ -210,9 +256,62 @@ impl Rect {
         ctx: &mut RenderCtx<'_>,
         slot: u32,
     ) -> crate::errors::Result<()> {
-        if !ctx.end_retained_layer(self.id.retained(slot))? {
+        self.end_clip_layer(ctx, self.id.retained(slot))
+    }
+
+    pub(crate) fn end_clip_layer(
+        &mut self,
+        ctx: &mut RenderCtx<'_>,
+        id: tileink::RetainedNodeId,
+    ) -> crate::errors::Result<()> {
+        if !ctx.end_retained_layer(id)? {
             ctx.target_canvas.pop_layer();
         }
         Ok(())
     }
 }
+
+impl Clippable for Rect {
+    fn begin_clip(&mut self, ctx: &mut RenderCtx<'_>) -> crate::errors::Result<bool> {
+        self.begin_clip_at_slot(ctx, 2)
+    }
+
+    fn end_clip(&mut self, ctx: &mut RenderCtx<'_>) -> crate::errors::Result<()> {
+        self.end_clip_at_slot(ctx, 2)
+    }
+
+    fn get_clip_region(&self) -> crate::errors::Result<ClipRegion> {
+        self.props.validate_geometry()?;
+        let base = &self.props.base;
+        let has_area = base.hit_inverse(self.id)?.is_some();
+        let outline = self.clip_outline(base.get_size(), self.props.border_widths, false)?;
+        Ok(outline.hit_region(base.world_transform(), has_area))
+    }
+}
+
+pub(crate) fn record_direct_clip(
+    canvas: &mut crate::rendering::backend::Canvas,
+    layer: RetainedLayerDescriptor,
+    id: crate::ids::ElementId,
+) -> crate::errors::Result<()> {
+    match layer {
+        RetainedLayerDescriptor::ClipSdf { sdf, transform } => {
+            if !canvas.push_clip_sdf_layer_transformed(sdf, transform) {
+                return Err(crate::errors::AppError::InvalidTransform { id });
+            }
+        }
+        RetainedLayerDescriptor::ClipPath {
+            path,
+            transform,
+            rule,
+            tolerance,
+        } => {
+            canvas.push_clip_layer(path, transform, rule, tolerance);
+        }
+        _ => unreachable!("rounded clip descriptors contain only clip layers"),
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

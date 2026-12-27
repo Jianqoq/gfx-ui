@@ -15,23 +15,21 @@ impl Opacitable for Rect {
             return Ok(false);
         }
         let opacity = self.props.effective_opacity().clamp(0.0, 1.0);
-        let blur = self.get_backdrop_blur().filter(|sigma| *sigma > 0.0);
-        self.backdrop_delegated = blur.is_some();
+        let sigma = self.get_backdrop_blur().unwrap_or(0.0);
+        let saturation = self.get_backdrop_saturation().unwrap_or(1.0);
+        let filter = super::backdrop::filter(sigma, saturation);
+        self.backdrop_delegated = filter.is_some();
         self.opacity_layer_active = opacity < 1.0 || self.backdrop_delegated;
         if !self.opacity_layer_active {
             return Ok(true);
         }
         let id = self.id.retained(3);
-        let mut signature = [0; 18];
+        let mut signature = [0; 19];
         signature[0] = opacity.to_bits();
-        if let Some(sigma) = blur {
+        if let Some(filter) = filter {
             // Backdrop sampling has its own authored boundary. Foreground overflow
             // remains part of the composited group rather than an implicit clip.
-            let plan = self.props.base.paint_plan_in_scope(
-                self.id,
-                ctx.target_canvas.scale_factor(),
-                ctx.pixel_snap_allowed(),
-            )?;
+            let plan = self.props.base.paint_plan_for_context(self.id, ctx)?;
             let (w, h) = plan.size(self.props.base.get_size());
             let (authored_radius, radius_mode) = self.props.effective_border_radius(w, h);
             let radius = resolved_border_radius(authored_radius, radius_mode, w, h)?;
@@ -61,10 +59,10 @@ impl Opacitable for Rect {
                 (e as f32).to_bits(),
                 (f as f32).to_bits(),
                 sigma.to_bits(),
+                saturation.to_bits(),
             ]);
             let revision = self.opacity_revision.update(signature);
-            let (filter, region) = super::backdrop::layer(
-                sigma,
+            let region = super::backdrop::layer_region(
                 KurboRect::new(0.0, 0.0, w as f64, h as f64),
                 corners,
                 plan.transform,

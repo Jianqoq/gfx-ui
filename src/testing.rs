@@ -17,6 +17,8 @@ use crate::{
 };
 
 mod semantics;
+#[cfg(feature = "native-window-tests")]
+pub use crate::clipboard::isolated::TextClipboardIsolation;
 pub use semantics::{semantic_snapshot, settled_semantic_snapshot};
 
 /// Count live framework layout allocations when checking construction/retirement ownership.
@@ -34,6 +36,9 @@ pub fn with_build_context<R>(test: impl FnOnce(&mut BuildContext<'_>) -> R) -> R
     // snapping. Taffy's extra rounding changed in 0.15 and produced false geometry failures.
     tree.disable_rounding();
     let mut font_system = cosmic_text::FontSystem::new();
+    // Match actual windows: unavailable generic defaults must be repaired before Text
+    // construction, or headless layout tests exercise a different fallback path.
+    crate::text_sys::font_defaults::configure_default_families(&mut font_system, &[]);
     let redraw_signal = Rc::new(Cell::new(false));
     let mut event_hooks = EventHooks::default();
     let mut command_registry = CommandRegistry::default();

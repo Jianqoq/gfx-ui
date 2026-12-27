@@ -34,6 +34,61 @@ fn settle(host: &mut AnimatePresence<u32>, ctx: &mut BuildContext<'_>) {
     }
     settled_semantic_snapshot(host, ctx, (200.0, 100.0)).unwrap();
 }
+
+#[test]
+fn css_tween_reversal_retains_the_node_and_uses_the_interrupted_progress() {
+    use std::{cell::RefCell, rc::Rc, time::Duration};
+
+    for (css, exit_ms) in [(true, 200), (true, 400), (true, 600), (false, 400)] {
+        with_build_context(|ctx| {
+            let control = Rc::new(RefCell::new(None));
+            let capture = control.clone();
+            let factory = PresenceChild::new::<Rect>(move |widget, ctx| {
+                capture.replace(Some(widget.controller()));
+                widget.configure_motion(
+                    ctx,
+                    MotionProps::new()
+                        .animate(visual().opacity(1.0))
+                        .exit(visual().opacity(0.0))
+                        .transition(tween(800.0).easing(Ease::Linear))
+                        .css_reversal(css)
+                        .with_default_css_reversal(),
+                )?;
+                Ok(())
+            });
+            let mut host = AnimatePresence::<u32>::build(ctx).unwrap();
+            host.reconcile([(1, factory)]).unwrap();
+            settle(&mut host, ctx);
+            let id = host.element(&1).unwrap();
+            let sample = |ctx: &mut BuildContext<'_>, time| {
+                ctx.motion_manager.update_animations().unwrap();
+                ctx.motion_manager
+                    .seek_component_animations(&id, Duration::from_millis(time))
+                    .unwrap();
+                ctx.motion_manager.update_animations().unwrap();
+                control
+                    .borrow()
+                    .as_ref()
+                    .unwrap()
+                    .current(Property::Opacity)
+                    .unwrap()
+            };
+            host.reconcile([]).unwrap();
+            settle(&mut host, ctx);
+            let before = 1.0 - exit_ms as f64 / 800.0;
+            assert!((sample(ctx, exit_ms) - before).abs() < 1e-6);
+
+            host.reconcile([(1, child())]).unwrap();
+            settle(&mut host, ctx);
+            assert_eq!(host.element(&1), Some(id));
+            let reverse_ms = if css { exit_ms } else { 800 };
+            assert!((sample(ctx, reverse_ms / 2) - (before + 1.0) / 2.0).abs() < 1e-6);
+            assert!(sample(ctx, reverse_ms - 1) < 1.0);
+            assert_eq!(sample(ctx, reverse_ms), 1.0);
+        });
+    }
+}
+
 #[test]
 fn exit_retains_identity_but_retires_hit_and_semantics_until_actual_unmount() {
     with_build_context(|ctx| {
@@ -67,6 +122,92 @@ fn exit_retains_identity_but_retires_hit_and_semantics_until_actual_unmount() {
         assert!(!ctx.motion_manager.has_running_animations());
     });
 }
+#[test]
+fn opted_in_image_keeps_its_semantics_without_input_and_retires_on_completion() {
+    use crate::semantics::SemanticRole;
+    use std::time::Duration;
+
+    let image = || {
+        PresenceChild::new::<Rect>(|widget, ctx| {
+            widget.width(px(40.0)).height(px(20.0));
+            let semantics = widget.semantics_handle();
+            semantics.set_role(SemanticRole::Image);
+            semantics.set_automation_id("presence-image");
+            semantics.set_name("Portrait");
+            widget.on_clicked(ctx, crate::input::MouseButton::Left, |_| Ok(()));
+            widget.configure_motion(
+                ctx,
+                MotionProps::new()
+                    .animate(visual().opacity(1.0))
+                    .exit(visual().opacity(0.0))
+                    .transition(tween(100.0).easing(Ease::Linear)),
+            )?;
+            Ok(())
+        })
+        .retain_exit_semantics()
+    };
+    with_build_context(|ctx| {
+        let mut host = AnimatePresence::<u32>::build(ctx).unwrap();
+        host.width(px(200.0)).height(px(100.0));
+        host.reconcile([(1, image())]).unwrap();
+        settle(&mut host, ctx);
+        let root = host.element(&1).unwrap();
+        let active = ctx.scene.automation_snapshot(ctx.tree, host.id()).unwrap();
+        let original = active
+            .unique_node_by_automation_id("presence-image")
+            .unwrap();
+        assert!(original.invokable);
+
+        host.reconcile([]).unwrap();
+        settle(&mut host, ctx);
+        let exiting = ctx.scene.automation_snapshot(ctx.tree, root).unwrap();
+        let retained = exiting
+            .unique_node_by_automation_id("presence-image")
+            .unwrap();
+        assert_eq!(retained.id, original.id);
+        assert_eq!(retained.name.as_deref(), Some("Portrait"));
+        assert_eq!(retained.role, SemanticRole::Image);
+        assert!(retained.visible && !retained.disabled);
+        assert!(!retained.invokable && !retained.clickable && !retained.focusable);
+        let mut hit = crate::hit_test::result::BoxHitTestResult::default();
+        host.hit_test(&mut hit, (5.0, 5.0), None).unwrap();
+        assert!(hit.entries().iter().all(|entry| entry.target != root));
+
+        // A retained key keeps its own policy rather than taking the replacement factory.
+        host.reconcile([(1, child())]).unwrap();
+        settle(&mut host, ctx);
+        let reopened = ctx.scene.automation_snapshot(ctx.tree, host.id()).unwrap();
+        let reopened = reopened
+            .unique_node_by_automation_id("presence-image")
+            .unwrap();
+        assert_eq!(reopened.id, original.id);
+        assert!(reopened.invokable);
+        host.reconcile([]).unwrap();
+        settle(&mut host, ctx);
+        assert!(
+            ctx.scene
+                .automation_snapshot(ctx.tree, host.id())
+                .unwrap()
+                .unique_node_by_automation_id("presence-image")
+                .is_some()
+        );
+        ctx.motion_manager.update_animations().unwrap();
+        ctx.motion_manager
+            .seek_component_animations(&root, Duration::from_millis(100))
+            .unwrap();
+        ctx.motion_manager.update_animations().unwrap();
+        settle(&mut host, ctx);
+        assert!(!ctx.tree.has_node(root));
+        assert!(
+            ctx.scene
+                .automation_snapshot(ctx.tree, host.id())
+                .unwrap()
+                .unique_node_by_automation_id("presence-image")
+                .is_none()
+        );
+    });
+}
+
 #[test]
 fn reopening_before_the_queued_unmount_commits_preserves_the_exact_native_subtree() {
     with_build_context(|ctx| {

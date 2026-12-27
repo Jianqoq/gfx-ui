@@ -5,6 +5,7 @@ mod behavior;
 mod controller;
 mod geometry;
 mod layout;
+mod press;
 mod state;
 mod widget;
 
@@ -16,11 +17,13 @@ pub(crate) use controller::MotionScrollMetrics;
 pub use controller::ScrollController;
 #[cfg(test)]
 use geometry::calculate as calculate_geometry;
+pub use press::ScrollBarPressMotion;
 use state::{ScrollBarState, SpringState};
 
 use crate::{
     build::{BuildContext, Widget},
     elements::{Empty, Rect, Triangle},
+    interaction::flags::Interaction,
     layout::layout::StyleExt,
     var::VariableCell,
 };
@@ -74,7 +77,9 @@ pub struct ScrollBar<D> {
     #[widget_trace]
     pub increment_arrow: Box<Triangle>,
     state: ScrollBarState,
+    rail_origin: (f32, f32),
     paint_thickness: VariableCell<f32>,
+    centered_paint: bool,
     phantom: PhantomData<D>,
 }
 
@@ -101,6 +106,9 @@ impl<D: ScrollAxis> ScrollBar<D> {
     fn sync_visual_visibility(&mut self, active: bool) {
         self.state.active.set_if_changed(active);
         let active = active && self.root.is_visible();
+        if !active {
+            self.state.cancel_press();
+        }
         let show_endpoints = active && self.state.show_endpoints.get_val();
         for widget in [&mut self.background, &mut self.thumb] {
             widget.style_mut().set_inherited_visibility(active);
@@ -142,6 +150,44 @@ impl<D: ScrollAxis> ScrollBar<D> {
         self
     }
 
+    /// Route all wheel and semantic scrolling through the containing viewport.
+    ///
+    /// Composite viewports use this during setup so a wheel over the rail follows the
+    /// viewport's axis policy. Thumb dragging and rail paging keep their own handlers.
+    pub fn delegate_scroll_input_to(
+        &mut self,
+        viewport: &mut impl Widget,
+        ctx: &mut BuildContext,
+    ) -> &mut Self {
+        self.pass_scroll_input_to_ancestor();
+        self.install_scroll_target(viewport, ctx);
+        self
+    }
+
+    /// Let wheel and semantic scroll input reach an ancestor's existing scroll policy.
+    ///
+    /// This preserves the scrollbar's native thumb, track and endpoint pointer handlers.
+    pub fn pass_scroll_input_to_ancestor(&mut self) -> &mut Self {
+        self.root
+            .get_base_mut()
+            .remove_interaction(Interaction::SCROLLABLE | Interaction::SEMANTIC_SCROLLABLE);
+        self
+    }
+
+    /// The native decrement and increment hit surfaces, in physical order.
+    pub fn endpoint_targets_mut(&mut self) -> (&mut Empty, &mut Empty) {
+        (&mut self.decrement_target, &mut self.increment_target)
+    }
+
+    /// Round proportional thumb length to a whole logical pixel before placing or dragging it.
+    pub fn round_thumb_length(&mut self, round: bool) -> &mut Self {
+        if self.state.round_thumb_length.get_val() != round {
+            self.state.round_thumb_length.set(round);
+            self.root.get_base().request_redraw();
+        }
+        self
+    }
+
     pub fn min_thumb(&mut self, value: f32) -> &mut Self {
         if self.state.min_thumb.get_val() != value {
             self.state.min_thumb.set(value);
@@ -167,6 +213,16 @@ impl<D: ScrollAxis> ScrollBar<D> {
     pub fn paint_thickness(&mut self, value: f32) -> &mut Self {
         self.paint_thickness.set_value(value);
         self.invalidate_painted_geometry();
+        self
+    }
+
+    /// Center the painted rail parts inside their pointer strip when enabled.
+    /// The default aligns the paint to the outside edge of the viewport.
+    pub fn center_paint(&mut self, centered: bool) -> &mut Self {
+        if self.centered_paint != centered {
+            self.centered_paint = centered;
+            self.invalidate_painted_geometry();
+        }
         self
     }
 
@@ -258,6 +314,15 @@ impl<D: ScrollAxis> ScrollBar<D> {
         self
     }
 
+    /// Set a content-space page increment for track presses. None uses the viewport extent.
+    pub fn page_step(&mut self, step: Option<f32>) -> &mut Self {
+        if self.state.page_step.get_val() != step {
+            self.state.page_step.set(step);
+            self.root.get_base().request_redraw();
+        }
+        self
+    }
+
     pub fn enable_spring(&mut self, elasticity: f32) -> anyhow::Result<()> {
         anyhow::ensure!(
             elasticity.is_finite() && elasticity > 0.0,
@@ -297,6 +362,9 @@ impl<D: ScrollAxis> ScrollBar<D> {
         let changed = old_viewport != viewport
             || self.state.content_size.get_val() != content
             || self.state.rail_size.get_val() != rail;
+        if changed {
+            self.state.cancel_press();
+        }
         self.state.viewport_size.set_if_changed(viewport);
         self.state.content_size.set_if_changed(content);
         self.state.rail_size.set_if_changed(rail);
@@ -346,6 +414,20 @@ impl<D: ScrollAxis> ScrollBar<D> {
             self.state.content_size.get_val(),
             Some(rail_size),
         )
+    }
+
+    /// Offset the whole painted and interactive rail from its owner in local layout coordinates.
+    /// This leaves viewport extents and the controller's physical offset unchanged.
+    pub fn set_rail_origin(&mut self, origin: (f32, f32)) -> anyhow::Result<bool> {
+        use crate::elements::geometry::finite;
+        finite(origin.0, "ScrollBar.rail_origin.x")?;
+        finite(origin.1, "ScrollBar.rail_origin.y")?;
+        if self.rail_origin == origin {
+            return Ok(false);
+        }
+        self.rail_origin = origin;
+        self.root.get_base().request_redraw();
+        Ok(true)
     }
 
     /// Restore the policy where the painted rail follows the content viewport size.

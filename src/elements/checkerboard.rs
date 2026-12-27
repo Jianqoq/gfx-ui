@@ -171,97 +171,97 @@ impl Widget for Checkerboard {
     }
 
     fn render(&mut self, ctx: &mut RenderCtx<'_>) -> Recording {
-        if self.get_base().is_common_dirty(Self::LAYOUT_DIRTY) {
-            return Recording::Break(RecordingStop::Retry(
-                crate::errors::FrameRetryReason::WidgetSceneNotUpdated {
-                    widget: "Checkerboard",
-                    id: self.id(),
-                },
-            ));
-        }
-        if !self.is_visible()
-            || !self
-                .get_base()
-                .has_presentation_area(self.id())
-                .recording()?
-        {
-            return Recording::Continue(());
-        }
-        if ctx.renderer_resources_are_fresh()
-            || self.props.base.is_common_dirty(Self::UNINITIALIZED)
-            || self.props.base.is_dirty(Self::COLOR_DIRTY)
-        {
-            sync_image_brush(ctx.renderer, &self.props.first.get()).recording()?;
-            sync_image_brush(ctx.renderer, &self.props.second.get()).recording()?;
-        }
-
-        let plan = self
-            .props
-            .base
-            .paint_plan_in_scope(
-                self.id(),
-                ctx.target_canvas.scale_factor(),
-                ctx.pixel_snap_allowed(),
-            )
-            .recording()?;
-        self.cached_scene
-            .set_pixel_geometry(plan.grid, plan.size(self.props.base.get_size()));
-        let rebuild = !self
-            .cached_scene
-            .is_ready_for(ctx.target_canvas.scale_factor())
-            || self
-                .props
-                .base
-                .is_common_dirty(Self::UNINITIALIZED | Self::SIZE_DIRTY)
-            || self
-                .props
-                .base
-                .is_dirty(Self::COLOR_DIRTY | Self::CELL_SIZE_DIRTY);
-        if rebuild {
-            let (width, height) = plan.size(self.props.base.get_size());
-            let first = self.props.first.get();
-            let second = self.props.second.get();
-            let cell_size =
-                plan.extent(validated_cell_size(self.props.cell_size.get()).recording()?);
-            let brushes = if width > 0.0 && height > 0.0 {
-                Some((
-                    to_tileink_brush(&first, 0.0, 0.0, width, height).recording()?,
-                    to_tileink_brush(&second, 0.0, 0.0, width, height).recording()?,
-                ))
-            } else {
-                None
-            };
-            self.cached_scene
-                .rebuild(
-                    width,
-                    height,
-                    ctx.target_canvas.scale_factor(),
-                    |scene: &mut Canvas| {
-                        if let Some((first, second)) = brushes {
-                            scene.push_checkerboard(
-                                KurboRect::new(0.0, 0.0, f64::from(width), f64::from(height)),
-                                cell_size,
-                                first,
-                                second,
-                            );
-                        }
+        let clips = self.get_base().positioning_clips.clone();
+        ctx.with_positioning_clips(clips.as_deref(), |ctx| {
+            if self.get_base().is_common_dirty(Self::LAYOUT_DIRTY) {
+                return Recording::Break(RecordingStop::Retry(
+                    crate::errors::FrameRetryReason::WidgetSceneNotUpdated {
+                        widget: "Checkerboard",
+                        id: self.id(),
                     },
-                )
-                .recording()?;
-            self.props
-                .base
-                .remove_common_dirty(Self::UNINITIALIZED | Self::SIZE_DIRTY);
-            self.props
-                .base
-                .remove_dirty(Self::COLOR_DIRTY | Self::CELL_SIZE_DIRTY);
-        }
+                ));
+            }
+            if !self.is_visible()
+                || !self.get_base().is_paint_visible()
+                || !self
+                    .get_base()
+                    .has_presentation_area(self.id())
+                    .recording()?
+            {
+                return Recording::Continue(());
+            }
+            if ctx.renderer_resources_are_fresh()
+                || self.props.base.is_common_dirty(Self::UNINITIALIZED)
+                || self.props.base.is_dirty(Self::COLOR_DIRTY)
+            {
+                sync_image_brush(ctx.renderer, &self.props.first.get()).recording()?;
+                sync_image_brush(ctx.renderer, &self.props.second.get()).recording()?;
+            }
 
-        self.cached_scene
-            .prepared(ctx.target_canvas.scale_factor())
-            .recording()?
-            .append_to_transform(ctx, self.id(), plan.transform)
-            .recording()?;
-        Recording::Continue(())
+            let plan = self
+                .props
+                .base
+                .paint_plan_for_context(self.id(), ctx)
+                .recording()?;
+            self.cached_scene
+                .set_pixel_geometry(plan.grid, plan.size(self.props.base.get_size()));
+            let rebuild = !self
+                .cached_scene
+                .is_ready_for(ctx.target_canvas.scale_factor())
+                || self
+                    .props
+                    .base
+                    .is_common_dirty(Self::UNINITIALIZED | Self::SIZE_DIRTY)
+                || self
+                    .props
+                    .base
+                    .is_dirty(Self::COLOR_DIRTY | Self::CELL_SIZE_DIRTY);
+            if rebuild {
+                let (width, height) = plan.size(self.props.base.get_size());
+                let first = self.props.first.get();
+                let second = self.props.second.get();
+                let cell_size =
+                    plan.extent(validated_cell_size(self.props.cell_size.get()).recording()?);
+                let brushes = if width > 0.0 && height > 0.0 {
+                    Some((
+                        to_tileink_brush(&first, 0.0, 0.0, width, height).recording()?,
+                        to_tileink_brush(&second, 0.0, 0.0, width, height).recording()?,
+                    ))
+                } else {
+                    None
+                };
+                self.cached_scene
+                    .rebuild(
+                        width,
+                        height,
+                        ctx.target_canvas.scale_factor(),
+                        |scene: &mut Canvas| {
+                            if let Some((first, second)) = brushes {
+                                scene.push_checkerboard(
+                                    KurboRect::new(0.0, 0.0, f64::from(width), f64::from(height)),
+                                    cell_size,
+                                    first,
+                                    second,
+                                );
+                            }
+                        },
+                    )
+                    .recording()?;
+                self.props
+                    .base
+                    .remove_common_dirty(Self::UNINITIALIZED | Self::SIZE_DIRTY);
+                self.props
+                    .base
+                    .remove_dirty(Self::COLOR_DIRTY | Self::CELL_SIZE_DIRTY);
+            }
+
+            self.cached_scene
+                .prepared(ctx.target_canvas.scale_factor())
+                .recording()?
+                .append_to_transform(ctx, self.id(), plan.transform)
+                .recording()?;
+            Recording::Continue(())
+        })
     }
 
     fn drop_widget(&mut self, ctx: &mut BuildContext) -> crate::errors::Result<()> {

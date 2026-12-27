@@ -11,6 +11,13 @@ impl BuildContext<'_> {
         self.scene.focused_component
     }
 
+    /// The committed focus owner when its focus-visible affordance is active.
+    /// Useful for ancestor paint that depends on descendant focus, including when
+    /// the owner stays the same and only focus visibility changes.
+    pub fn focus_visible_element(&self) -> Option<ElementId> {
+        self.scene.focus_visible_element()
+    }
+
     /// Activate/update a committed native scope. Missing, hidden or unregistered owners are rejected.
     /// First entry belongs in a Mounted callback, once the new subtree has registered its targets.
     pub fn activate_focus_scope_with_options(
@@ -62,5 +69,29 @@ impl BuildContext<'_> {
         targets: impl IntoIterator<Item = ElementId>,
     ) -> bool {
         self.scene.set_dismiss_scope_pointer_targets(root, targets)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{build::Widget, elements::Rect, testing::with_build_context};
+
+    #[test]
+    fn focus_visible_query_tracks_committed_owner_and_same_owner_modality() {
+        with_build_context(|ctx| {
+            let root = Rect::build(ctx).unwrap();
+            let id = root.id();
+            assert_eq!(ctx.focus_visible_element(), None);
+            ctx.scene.set_focused_state(id, false);
+            assert_eq!(ctx.focused_element(), Some(id));
+            assert_eq!(ctx.focus_visible_element(), None);
+            ctx.scene.set_focused_state(id, true);
+            assert_eq!(ctx.focus_visible_element(), Some(id));
+            ctx.scene.set_focused_state(id, false);
+            assert_eq!(ctx.focus_visible_element(), None);
+            ctx.scene.set_focused_state(id, true);
+            ctx.scene.acknowledge_blurred(id);
+            assert_eq!(ctx.focus_visible_element(), None);
+        });
     }
 }

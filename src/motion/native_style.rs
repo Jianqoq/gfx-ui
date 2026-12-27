@@ -161,7 +161,7 @@ pub(super) fn base<W: Widget + StyleExt>(
     for (property, raw, axis, fallback) in [
         (
             Property::Width,
-            style.width.get().into_raw(),
+            style.preferred_width().into_raw(),
             basis.width,
             size[0] as f32,
         ),

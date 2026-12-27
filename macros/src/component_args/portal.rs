@@ -63,12 +63,13 @@ impl Node<&FieldInfo> {
         for (child, _) in ordered.portals.iter().rev() {
             let nested = child.hit_test_portals_body(rust_paths);
             let surface = child.hit_test(quote! { None }, rust_paths);
+            let field = &child.name;
             descendants.extend(quote! {
                 if !portal_hit && (#nested)? {
                     portal_hit = true;
                 }
                 if !portal_hit && result.with_pointer_events(#pointer_events::Auto,
-                    |result| { #surface })? {
+                    |result| result.with_portal_foreground(self.#field.id(), |result| { #surface }))? {
                     portal_hit = true;
                 }
             });
@@ -154,7 +155,14 @@ impl Node<&FieldInfo> {
             body.extend(child.render_portals_body(var_names, rust_paths));
         }
         for (child, _) in ordered.portals {
-            body.extend(child.render(var_names));
+            let field = &child.name;
+            let surface = child.render(var_names, rust_paths);
+            body.extend(quote! {
+                #ctx.with_portal_foreground(self.#field.id(), |#ctx| {
+                    #surface
+                    std::ops::ControlFlow::Continue(())
+                })?;
+            });
             body.extend(child.render_portals_body(var_names, rust_paths));
         }
         let name = &self.name;

@@ -1,3 +1,4 @@
+mod related_text;
 use crate::window::surface_sizes::SurfaceSizes;
 use accesskit::{
     Action, Node, NodeId, Orientation, Rect, Role, Toggled, TreeId, TreeInfo, TreeUpdate,
@@ -112,7 +113,20 @@ fn build_tree(snapshot: &AutomationSnapshot, title: &str, sizes: SurfaceSizes) -
         if semantic.focused && semantic.visible {
             focus = id;
         }
-        let node = convert_node(semantic, scale);
+        let mut node = convert_node(semantic, scale);
+        if let Some(table) = snapshot.table(semantic.id) {
+            node.set_row_count(table.row_count());
+            node.set_column_count(table.column_count());
+        }
+        if let Some(row) = snapshot.table_row_index(semantic.id) {
+            node.set_row_index(row);
+        }
+        if let Some((_, cell)) = snapshot.table_cell(semantic.id) {
+            node.set_row_index(cell.position.row);
+            node.set_column_index(cell.position.column);
+            node.set_row_span(cell.position.row_span);
+            node.set_column_span(cell.position.column_span);
+        }
         if let Some(target) = node.active_descendant() {
             active_targets.push((id, target));
         }
@@ -126,6 +140,7 @@ fn build_tree(snapshot: &AutomationSnapshot, title: &str, sizes: SurfaceSizes) -
             nodes.get_mut(&id).unwrap().clear_active_descendant();
         }
     }
+    related_text::project(&mut nodes, &order, &snapshot.name_sources);
     PublishedTree {
         nodes,
         order,
@@ -135,6 +150,19 @@ fn build_tree(snapshot: &AutomationSnapshot, title: &str, sizes: SurfaceSizes) -
 
 fn convert_node(semantic: &AutomationNode, scale: f64) -> Node {
     let mut node = Node::new(role(semantic));
+    if let Some(description) = &semantic.role_description {
+        node.set_role_description(description.as_str());
+    }
+    // A projected editor can publish its value without exposing native text runs.
+    // AccessKit's emptiness check only looks at runs, so honor the actual value here.
+    if let Some(placeholder) = &semantic.placeholder
+        && semantic
+            .value
+            .as_ref()
+            .is_none_or(|value| matches!(value, AutomationValue::Text(text) if text.is_empty()))
+    {
+        node.set_placeholder(placeholder.as_str());
+    }
     // Logical ownership does not make an unpainted popup an on-screen native control.
     // Keep its identity in the shared snapshot/tree, while the provider filters hidden UI.
     if !semantic.visible {
@@ -243,12 +271,34 @@ fn convert_node(semantic: &AutomationNode, scale: f64) -> Node {
         });
     }
     match &semantic.value {
-        Some(AutomationValue::Text(value)) => node.set_value(value.as_str()),
+        Some(AutomationValue::Text(value)) => {
+            // Also guard manually authored snapshots; already-masked values preserve length.
+            let value = crate::semantics::protected_value(
+                AutomationValue::Text(value.clone()),
+                semantic.protected == Some(true),
+            );
+            if let AutomationValue::Text(value) = value {
+                node.set_value(value);
+            }
+        }
         Some(AutomationValue::Number(value)) if value.is_finite() => {
             node.set_numeric_value(*value);
+            // Keep the numeric channel for range actions while exposing the authored spoken
+            // value independently (for example a formatted unit or an endpoint description).
+            if let Some(text) = &semantic.value_text {
+                node.set_value(text.as_str());
+            }
             if let Some(range) = semantic.numeric_range {
                 node.set_min_numeric_value(range.min());
                 node.set_max_numeric_value(range.max());
+            }
+        }
+        _ if semantic.role == SemanticRole::ProgressBar => {
+            // An indeterminate progress bar has no numeric value or range provider. Its
+            // authored status still belongs to the independent, read-only string channel.
+            if let Some(text) = &semantic.value_text {
+                node.set_value(text.as_str());
+                node.set_read_only();
             }
         }
         _ => {}
@@ -362,6 +412,7 @@ fn role(node: &AutomationNode) -> Role {
         SemanticRole::TreeItem => Role::TreeItem,
         SemanticRole::ComboBox => Role::ComboBox,
         SemanticRole::EditableComboBox => Role::EditableComboBox,
+        SemanticRole::TextField if node.protected == Some(true) => Role::PasswordInput,
         SemanticRole::TextField if node.multiline == Some(true) => Role::MultilineTextInput,
         SemanticRole::TextField => Role::TextInput,
         SemanticRole::ProgressBar => Role::ProgressIndicator,
@@ -370,6 +421,7 @@ fn role(node: &AutomationNode) -> Role {
         SemanticRole::Alert => Role::Alert,
         SemanticRole::AlertDialog => Role::AlertDialog,
         SemanticRole::Dialog => Role::Dialog,
+        SemanticRole::MenuBar => Role::MenuBar,
         SemanticRole::Menu => Role::Menu,
         SemanticRole::MenuItem => Role::MenuItem,
         SemanticRole::MenuItemCheckbox => Role::MenuItemCheckBox,
@@ -397,6 +449,8 @@ fn role(node: &AutomationNode) -> Role {
 #[cfg(test)]
 mod tests {
     use super::*;
+    mod names;
+    mod table;
 
     fn semantic_node(id: u64, role: SemanticRole) -> AutomationNode {
         AutomationNode {
@@ -426,6 +480,24 @@ mod tests {
         assert!(!native.supports_action(Action::Click));
         toolbar.focusable = true;
         assert!(convert_node(&toolbar, 1.0).supports_action(Action::Focus));
+    }
+
+    #[test]
+    fn menu_bar_preserves_orientation_and_menu_items_without_inventing_actions() {
+        let mut bar = semantic_node(40, SemanticRole::MenuBar);
+        bar.name = Some("Workspace".into());
+        bar.orientation = Some(SemanticOrientation::Vertical);
+        bar.children = vec![AutomationNodeId(41)];
+        bar.focusable = false;
+        bar.invokable = false;
+        bar.clickable = false;
+        let native = convert_node(&bar, 1.0);
+        assert_eq!(native.role(), Role::MenuBar);
+        assert_eq!(native.label(), Some("Workspace"));
+        assert_eq!(native.orientation(), Some(accesskit::Orientation::Vertical));
+        assert_eq!(native.children(), &[NodeId(41)]);
+        assert!(!native.supports_action(Action::Focus));
+        assert!(!native.supports_action(Action::Click));
     }
 
     #[test]
@@ -580,6 +652,7 @@ mod tests {
         let mut button = semantic_node(7, SemanticRole::Button);
         button.focused = true;
         button.clips_children = true;
+        button.role_description = Some("custom control".into());
         let snapshot = AutomationSnapshot {
             roots: vec![button.id],
             nodes: vec![button],
@@ -599,6 +672,7 @@ mod tests {
         let button = full.nodes.iter().find(|(id, _)| *id == NodeId(7)).unwrap();
         assert_eq!(button.1.role(), Role::Button);
         assert_eq!(button.1.author_id(), Some("node-7"));
+        assert_eq!(button.1.role_description(), Some("custom control"));
         assert_eq!(
             button.1.bounds(),
             Some(Rect {
@@ -869,6 +943,110 @@ mod tests {
     }
 
     #[test]
+    fn readable_numeric_value_text_keeps_the_raw_value_domain_and_setter() {
+        let mut slider = semantic_node(4, SemanticRole::Slider);
+        slider.value = Some(AutomationValue::Number(25.));
+        slider.value_text = Some("25 start range".into());
+        slider.numeric_range = Some(crate::semantics::SemanticNumericRange::new(0., 100.).unwrap());
+        slider.value_settable = true;
+        let native = convert_node(&slider, 1.);
+        assert_eq!(native.value(), Some("25 start range"));
+        assert_eq!(native.numeric_value(), Some(25.));
+        assert_eq!(native.min_numeric_value(), Some(0.));
+        assert_eq!(native.max_numeric_value(), Some(100.));
+        assert!(native.supports_action(Action::SetValue));
+        assert!(!native.is_read_only());
+    }
+
+    #[test]
+    fn progress_without_a_numeric_value_keeps_its_authored_readable_value() {
+        let mut progress = semantic_node(4, SemanticRole::ProgressBar);
+        progress.numeric_range =
+            Some(crate::semantics::SemanticNumericRange::new(0., 100.).unwrap());
+        progress.value_text = Some("indeterminate progress".into());
+
+        for value in [None, Some(f64::NAN), Some(f64::INFINITY)] {
+            progress.value = value.map(AutomationValue::Number);
+            let node = convert_node(&progress, 1.0);
+            assert_eq!(node.value(), Some("indeterminate progress"));
+            assert_eq!(node.numeric_value(), None);
+            assert_eq!(node.min_numeric_value(), None);
+            assert_eq!(node.max_numeric_value(), None);
+            assert!(node.is_read_only());
+            assert!(!node.supports_action(Action::SetValue));
+        }
+
+        progress.value_text = Some(String::new());
+        assert_eq!(convert_node(&progress, 1.0).value(), Some(""));
+        progress.value_text = None;
+        assert_eq!(convert_node(&progress, 1.0).value(), None);
+    }
+
+    #[test]
+    fn readable_numeric_value_text_preserves_empty_absent_and_non_numeric_distinctions() {
+        let mut control = semantic_node(4, SemanticRole::Slider);
+        control.value = Some(AutomationValue::Number(0.));
+        control.value_text = Some(String::new());
+        let native = convert_node(&control, 1.);
+        assert_eq!(native.value(), Some(""));
+        assert_eq!(native.numeric_value(), Some(0.));
+        assert_eq!(native.min_numeric_value(), None);
+        assert!(!native.supports_action(Action::SetValue));
+
+        control.value_text = None;
+        assert_eq!(convert_node(&control, 1.).value(), None);
+        control.value_text = Some("formatted numeric value".into());
+        control.value = Some(AutomationValue::Text("ordinary text value".into()));
+        let text = convert_node(&control, 1.);
+        assert_eq!(text.value(), Some("ordinary text value"));
+        assert_eq!(text.numeric_value(), None);
+        for value in [
+            None,
+            Some(AutomationValue::Number(f64::NAN)),
+            Some(AutomationValue::Number(f64::INFINITY)),
+        ] {
+            control.value = value;
+            let invalid = convert_node(&control, 1.);
+            assert_eq!(invalid.value(), None);
+            assert_eq!(invalid.numeric_value(), None);
+        }
+    }
+
+    #[test]
+    fn readable_numeric_value_text_updates_only_the_changed_native_node() {
+        let mut slider = semantic_node(4, SemanticRole::Slider);
+        slider.value = Some(AutomationValue::Number(25.));
+        slider.value_text = Some("25 start range".into());
+        let mut snapshot = AutomationSnapshot {
+            roots: vec![slider.id],
+            nodes: vec![slider],
+            ..Default::default()
+        };
+        let sizes = SurfaceSizes::from_physical((300, 100), 1.).unwrap();
+        let mut tree = AccessibilityTree::default();
+        assert_eq!(
+            tree.update(&snapshot, "Numeric control", sizes).nodes.len(),
+            2
+        );
+        snapshot.nodes[0].value_text = Some("25 percent".into());
+        let update = tree.update(&snapshot, "Numeric control", sizes);
+        assert_eq!(update.nodes.len(), 1);
+        assert_eq!(update.nodes[0].0, NodeId(4));
+        assert_eq!(update.nodes[0].1.value(), Some("25 percent"));
+        assert_eq!(update.nodes[0].1.numeric_value(), Some(25.));
+        assert!(
+            tree.update(&snapshot, "Numeric control", sizes)
+                .nodes
+                .is_empty()
+        );
+        snapshot.nodes[0].value_text = None;
+        let cleared = tree.update(&snapshot, "Numeric control", sizes);
+        assert_eq!(cleared.nodes.len(), 1);
+        assert_eq!(cleared.nodes[0].1.value(), None);
+        assert_eq!(cleared.nodes[0].1.numeric_value(), Some(25.));
+    }
+
+    #[test]
     fn native_actions_require_an_invocation_contract() {
         let mut control = semantic_node(10, SemanticRole::TreeItem);
         control.invokable = false;
@@ -1003,6 +1181,21 @@ mod tests {
         assert!(node.labelled_by().is_empty());
         assert!(node.described_by().is_empty());
         assert_eq!(node.error_message(), None);
+    }
+    #[test]
+    fn protected_text_uses_password_role_and_never_exports_the_raw_value() {
+        let mut source = semantic_node(2, SemanticRole::TextField);
+        source.value = Some(AutomationValue::Text("A😀B".into()));
+        source.protected = Some(true);
+        source.value_settable = true;
+        let native = convert_node(&source, 1.0);
+        assert_eq!(native.role(), Role::PasswordInput);
+        assert_eq!(native.value(), Some("••••"));
+        assert!(native.supports_action(Action::SetValue));
+        source.protected = Some(false);
+        let revealed = convert_node(&source, 1.0);
+        assert_eq!(revealed.role(), Role::TextInput);
+        assert_eq!(revealed.value(), Some("A😀B"));
     }
     #[test]
     fn controls_relations_reach_the_native_accessibility_tree_and_can_be_cleared() {

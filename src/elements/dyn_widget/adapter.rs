@@ -2,7 +2,7 @@ use super::*;
 
 pub(super) trait ErasedWidget {
     fn id(&self) -> ElementId;
-    fn paint_layer(&self) -> i32;
+    fn paint_order(&self) -> (i32, bool);
     fn portal_capable(&self) -> bool;
     fn bind_interaction_transform(&mut self, transform: &StateCell<Affine>);
     fn before_compute_layout(
@@ -47,8 +47,8 @@ where
         Widget::id(self)
     }
 
-    fn paint_layer(&self) -> i32 {
-        Widget::get_base(self).paint_layer()
+    fn paint_order(&self) -> (i32, bool) {
+        Widget::get_base(self).paint_order()
     }
 
     fn portal_capable(&self) -> bool {
@@ -101,7 +101,7 @@ where
         pos: (f32, f32),
         clip_region: Option<&ClipRegion>,
     ) -> Result<bool> {
-        Widget::hit_test(self, result, pos, clip_region)
+        Widget::hit_presented(self, result, pos, clip_region)
     }
 
     fn hit_test_portals(&self, result: &mut BoxHitTestResult, pos: (f32, f32)) -> Result<bool> {

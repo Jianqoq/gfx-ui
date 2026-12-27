@@ -114,6 +114,7 @@ pub(super) fn run(event_loop: &NativeEventLoop<AppEvent>, application: &AsyncExe
             PlatformEvent::MouseInput {
                 state,
                 button: MouseButton::Left,
+                device: crate::interaction::PointerDevice::Mouse,
                 x: 20.0,
                 y: 20.0,
             },
@@ -135,13 +136,18 @@ pub(super) fn run(event_loop: &NativeEventLoop<AppEvent>, application: &AsyncExe
         ),
         (
             "rejected pointer move",
-            PlatformEvent::CursorMoved { x: 21.0, y: 21.0 },
+            PlatformEvent::CursorMoved {
+                x: 21.0,
+                y: 21.0,
+                device: Some(Default::default()),
+            },
         ),
         (
             "rejected pointer press",
             PlatformEvent::MouseInput {
                 state: ElementState::Pressed,
                 button: MouseButton::Left,
+                device: crate::interaction::PointerDevice::Mouse,
                 x: 24.0,
                 y: 24.0,
             },
@@ -162,7 +168,15 @@ pub(super) fn run(event_loop: &NativeEventLoop<AppEvent>, application: &AsyncExe
         fail.set(false);
         dispatch(&mut window, event).unwrap();
     }
-    dispatch(&mut window, PlatformEvent::CursorMoved { x: 48.0, y: 48.0 }).unwrap();
+    dispatch(
+        &mut window,
+        PlatformEvent::CursorMoved {
+            x: 48.0,
+            y: 48.0,
+            device: Some(Default::default()),
+        },
+    )
+    .unwrap();
     dispatch(
         &mut window,
         PlatformEvent::ModifiersChanged(crate::input::ModifiersState::SHIFT),

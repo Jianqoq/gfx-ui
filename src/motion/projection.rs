@@ -73,11 +73,13 @@ impl LayoutState {
         if mode == Layout::None {
             return Ok(Affine::IDENTITY);
         }
-        let measured = ctx.tree.layout(owner)?;
+        let node = ctx.tree.node(owner)?;
+        let measured = node.layout();
+        let location = node.location_in_parent();
         let rect = peniko::kurbo::Rect::from_origin_size(
             (
-                f64::from(ctx.parent_pos.0) + f64::from(measured.location.x),
-                f64::from(ctx.parent_pos.1) + f64::from(measured.location.y),
+                f64::from(ctx.parent_pos.0) + f64::from(location.x),
+                f64::from(ctx.parent_pos.1) + f64::from(location.y),
             ),
             (
                 f64::from(measured.size.width),

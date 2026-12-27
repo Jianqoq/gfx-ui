@@ -3,7 +3,7 @@ use super::*;
 use crate::{
     elements::Rect,
     input::MouseButton,
-    interaction::{WindowPointer, flags::Interaction, mouse_handler::MouseEvent},
+    interaction::{flags::Interaction, mouse_handler::MouseEvent},
     motion::{AxisConstraints, Drag, DragConstraints, PanPhase, tween, visual},
     prelude::*,
     scene::scene::SceneEvent,
@@ -57,13 +57,9 @@ fn dispatch<W: Widget + StyleExt>(
         ctx.scene
             .pointer_observers
             .notify(
-                WindowPointer::new(
-                    position,
-                    ctx.scene.pointer_target(),
-                    ctx.tree,
-                    ctx.scene.held_pointer_buttons(),
-                )
-                .with_click_suppression(&ctx.scene.primary_click_suppressed),
+                ctx.scene
+                    .current_pointer(ctx.tree)
+                    .with_click_suppression(&ctx.scene.primary_click_suppressed),
                 |_| true,
             )
             .unwrap();

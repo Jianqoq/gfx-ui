@@ -14,6 +14,7 @@ pub(super) fn place_widget<W: Widget + StyleExt>(
     let id = widget.id();
     let position = (position.0.floor(), position.1.floor());
     let size = (size.0.floor(), size.1.floor());
+    let present = widget.is_visible();
     let visible = widget.get_visible();
     let base = widget.get_base_mut();
     let position_changed =
@@ -48,6 +49,9 @@ pub(super) fn place_widget<W: Widget + StyleExt>(
     base.remove_common_dirty(W::POSITION_DIRTY);
     if clear_size_dirty {
         base.remove_common_dirty(W::SIZE_DIRTY);
+    }
+    if present {
+        ctx.record_presentation(id, base);
     }
     if base.exposes_semantics() {
         let bounds = base.world_bounds();

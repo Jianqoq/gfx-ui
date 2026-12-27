@@ -154,6 +154,88 @@ fn dynamic_host_alias_overflow_visits_private_and_authored_children() {
     });
 }
 
+#[test]
+fn runtime_visibility_keeps_static_children_and_retains_mounted_declarations() {
+    crate::testing::with_build_context(|ctx| {
+        let mut mixed = MixedHost::build(ctx).unwrap();
+        mixed
+            .root
+            .width(px(200.0))
+            .height(px(60.0))
+            .flex_direction(crate::prelude::flex_row());
+        mixed
+            .authored
+            .width(px(40.0))
+            .height(px(20.0))
+            .automation_id("static");
+        let visible = crate::var::StateCell::new(true);
+        let child_visibility = visible.clone();
+        let (child, _) = mixed
+            .root
+            .handle()
+            .push_with::<Rect, _>(move |rect, ctx| {
+                rect.width(px(30.0))
+                    .height(px(20.0))
+                    .visible(&child_visibility);
+                rect.automation_id("dynamic");
+                rect.on_clicked(ctx, crate::input::MouseButton::Left, |_| Ok(()));
+                Ok(())
+            })
+            .unwrap();
+
+        let first =
+            crate::testing::settled_semantic_snapshot(mixed.as_mut(), ctx, (200.0, 60.0)).unwrap();
+        let node = first.unique_node_by_automation_id("dynamic").unwrap();
+        let id = node.id;
+        assert!(node.visible);
+        assert_eq!(node.bounds.x, 40.0);
+        let hit = |mixed: &MixedHost| {
+            let mut result = BoxHitTestResult::default();
+            Widget::hit_test(mixed, &mut result, (45.0, 5.0), None).unwrap();
+            result
+                .entries()
+                .iter()
+                .any(|entry| entry.target.as_u64() == id.0)
+        };
+        assert!(hit(&mixed));
+
+        mixed.root.mounted_children_visible(false);
+        let hidden =
+            crate::testing::settled_semantic_snapshot(mixed.as_mut(), ctx, (200.0, 60.0)).unwrap();
+        assert!(
+            hidden
+                .unique_node_by_automation_id("static")
+                .unwrap()
+                .visible
+        );
+        assert!(
+            !hidden
+                .unique_node_by_automation_id("dynamic")
+                .is_some_and(|node| node.visible)
+        );
+        assert!(!hit(&mixed));
+        assert_eq!(mixed.root.child_ids().collect::<Vec<_>>(), [child]);
+
+        visible.set(false);
+        mixed.root.mounted_children_visible(true);
+        let still_hidden =
+            crate::testing::settled_semantic_snapshot(mixed.as_mut(), ctx, (200.0, 60.0)).unwrap();
+        assert!(
+            !still_hidden
+                .unique_node_by_automation_id("dynamic")
+                .is_some_and(|node| node.visible)
+        );
+        visible.set(true);
+        let restored =
+            crate::testing::settled_semantic_snapshot(mixed.as_mut(), ctx, (200.0, 60.0)).unwrap();
+        assert_eq!(
+            restored.unique_node_by_automation_id("dynamic").unwrap().id,
+            id
+        );
+        assert!(hit(&mixed));
+    });
+}
+
 #[crate::macros::component(hierarchy:root {alias})]
 struct ClippedAlias {
     #[child]

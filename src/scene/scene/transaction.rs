@@ -46,7 +46,12 @@ fn finish_dispatch<W: Widget>(
     result: anyhow::Result<()>,
     async_executor: &AsyncExecutor,
 ) -> anyhow::Result<()> {
-    if let Err(error) = cancel_interaction_requests_on_error(&mut ui.scene, result) {
+    let mut errors = crate::errors::TeardownErrors::default();
+    errors.record(result);
+    // Releases without a routed click still need to reach window-wide listeners.
+    errors.record(ui.scene.notify_pointer_releases(&ui.tree));
+    if let Err(error) = cancel_interaction_requests_on_error(&mut ui.scene, errors.finish_anyhow())
+    {
         let mut errors = crate::errors::TeardownErrors::default();
         errors.record(Err::<(), _>(error));
         errors.record(ui.scene.notify_pointer_buttons(&ui.tree));
@@ -91,8 +96,16 @@ pub(crate) fn drain_interaction_requests<W: Widget>(
                     handle_event_inner(ui, &event, async_executor)?;
                 }
             } else {
-                // Physical-only observation must not consume the focus/activation chain budget.
-                ui.scene.notify_pointer_buttons(&ui.tree)?;
+                // Physical observation consumes budget only when it requests a routed click.
+                for click in ui.scene.dispatchable_pointer_releases(&ui.tree)? {
+                    if !budget.begin_transition() {
+                        anyhow::bail!(
+                            "pointer release clicks did not settle after {} transitions",
+                            MAX_INTERACTION_TRANSITIONS_PER_TRANSACTION
+                        );
+                    }
+                    click.dispatch(ui, async_executor)?;
+                }
             }
         }
         Ok(())

@@ -9,7 +9,7 @@ use crate::{
     elements::build::WidgetInit,
     frame::FrameTransaction,
     ids::ElementId,
-    interaction::{keyboard::input::KeyInput, mouse_handler::MouseEvent},
+    interaction::{PointerDevice, keyboard::input::KeyInput, mouse_handler::MouseEvent},
     utils::async_executor::AsyncExecutor,
     window::{
         frame_transaction,
@@ -154,6 +154,7 @@ fn apply_action<W: Widget + WidgetInit + AutomationWidget + 'static>(
                 position,
                 button,
                 state.modifiers_state,
+                PointerDevice::Mouse,
                 async_executor,
             )?;
         }
@@ -165,6 +166,7 @@ fn apply_action<W: Widget + WidgetInit + AutomationWidget + 'static>(
                 position,
                 button,
                 state.modifiers_state,
+                PointerDevice::Mouse,
                 async_executor,
             )?;
         }
@@ -175,6 +177,7 @@ fn apply_action<W: Widget + WidgetInit + AutomationWidget + 'static>(
                 position,
                 button,
                 state.modifiers_state,
+                PointerDevice::Mouse,
                 async_executor,
             )?;
         }
@@ -185,6 +188,7 @@ fn apply_action<W: Widget + WidgetInit + AutomationWidget + 'static>(
                 position,
                 button,
                 state.modifiers_state,
+                PointerDevice::Mouse,
                 async_executor,
             )?;
         }

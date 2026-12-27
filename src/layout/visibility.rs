@@ -1,5 +1,17 @@
 use std::{cell::Cell, rc::Rc};
 
+/// Paint and native input visibility independent of layout participation.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum PaintVisibility {
+    /// Use the nearest physical layout ancestor's paint visibility.
+    #[default]
+    Inherit,
+    /// Show this element, including inside a paint-hidden ancestor.
+    Visible,
+    /// Hide this element while retaining its measured geometry.
+    Hidden,
+}
+
 #[derive(Clone, Debug)]
 pub struct Visibility {
     pub(crate) self_visible: crate::var::LiveCell<bool>,

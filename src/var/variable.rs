@@ -90,6 +90,20 @@ impl<T: Copy> VariableCell<T> {
         self.refresh_live_reader();
     }
 
+    /// Assign a static value and report whether the effective value changed.
+    ///
+    /// Equality can skip invalidation but cannot keep an obsolete subscription alive.
+    pub(crate) fn set_value_if_changed(&mut self, value: T) -> bool
+    where
+        T: PartialEq,
+    {
+        let changed = self.get() != value;
+        if changed || self.subscription.is_some() {
+            self.set_value(value);
+        }
+        changed
+    }
+
     /// Bind this property to a state source.
     ///
     /// This first removes any previous binding, then stores the state's shared

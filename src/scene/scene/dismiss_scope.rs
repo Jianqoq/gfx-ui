@@ -583,6 +583,7 @@ mod tests {
                 crate::input::MouseButton::Left,
                 crate::input::ModifiersState::empty(),
                 &[outside, root],
+                None,
             );
             let activated = matches!(up,SceneEvent::MultiEvent(ref events)
                 if events.iter().any(|event|matches!(event,SceneEvent::Activated(value) if value.id==outside)));

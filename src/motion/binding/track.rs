@@ -1,11 +1,15 @@
 //! Native reactive-track adapter. All time control is owned by gfx_motion::Playback.
 use crate::{
     ids::ElementId,
-    motion::binding::property::{BrushKeyframe, BrushTrack, Keyframe, NumberTrack},
+    motion::binding::property::{BrushKeyframe, BrushTrack, Keyframe, NumberTrack, NumberVelocity},
 };
 use gfx_motion::{Ease, Keyframes, Playback, PlaybackOptions, PlaybackState, Repeat};
 use slotmap::new_key_type;
-use std::time::{Duration, Instant};
+use std::{
+    cell::Cell,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 new_key_type! {pub struct BindingId;}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,6 +41,7 @@ pub struct Binding {
     playback: Option<Playback>,
     configured: Option<(Duration, Duration, BindingRepeat, Option<u32>)>,
     pending_sample: bool,
+    pub(crate) number_velocity: Option<Rc<Cell<Option<NumberVelocity>>>>,
 }
 impl Binding {
     pub fn new(node_id: ElementId, duration: Duration) -> Self {
@@ -54,6 +59,7 @@ impl Binding {
             playback: None,
             configured: None,
             pending_sample: false,
+            number_velocity: None,
         }
     }
     pub fn with_delay(mut self, delay: Duration) -> Self {
@@ -151,6 +157,7 @@ impl Binding {
     }
     pub fn pause(&mut self) {
         if self.is_running() {
+            self.clear_number_velocity();
             let time = self.ms(Instant::now());
             self.playback
                 .as_mut()
@@ -170,6 +177,7 @@ impl Binding {
         }
     }
     pub fn cancel(&mut self) {
+        self.clear_number_velocity();
         self.playback = None;
         self.configured = None;
         self.pending_sample = false;
@@ -184,6 +192,9 @@ impl Binding {
         if self.is_completed() {
             self.cancel();
         }
+        if self.is_rolling_back() {
+            self.clear_number_velocity();
+        }
         let now = Instant::now();
         self.configure(now);
         let time = self.ms(now);
@@ -194,6 +205,9 @@ impl Binding {
     pub fn backward(&mut self) {
         if self.state() == BindingState::Pending {
             return;
+        }
+        if !self.is_rolling_back() {
+            self.clear_number_velocity();
         }
         let now = Instant::now();
         self.configure(now);
@@ -393,12 +407,13 @@ impl Binding {
             return Ok(false);
         }
         let progress = sample.value;
+        let rate = self.number_rate(&playback);
         // Reactive native values can fail. Commit the playback and both track outputs only
         // after both samples validate, preserving retry and completion semantics at the root.
         let number = self
             .property_animation
             .as_ref()
-            .map(|track| track.sample(progress, self.easing))
+            .map(|track| track.sample_frame(progress, self.easing, rate))
             .transpose()?;
         let brush = self
             .brush_animation
@@ -413,14 +428,17 @@ impl Binding {
         let number = self.property_animation.as_ref().zip(number);
         let brush = self.brush_animation.as_ref().zip(brush);
         // Both current-value aliases must observe this frame when either callback runs.
-        if let Some((track, value)) = number {
-            track.current.replace_local(value);
+        if let Some((track, frame)) = &number {
+            track.current.replace_local(frame.value);
+            if let Some(velocity) = &self.number_velocity {
+                velocity.set(frame.velocity);
+            }
         }
         if let Some((track, value)) = &brush {
             track.current.replace_local(value.clone());
         }
-        if let Some((track, value)) = number {
-            (track.call_back)(value);
+        if let Some((track, frame)) = number {
+            (track.call_back)(frame.value);
         }
         if let Some((track, value)) = brush {
             (track.call_back)(value);
@@ -429,6 +447,31 @@ impl Binding {
             complete();
         }
         Ok(completed)
+    }
+
+    fn number_rate(&self, playback: &Playback) -> Option<f64> {
+        if self.number_velocity.is_none()
+            || playback.state() != PlaybackState::Running
+            || self.duration.is_zero()
+        {
+            return None;
+        }
+        let phase = playback.current_phase();
+        if phase.delayed || phase.done {
+            return None;
+        }
+        let direction = if self.repeat_mode == BindingRepeat::Reverse && phase.iteration % 2 == 1 {
+            -1.0
+        } else {
+            1.0
+        };
+        Some(direction * playback.speed() / self.duration.as_secs_f64())
+    }
+
+    fn clear_number_velocity(&self) {
+        if let Some(velocity) = &self.number_velocity {
+            velocity.set(None);
+        }
     }
     pub(crate) fn needs_update(&self) -> bool {
         self.pending_sample || self.is_running()

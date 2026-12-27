@@ -1,6 +1,9 @@
-use crate::rendering::backend::kurbo::Rect;
+mod scope;
+
 use crate::text::TextSpanPaints;
-use cosmic_text::{Buffer, LayoutGlyph};
+use crate::{Color, rendering::backend::kurbo::Rect};
+use cosmic_text::LayoutGlyph;
+pub(crate) use scope::{UnderlineRegistry, UnderlineRevision, UnderlineSource};
 
 /// An underline painted relative to each shaped line's baseline, in logical pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -27,40 +30,49 @@ impl TextUnderline {
     }
 }
 
-pub(crate) fn underline_rects(
-    buffer: &Buffer,
+/// One originating underline and its paint. Descendant text colors do not replace this color.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TextUnderlinePaint {
+    pub underline: TextUnderline,
+    pub color: Color,
+}
+
+pub(crate) fn underline_rects<'a>(
+    runs: impl Iterator<Item = cosmic_text::LayoutRun<'a>>,
     underline: TextUnderline,
     mut include: impl FnMut(usize, &LayoutGlyph) -> bool,
-) -> anyhow::Result<Vec<Rect>> {
+) -> anyhow::Result<Vec<(usize, f32, Rect)>> {
     let mut result = Vec::new();
     if underline.thickness == 0. {
         return Ok(result);
     }
-    for (line, run) in tileink::text_layout_runs(buffer).enumerate() {
+    for (line, run) in runs.enumerate() {
         if let Some(rect) = underline_rect(
             run.line_y,
             run.glyphs.iter().filter(|glyph| include(line, glyph)),
             underline,
         )? {
-            result.push(rect);
+            result.push((line, run.line_y, rect));
         }
     }
     Ok(result)
 }
-pub(crate) struct SpanUnderline {
+pub(crate) struct UnderlineFragment {
+    pub line: usize,
+    pub baseline: f32,
     pub rect: Rect,
     pub color: Option<[u8; 4]>,
 }
-pub(crate) fn span_underline_rects(
-    buffer: &Buffer,
+pub(crate) fn span_underline_rects<'a>(
+    runs: impl Iterator<Item = cosmic_text::LayoutRun<'a>>,
     paints: &TextSpanPaints,
     mut include: impl FnMut(usize, &LayoutGlyph) -> bool,
-) -> anyhow::Result<Vec<SpanUnderline>> {
+) -> anyhow::Result<Vec<UnderlineFragment>> {
     let mut result = Vec::new();
     if paints.entries().is_empty() {
         return Ok(result);
     }
-    for (line, run) in tileink::text_layout_runs(buffer).enumerate() {
+    for (line, run) in runs.enumerate() {
         let mut start = 0;
         while start < run.glyphs.len() {
             let glyph = &run.glyphs[start];
@@ -84,7 +96,9 @@ pub(crate) fn span_underline_rects(
                     let (r, g, b, a) = c.as_rgba_tuple();
                     [r, g, b, a]
                 });
-                result.push(SpanUnderline {
+                result.push(UnderlineFragment {
+                    line,
+                    baseline: run.line_y,
                     rect,
                     color: paints.rgba(glyph.metadata, authored),
                 });
@@ -193,7 +207,12 @@ mod span_tests {
                     .unwrap()
                 };
                 let buffer = text.get_buffer();
-                let rects = span_underline_rects(&buffer, &palette(1.), |_, _| true).unwrap();
+                let rects = span_underline_rects(
+                    tileink::text_layout_runs(&buffer),
+                    &palette(1.),
+                    |_, _| true,
+                )
+                .unwrap();
                 assert_eq!(rects.len(), ranges.len());
                 for (bar, &(x, _, width, _)) in rects.iter().zip(&ranges) {
                     assert!((bar.rect.x0 - f64::from(x)).abs() < 0.001);
@@ -201,18 +220,30 @@ mod span_tests {
                     assert_eq!(bar.color, Some([0, 0, 255, 255]));
                 }
                 assert!(
-                    span_underline_rects(&buffer, &palette(0.), |_, _| true)
-                        .unwrap()
-                        .is_empty()
+                    span_underline_rects(
+                        tileink::text_layout_runs(&buffer),
+                        &palette(0.),
+                        |_, _| true
+                    )
+                    .unwrap()
+                    .is_empty()
                 );
-                let first =
-                    span_underline_rects(&buffer, &palette(1.), |line, _| line == 0).unwrap();
+                let first = span_underline_rects(
+                    tileink::text_layout_runs(&buffer),
+                    &palette(1.),
+                    |line, _| line == 0,
+                )
+                .unwrap();
                 assert_eq!(first.len(), 1);
                 assert_eq!(first[0].rect, rects[0].rect);
                 assert!(
-                    span_underline_rects(&buffer, &TextSpanPaints::default(), |_, _| true)
-                        .unwrap()
-                        .is_empty()
+                    span_underline_rects(
+                        tileink::text_layout_runs(&buffer),
+                        &TextSpanPaints::default(),
+                        |_, _| true
+                    )
+                    .unwrap()
+                    .is_empty()
                 );
             });
         }

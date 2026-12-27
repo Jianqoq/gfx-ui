@@ -12,6 +12,7 @@ use crate::{
 };
 
 const ROOT_ID: RetainedNodeId = RetainedNodeId::new(u64::MAX, 0);
+const OVERFLOW_OWNER: u64 = u64::MAX - 1;
 
 #[derive(Clone)]
 struct FrameScene {
@@ -76,7 +77,21 @@ pub(crate) struct RetainedFrameRecorder {
     storage: RetainedFrameStorage,
     parent_stack: Vec<RetainedNodeId>,
     direct_segment: u32,
+    overflow_segment: u32,
     force_record_all: bool,
+    foreground_starts: Vec<ForegroundStart>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ForegroundStart {
+    parent: RetainedNodeId,
+    offset: usize,
+    depth: usize,
+}
+
+pub(crate) struct ForegroundFragment {
+    parent: RetainedNodeId,
+    nodes: Vec<RetainedNodeId>,
 }
 
 impl RetainedFrameRecorder {
@@ -107,7 +122,9 @@ impl RetainedFrameRecorder {
             storage,
             parent_stack: Vec::new(),
             direct_segment: 0,
+            overflow_segment: 0,
             force_record_all,
+            foreground_starts: Vec::new(),
         }
     }
 
@@ -136,6 +153,46 @@ impl RetainedFrameRecorder {
         Ok(())
     }
 
+    pub(crate) fn begin_overflow_layer(
+        &mut self,
+        target: &mut Canvas,
+        revision: u64,
+        descriptor: &RetainedLayerDescriptor,
+    ) -> Result<RetainedNodeId> {
+        self.flush_target(target)?;
+        let parent = self.current_parent().node;
+        let children = if parent == ROOT_ID {
+            Some(&self.storage.root_order)
+        } else {
+            self.storage.non_root_children.get(&parent)
+        };
+        let previous = children
+            .filter(|children| {
+                self.foreground_starts
+                    .last()
+                    .is_none_or(|start| start.parent != parent || children.len() > start.offset)
+            })
+            .and_then(|children| children.last());
+        if let Some(&id) = previous
+            && id.owner == OVERFLOW_OWNER
+            && self.storage.known_layers.get(&id) == Some(&revision)
+        {
+            // Compatible adjacent draws share one rounded mask. Reuse cannot cross an
+            // intervening escaped draw, a different clip, or an explicit effect layer.
+            self.parent_stack.push(id);
+            return Ok(id);
+        }
+
+        let next = self.overflow_segment.checked_add(1).ok_or_else(|| {
+            AppError::RetainedFrame("too many overflow clip scopes in one frame".into())
+        })?;
+        let id = RetainedNodeId::new(OVERFLOW_OWNER, next);
+        self.overflow_segment = next;
+        self.storage.ids.insert(id);
+        self.record_layer(id, revision, descriptor.clone());
+        Ok(id)
+    }
+
     pub(crate) fn begin_layer(
         &mut self,
         direct: &mut Canvas,
@@ -144,6 +201,16 @@ impl RetainedFrameRecorder {
         descriptor: RetainedLayerDescriptor,
     ) -> Result<()> {
         self.prepare_widget_node(direct, id)?;
+        self.record_layer(id, revision, descriptor);
+        Ok(())
+    }
+
+    fn record_layer(
+        &mut self,
+        id: RetainedNodeId,
+        revision: u64,
+        descriptor: RetainedLayerDescriptor,
+    ) {
         self.register(id);
         let changed =
             self.force_record_all || self.storage.known_layers.get(&id) != Some(&revision);
@@ -156,7 +223,6 @@ impl RetainedFrameRecorder {
             });
         }
         self.parent_stack.push(id);
-        Ok(())
     }
 
     pub(crate) fn end_layer(&mut self, direct: &mut Canvas, id: RetainedNodeId) -> Result<()> {
@@ -175,9 +241,75 @@ impl RetainedFrameRecorder {
         self.storage.invalidated.push(rect);
     }
 
+    pub(crate) fn layer_id(&self) -> RetainedNodeId {
+        self.current_parent().node
+    }
+
+    pub(crate) fn begin_foreground_fragment(
+        &mut self,
+        target: &mut Canvas,
+    ) -> Result<ForegroundStart> {
+        self.flush_target(target)?;
+        let parent = self.layer_id();
+        let start = ForegroundStart {
+            parent,
+            offset: self.child_order(parent).len(),
+            depth: self.foreground_starts.len(),
+        };
+        self.foreground_starts.push(start);
+        Ok(start)
+    }
+
+    pub(crate) fn finish_foreground_fragment(
+        &mut self,
+        target: &mut Canvas,
+        start: ForegroundStart,
+    ) -> Result<ForegroundFragment> {
+        self.validate_foreground_parent(start.parent)?;
+        if self.foreground_starts.last() != Some(&start) {
+            return Err(AppError::RetainedFrame(
+                "foreground fragments must close in recording order".into(),
+            ));
+        }
+        self.flush_target(target)?;
+        self.foreground_starts.pop();
+        Ok(ForegroundFragment {
+            parent: start.parent,
+            nodes: self.child_order(start.parent).split_off(start.offset),
+        })
+    }
+
+    pub(crate) fn append_foreground(
+        &mut self,
+        target: &mut Canvas,
+        fragment: ForegroundFragment,
+    ) -> Result<()> {
+        self.validate_foreground_parent(fragment.parent)?;
+        self.flush_target(target)?;
+        self.child_order(fragment.parent).extend(fragment.nodes);
+        Ok(())
+    }
+
+    fn validate_foreground_parent(&self, parent: RetainedNodeId) -> Result<()> {
+        if self.layer_id() != parent {
+            return Err(AppError::RetainedFrame(
+                "a foreground fragment must stay inside its recording layer".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn child_order(&mut self, parent: RetainedNodeId) -> &mut Vec<RetainedNodeId> {
+        if parent == ROOT_ID {
+            &mut self.storage.root_order
+        } else {
+            self.storage.non_root_children.entry(parent).or_default()
+        }
+    }
+
     pub(crate) fn finish(mut self, mut direct: Canvas) -> Result<RetainedFrameDescription> {
         self.flush_target(&mut direct)?;
-        if !self.parent_stack.is_empty() {
+        if !self.parent_stack.is_empty() || !self.foreground_starts.is_empty() {
             return Err(AppError::RetainedFrame(
                 "retained frame ended with unclosed visual layers".into(),
             ));
@@ -219,9 +351,9 @@ impl RetainedFrameRecorder {
     }
 
     fn prepare_widget_node(&mut self, target: &mut Canvas, id: RetainedNodeId) -> Result<()> {
-        if id.owner == ROOT_ID.owner {
+        if id.owner >= OVERFLOW_OWNER {
             return Err(AppError::RetainedFrame(
-                "the root and direct-drawing owner are reserved".into(),
+                "the root, overflow and direct-drawing owners are reserved".into(),
             ));
         }
         // Claim once, before flushing. A direct segment uses another namespace; flushing cannot
@@ -244,15 +376,7 @@ impl RetainedFrameRecorder {
         if parent.node != ROOT_ID {
             self.storage.non_root_parents.insert(id, parent.node);
         }
-        if parent.node == ROOT_ID {
-            self.storage.root_order.push(id);
-        } else {
-            self.storage
-                .non_root_children
-                .entry(parent.node)
-                .or_default()
-                .push(id);
-        }
+        self.child_order(parent.node).push(id);
     }
 
     fn record_scene(

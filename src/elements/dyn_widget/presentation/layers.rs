@@ -24,12 +24,12 @@ impl LayerOrder {
         }
         let ordered = children
             .windows(2)
-            .all(|p| p[0].widget.paint_layer() <= p[1].widget.paint_layer());
+            .all(|p| p[0].widget.paint_order() <= p[1].widget.paint_order());
         let indices = if ordered {
             None
         } else {
             let mut order: Vec<_> = (0..children.len()).collect();
-            order.sort_unstable_by_key(|&i| (children[i].widget.paint_layer(), i));
+            order.sort_unstable_by_key(|&i| (children[i].widget.paint_order(), i));
             Some(Rc::from(order))
         };
         *self.cache.borrow_mut() = Some(Cached {

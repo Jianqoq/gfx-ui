@@ -23,7 +23,7 @@ name = "gfx_ui"
 path = "src/lib.rs"
 
 [dependencies]
-gfx_motion = { git = "https://github.com/Jianqoq/gfx_motion.git", rev = "ed9807a0d35ecf6eb7270b73649fed67b7fce72f" }
+gfx_motion = { git = "https://github.com/Jianqoq/gfx_motion.git", rev = "395d744485fa5b99e21445f72d6b216a8b11e9c6" }
 ash = { version = "0.38", optional = true }
 raw-window-handle = { version = "0.6.2", features = ["std"] }
 bytemuck = "1.25.2"
@@ -33,7 +33,7 @@ dpi = "0.1.2"
 anyhow = "1.0.104"
 glam = "0.33.6"
 indexmap = "2.14.1"
-taffy = "0.15.0"
+taffy = "0.15.1"
 slotmap = "1.0"
 image = "0.25.10"
 cosmic-text = { git = "https://github.com/pop-os/cosmic-text.git", rev = "5ea7aae78611652a6c88ba84d8ef3e3099fb32cf", features = ["peniko"] }
@@ -42,7 +42,7 @@ hex_color = "3.0.0"
 fxhash = "0.2.1"
 macros = { path = "./macros" }
 usvg = "0.48.1"
-tileink = { git = "https://github.com/Jianqoq/tileink.git", rev = "d534fb31d7f6f6eabb5c4f69905ae8ff544db2fa", default-features = false }
+tileink = { git = "https://github.com/Jianqoq/tileink.git", rev = "93529ce449650ab7dbabadc959e105e1c4f16f93", default-features = false }
 log = "0.4.34"
 serde = { version = "1.0.229", features = ["derive", "rc"] }
 crossbeam = "0.8.4"
@@ -53,6 +53,8 @@ tokio = { version = "1.53.1", features = ["full"] }
 tokio-util = { version = "0.7.19", features = ["full"] }
 arboard = "3.6.1"
 accesskit = "0.25.0"
+unicode-linebreak = "0.1.5"
+unicode-script = "0.5.8"
 unicode-segmentation = "1.13.0"
 
 [target.'cfg(target_os = "windows")'.dependencies]
@@ -64,13 +66,17 @@ windows = { version = "0.62.2", features = [
     "Win32_UI_Controls",
     "Win32_UI_HiDpi",
     "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
     "Win32_Graphics_Gdi",
+    "Win32_System_Com",
     "Win32_System_LibraryLoader",
     "Win32_Security",
     "Win32_System_Threading",
+    "Win32_System_Performance",
     "Win32_System_SystemServices",
     "Win32_UI_Input_Ime",
     "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Input_Pointer",
 ] }
 
 [dev-dependencies]

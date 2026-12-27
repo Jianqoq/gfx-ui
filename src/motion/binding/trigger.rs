@@ -7,7 +7,9 @@ use std::{
 
 use smallvec::SmallVec;
 
-use super::property::{BrushKeyframe, Keyframe, valid_brush_keyframes, valid_property_keyframes};
+use super::property::{
+    BrushKeyframe, Keyframe, NumberVelocity, valid_brush_keyframes, valid_property_keyframes,
+};
 
 pub(crate) enum BindingCommand {
     AnimateProperty {
@@ -22,7 +24,23 @@ pub(crate) enum BindingCommand {
         delay: Duration,
         keyframes: SmallVec<[BrushKeyframe; 4]>,
     },
+    RetargetNumber(Rc<dyn Fn() -> NumberMotionUpdate>),
     Cancel,
+}
+
+/// Result of resolving a numeric binding's latest target at the Motion update boundary.
+#[derive(Clone, Copy, Debug)]
+pub enum NumberMotionUpdate {
+    /// Leave the installed track and its playhead intact.
+    Keep,
+    /// Stop the currently installed track.
+    Cancel,
+    /// Start the installed keyframes with new timing.
+    Restart {
+        easing: Ease,
+        duration: Duration,
+        delay: Duration,
+    },
 }
 
 pub(crate) struct BindingCommandState {
@@ -41,7 +59,8 @@ impl BindingCommandState {
     }
 
     fn replace_command(&self, command: BindingCommand) {
-        if self.command.borrow_mut().replace(command).is_none() {
+        let retired = self.command.borrow_mut().replace(command);
+        if retired.is_none() {
             self.pending.set(self.pending.get() + 1);
         }
     }
@@ -55,12 +74,24 @@ impl BindingCommandState {
 #[derive(Clone)]
 pub struct NumberMotion {
     pub(crate) state: Rc<BindingCommandState>,
+    pub(crate) velocity_frame: Option<Rc<Cell<Option<NumberVelocity>>>>,
 }
 
 impl NumberMotion {
     /// Whether the owning animation is still registered with its manager.
     pub fn is_alive(&self) -> bool {
         self.state.alive.get()
+    }
+
+    /// Motion rate in units per second for the last committed numeric sample.
+    ///
+    /// Enable it with the velocity trigger builder. Running linear and cubic
+    /// tracks report a slope. A queued command does not replace the sample.
+    pub fn velocity(&self) -> Option<f64> {
+        if !self.is_alive() {
+            return None;
+        }
+        self.velocity_frame.as_ref()?.get()?.units_per_second()
     }
 
     /// Retargets the animation and starts it on the next animation update.
@@ -87,6 +118,18 @@ impl NumberMotion {
             delay,
             keyframes,
         });
+        true
+    }
+
+    /// Resolve a retarget only when the manager consumes the latest command. Callers can
+    /// read the committed visual state and their latest inputs from a reusable callback.
+    /// Restart reuses the installed keyframes. A zero-duration restart leaves the track intact.
+    pub fn retarget_with(&self, resolve: Rc<dyn Fn() -> NumberMotionUpdate>) -> bool {
+        if !self.state.alive.get() {
+            return false;
+        }
+        self.state
+            .replace_command(BindingCommand::RetargetNumber(resolve));
         true
     }
 
@@ -240,6 +283,7 @@ mod tests {
         state.alive.set(false);
         let property = NumberMotion {
             state: Rc::clone(&state),
+            velocity_frame: None,
         };
         assert!(!property.animate(
             Ease::Linear,

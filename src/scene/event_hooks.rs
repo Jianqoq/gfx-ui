@@ -1,5 +1,6 @@
-use std::rc::Rc;
+use std::{cell::Cell, rc::Rc};
 
+mod activation;
 mod registry;
 pub use registry::HandlerScope;
 pub(crate) use registry::{Handler, HandlerLease, HandlerRegistry, HandlerSnapshot};
@@ -10,7 +11,7 @@ use crate::{
         component_event::{
             AccessibilityFocusRequested, Activated, DismissRequested, LayoutUpdated,
             LayoutUpdatedAfterVisible, Mounted, MouseMove, MouseUp, PosUpdated, ScrollBy,
-            ScrollToIndex, SetValueRequested, ViewportResized, VisibleChanged, Wheel,
+            ScrollKey, ScrollToIndex, SetValueRequested, ViewportResized, VisibleChanged, Wheel,
         },
         keyboard::input::KeyInput,
     },
@@ -38,13 +39,17 @@ impl<E: 'static> EventHandlerMap<E> {
         HandlerLease::new(self.scope(id), active)
     }
 }
-type KeyboardHandler = dyn Fn(&mut EventCtx<KeyInput>, ModifiersState) -> anyhow::Result<()>;
+// The boolean reports whether this callback is passive for default scroll navigation.
+type KeyboardHandler = dyn Fn(&mut EventCtx<KeyInput>, ModifiersState) -> anyhow::Result<bool>;
+pub(crate) type ScrollKeyHandler = dyn Fn(&mut EventCtx<ScrollKey>) -> anyhow::Result<bool>;
 type KeyboardHandlerMap = HandlerRegistry<KeyboardHandler>;
+type LayoutInputObserver = dyn Fn(&BuildContext<'_>) -> anyhow::Result<bool>;
 type UnmountHandler = Box<dyn FnOnce(&mut BuildContext<'_>) -> anyhow::Result<()>>;
 type UnmountHandlerMap = FxHashMap<ElementId, Vec<UnmountHandler>>;
 
 #[derive(Default)]
 pub struct EventHooks {
+    pub(crate) widget_binding: Option<(ElementId, Rc<Cell<bool>>)>,
     pub(crate) on_clicked: EventHandlerMap<Clicked>,
     pub(crate) on_hovered: EventHandlerMap<Hovered>,
     pub(crate) on_mouse_move: EventHandlerMap<MouseMove>,
@@ -57,17 +62,21 @@ pub struct EventHooks {
     pub(crate) on_mouse_down: EventHandlerMap<MouseDown>,
     pub(crate) on_mouse_up: EventHandlerMap<MouseUp>,
     pub(crate) on_activated: EventHandlerMap<Activated>,
+    widget_actions: FxHashMap<ElementId, activation::WidgetActions>,
     pub(crate) on_accessibility_focus_requested: EventHandlerMap<AccessibilityFocusRequested>,
     pub(crate) on_dismiss_requested: EventHandlerMap<DismissRequested>,
     pub(crate) on_set_value_requested: EventHandlerMap<SetValueRequested>,
     pub(crate) on_focused: EventHandlerMap<Focused>,
+    pub(crate) on_descendant_focused: EventHandlerMap<Focused>,
     pub(crate) on_blurred: EventHandlerMap<Blurred>,
     pub(crate) on_wheel: EventHandlerMap<Wheel>,
     pub(crate) on_scroll_by: EventHandlerMap<ScrollBy>,
     pub(crate) on_scroll_to_index: EventHandlerMap<ScrollToIndex>,
     pub(crate) on_keyboard_input: KeyboardHandlerMap,
+    pub(crate) on_scroll_key: HandlerRegistry<ScrollKeyHandler>,
     pub(crate) on_ime_input: EventHandlerMap<Ime>,
     pub(crate) on_mount: EventHandlerMap<Mounted>,
+    pub(crate) layout_input_observers: HandlerRegistry<LayoutInputObserver>,
     pub(crate) on_layout_paint_update: EventHandlerMap<LayoutUpdated>,
     pub(crate) on_layout_update: EventHandlerMap<LayoutUpdated>,
     pub(crate) on_layout_update_after_visible: EventHandlerMap<LayoutUpdatedAfterVisible>,
@@ -79,13 +88,70 @@ pub struct EventHooks {
 }
 
 impl EventHooks {
+    fn widget_handler<C>(&self, id: ElementId, callback: C) -> Handler<C> {
+        match &self.widget_binding {
+            Some((owner, active)) => {
+                assert_eq!(*owner, id, "Widget event writer used for a different owner");
+                Handler::owned(callback, active.clone())
+            }
+            None => Handler::new(callback),
+        }
+    }
+
+    pub(crate) fn prune_widget_bindings(&mut self, id: ElementId) {
+        self.prune_widget_actions(id);
+        self.on_ime_input.prune_retired(id);
+        self.on_mount.prune_retired(id);
+        self.on_layout_update.prune_retired(id);
+        self.on_layout_paint_update.prune_retired(id);
+        self.on_layout_update_after_visible.prune_retired(id);
+        self.on_pos_update.prune_retired(id);
+        self.on_viewport_resize.prune_retired(id);
+        self.on_viewport_resize_before_layout.prune_retired(id);
+        self.on_visible.prune_retired(id);
+        self.on_mouse_move.prune_retired(id);
+        self.on_clicked.prune_retired(id);
+        self.on_focused.prune_retired(id);
+        self.on_blurred.prune_retired(id);
+        self.on_hovered.prune_retired(id);
+        self.on_hovered_out.prune_retired(id);
+        self.on_drag_started.prune_retired(id);
+        self.on_drag.prune_retired(id);
+        self.on_drag_ended.prune_retired(id);
+        self.on_selected.prune_retired(id);
+        self.on_deselected.prune_retired(id);
+        self.on_mouse_down.prune_retired(id);
+        self.on_mouse_up.prune_retired(id);
+        self.on_activated.prune_retired(id);
+        self.on_accessibility_focus_requested.prune_retired(id);
+        self.on_dismiss_requested.prune_retired(id);
+        self.on_set_value_requested.prune_retired(id);
+        self.on_wheel.prune_retired(id);
+        self.on_scroll_by.prune_retired(id);
+        self.on_scroll_to_index.prune_retired(id);
+        self.on_keyboard_input.prune_retired(id);
+    }
+
     pub fn on_keyboard_input(
         &mut self,
         id: ElementId,
         func: impl Fn(&mut EventCtx<KeyInput>, ModifiersState) -> anyhow::Result<()> + 'static,
     ) {
-        self.on_keyboard_input
-            .register(id, Rc::new(Handler::new(func)));
+        let handler = self.widget_handler(id, move |e: &mut EventCtx<'_, KeyInput>, mods| {
+            func(e, mods).map(|()| false)
+        });
+        self.on_keyboard_input.register(id, Rc::new(handler));
+    }
+
+    pub(crate) fn on_passive_keyboard_input(
+        &mut self,
+        id: ElementId,
+        func: impl Fn(&mut EventCtx<KeyInput>, ModifiersState) -> anyhow::Result<()> + 'static,
+    ) {
+        let handler = self.widget_handler(id, move |e: &mut EventCtx<'_, KeyInput>, mods| {
+            func(e, mods).map(|()| true)
+        });
+        self.on_keyboard_input.register(id, Rc::new(handler));
     }
 
     pub fn on_ime_input(
@@ -93,7 +159,8 @@ impl EventHooks {
         id: ElementId,
         func: impl Fn(&mut EventCtx<Ime>) -> anyhow::Result<()> + 'static,
     ) {
-        self.on_ime_input.register(id, Rc::new(Handler::new(func)));
+        let handler = self.widget_handler(id, func);
+        self.on_ime_input.register(id, Rc::new(handler));
     }
 
     pub fn on_mounted(
@@ -101,7 +168,8 @@ impl EventHooks {
         id: ElementId,
         func: impl Fn(&mut EventCtx<Mounted>) -> anyhow::Result<()> + 'static,
     ) {
-        self.on_mount.register(id, Rc::new(Handler::new(func)));
+        let handler = self.widget_handler(id, func);
+        self.on_mount.register(id, Rc::new(handler));
     }
 
     pub fn on_layout_update(
@@ -109,8 +177,8 @@ impl EventHooks {
         id: ElementId,
         func: impl Fn(&mut EventCtx<LayoutUpdated>) -> anyhow::Result<()> + 'static,
     ) {
-        self.on_layout_update
-            .register(id, Rc::new(Handler::new(func)));
+        let handler = self.widget_handler(id, func);
+        self.on_layout_update.register(id, Rc::new(handler));
     }
 
     pub fn on_layout_paint_update(
@@ -118,8 +186,8 @@ impl EventHooks {
         id: ElementId,
         func: impl Fn(&mut EventCtx<LayoutUpdated>) -> anyhow::Result<()> + 'static,
     ) {
-        self.on_layout_paint_update
-            .register(id, Rc::new(Handler::new(func)));
+        let handler = self.widget_handler(id, func);
+        self.on_layout_paint_update.register(id, Rc::new(handler));
     }
 
     pub fn on_layout_update_after_visible(
@@ -127,8 +195,9 @@ impl EventHooks {
         id: ElementId,
         func: impl Fn(&mut EventCtx<LayoutUpdatedAfterVisible>) -> anyhow::Result<()> + 'static,
     ) {
+        let handler = self.widget_handler(id, func);
         self.on_layout_update_after_visible
-            .register(id, Rc::new(Handler::new(func)));
+            .register(id, Rc::new(handler));
     }
 
     pub fn on_pos_update(
@@ -136,7 +205,8 @@ impl EventHooks {
         id: ElementId,
         func: impl Fn(&mut EventCtx<PosUpdated>) -> anyhow::Result<()> + 'static,
     ) {
-        self.on_pos_update.register(id, Rc::new(Handler::new(func)));
+        let handler = self.widget_handler(id, func);
+        self.on_pos_update.register(id, Rc::new(handler));
     }
 
     pub fn on_viewport_resize(
@@ -144,8 +214,8 @@ impl EventHooks {
         id: ElementId,
         func: impl Fn(&mut EventCtx<ViewportResized>) -> anyhow::Result<()> + 'static,
     ) {
-        self.on_viewport_resize
-            .register(id, Rc::new(Handler::new(func)));
+        let handler = self.widget_handler(id, func);
+        self.on_viewport_resize.register(id, Rc::new(handler));
     }
 
     pub fn on_viewport_resize_before_layout(
@@ -153,8 +223,9 @@ impl EventHooks {
         id: ElementId,
         func: impl Fn(&mut EventCtx<ViewportResized>) -> anyhow::Result<()> + 'static,
     ) {
+        let handler = self.widget_handler(id, func);
         self.on_viewport_resize_before_layout
-            .register(id, Rc::new(Handler::new(func)));
+            .register(id, Rc::new(handler));
     }
 
     pub fn on_visible(
@@ -162,7 +233,8 @@ impl EventHooks {
         id: ElementId,
         func: impl Fn(&mut EventCtx<VisibleChanged>) -> anyhow::Result<()> + 'static,
     ) {
-        self.on_visible.register(id, Rc::new(Handler::new(func)));
+        let handler = self.widget_handler(id, func);
+        self.on_visible.register(id, Rc::new(handler));
     }
 
     pub(crate) fn on_unmount(&mut self, id: ElementId, func: UnmountHandler) {
@@ -178,7 +250,8 @@ impl EventHooks {
         id: ElementId,
         func: impl Fn(&mut EventCtx<MouseMove>) -> anyhow::Result<()> + 'static,
     ) {
-        self.on_mouse_move.register(id, Rc::new(Handler::new(func)));
+        let handler = self.widget_handler(id, func);
+        self.on_mouse_move.register(id, Rc::new(handler));
     }
 
     pub fn on_clicked(
@@ -186,7 +259,8 @@ impl EventHooks {
         id: ElementId,
         func: impl Fn(&mut EventCtx<Clicked>) -> anyhow::Result<()> + 'static,
     ) {
-        self.on_clicked.register(id, Rc::new(Handler::new(func)));
+        let handler = self.widget_handler(id, func);
+        self.on_clicked.register(id, Rc::new(handler));
     }
 
     pub fn on_focused(
@@ -194,7 +268,8 @@ impl EventHooks {
         id: ElementId,
         func: impl Fn(&mut EventCtx<Focused>) -> anyhow::Result<()> + 'static,
     ) {
-        self.on_focused.register(id, Rc::new(Handler::new(func)));
+        let handler = self.widget_handler(id, func);
+        self.on_focused.register(id, Rc::new(handler));
     }
 
     pub fn on_blurred(
@@ -202,7 +277,8 @@ impl EventHooks {
         id: ElementId,
         func: impl Fn(&mut EventCtx<Blurred>) -> anyhow::Result<()> + 'static,
     ) {
-        self.on_blurred.register(id, Rc::new(Handler::new(func)));
+        let handler = self.widget_handler(id, func);
+        self.on_blurred.register(id, Rc::new(handler));
     }
 
     pub fn on_hovered(
@@ -210,7 +286,8 @@ impl EventHooks {
         id: ElementId,
         func: impl Fn(&mut EventCtx<Hovered>) -> anyhow::Result<()> + 'static,
     ) {
-        self.on_hovered.register(id, Rc::new(Handler::new(func)));
+        let handler = self.widget_handler(id, func);
+        self.on_hovered.register(id, Rc::new(handler));
     }
 
     pub fn on_hovered_out(
@@ -218,8 +295,8 @@ impl EventHooks {
         id: ElementId,
         func: impl Fn(&mut EventCtx<HoveredOut>) -> anyhow::Result<()> + 'static,
     ) {
-        self.on_hovered_out
-            .register(id, Rc::new(Handler::new(func)));
+        let handler = self.widget_handler(id, func);
+        self.on_hovered_out.register(id, Rc::new(handler));
     }
 
     pub fn on_drag_started(
@@ -227,8 +304,8 @@ impl EventHooks {
         id: ElementId,
         func: impl Fn(&mut EventCtx<DragStarted>) -> anyhow::Result<()> + 'static,
     ) {
-        self.on_drag_started
-            .register(id, Rc::new(Handler::new(func)));
+        let handler = self.widget_handler(id, func);
+        self.on_drag_started.register(id, Rc::new(handler));
     }
 
     pub fn on_drag(
@@ -236,7 +313,8 @@ impl EventHooks {
         id: ElementId,
         func: impl Fn(&mut EventCtx<Dragging>) -> anyhow::Result<()> + 'static,
     ) {
-        self.on_drag.register(id, Rc::new(Handler::new(func)));
+        let handler = self.widget_handler(id, func);
+        self.on_drag.register(id, Rc::new(handler));
     }
 
     pub fn on_drag_ended(
@@ -244,7 +322,8 @@ impl EventHooks {
         id: ElementId,
         func: impl Fn(&mut EventCtx<DragEnded>) -> anyhow::Result<()> + 'static,
     ) {
-        self.on_drag_ended.register(id, Rc::new(Handler::new(func)));
+        let handler = self.widget_handler(id, func);
+        self.on_drag_ended.register(id, Rc::new(handler));
     }
 
     pub fn on_selected(
@@ -252,7 +331,8 @@ impl EventHooks {
         id: ElementId,
         func: impl Fn(&mut EventCtx<Selected>) -> anyhow::Result<()> + 'static,
     ) {
-        self.on_selected.register(id, Rc::new(Handler::new(func)));
+        let handler = self.widget_handler(id, func);
+        self.on_selected.register(id, Rc::new(handler));
     }
 
     pub fn on_deselected(
@@ -260,7 +340,8 @@ impl EventHooks {
         id: ElementId,
         func: impl Fn(&mut EventCtx<Deselected>) -> anyhow::Result<()> + 'static,
     ) {
-        self.on_deselected.register(id, Rc::new(Handler::new(func)));
+        let handler = self.widget_handler(id, func);
+        self.on_deselected.register(id, Rc::new(handler));
     }
 
     pub fn on_mouse_down(
@@ -268,7 +349,8 @@ impl EventHooks {
         id: ElementId,
         func: impl Fn(&mut EventCtx<MouseDown>) -> anyhow::Result<()> + 'static,
     ) {
-        self.on_mouse_down.register(id, Rc::new(Handler::new(func)));
+        let handler = self.widget_handler(id, func);
+        self.on_mouse_down.register(id, Rc::new(handler));
     }
 
     pub fn on_mouse_up(
@@ -276,7 +358,8 @@ impl EventHooks {
         id: ElementId,
         func: impl Fn(&mut EventCtx<MouseUp>) -> anyhow::Result<()> + 'static,
     ) {
-        self.on_mouse_up.register(id, Rc::new(Handler::new(func)));
+        let handler = self.widget_handler(id, func);
+        self.on_mouse_up.register(id, Rc::new(handler));
     }
 
     pub fn on_activated(
@@ -284,7 +367,8 @@ impl EventHooks {
         id: ElementId,
         func: impl Fn(&mut EventCtx<Activated>) -> anyhow::Result<()> + 'static,
     ) {
-        self.on_activated.register(id, Rc::new(Handler::new(func)));
+        let handler = self.widget_handler(id, func);
+        self.on_activated.register(id, Rc::new(handler));
     }
 
     pub fn on_accessibility_focus_requested(
@@ -292,8 +376,9 @@ impl EventHooks {
         id: ElementId,
         func: impl Fn(&mut EventCtx<AccessibilityFocusRequested>) -> anyhow::Result<()> + 'static,
     ) {
+        let handler = self.widget_handler(id, func);
         self.on_accessibility_focus_requested
-            .register(id, Rc::new(Handler::new(func)));
+            .register(id, Rc::new(handler));
     }
 
     pub fn on_dismiss_requested(
@@ -301,8 +386,8 @@ impl EventHooks {
         id: ElementId,
         func: impl Fn(&mut EventCtx<DismissRequested>) -> anyhow::Result<()> + 'static,
     ) {
-        self.on_dismiss_requested
-            .register(id, Rc::new(Handler::new(func)));
+        let handler = self.widget_handler(id, func);
+        self.on_dismiss_requested.register(id, Rc::new(handler));
     }
 
     pub fn on_set_value_requested(
@@ -310,8 +395,8 @@ impl EventHooks {
         id: ElementId,
         func: impl Fn(&mut EventCtx<SetValueRequested>) -> anyhow::Result<()> + 'static,
     ) {
-        self.on_set_value_requested
-            .register(id, Rc::new(Handler::new(func)));
+        let handler = self.widget_handler(id, func);
+        self.on_set_value_requested.register(id, Rc::new(handler));
     }
 
     pub fn on_wheel(
@@ -319,7 +404,8 @@ impl EventHooks {
         id: ElementId,
         func: impl Fn(&mut EventCtx<Wheel>) -> anyhow::Result<()> + 'static,
     ) {
-        self.on_wheel.register(id, Rc::new(Handler::new(func)));
+        let handler = self.widget_handler(id, func);
+        self.on_wheel.register(id, Rc::new(handler));
     }
 
     pub fn on_scroll_by(
@@ -327,7 +413,8 @@ impl EventHooks {
         id: ElementId,
         func: impl Fn(&mut EventCtx<ScrollBy>) -> anyhow::Result<()> + 'static,
     ) {
-        self.on_scroll_by.register(id, Rc::new(Handler::new(func)));
+        let handler = self.widget_handler(id, func);
+        self.on_scroll_by.register(id, Rc::new(handler));
     }
 
     pub fn on_scroll_to_index(
@@ -335,8 +422,8 @@ impl EventHooks {
         id: ElementId,
         func: impl Fn(&mut EventCtx<ScrollToIndex>) -> anyhow::Result<()> + 'static,
     ) {
-        self.on_scroll_to_index
-            .register(id, Rc::new(Handler::new(func)));
+        let handler = self.widget_handler(id, func);
+        self.on_scroll_to_index.register(id, Rc::new(handler));
     }
 
     /// Remove ordinary event behavior owned by one element.
@@ -352,10 +439,12 @@ impl EventHooks {
         self.on_selected.remove(&id);
         self.on_deselected.remove(&id);
         self.on_focused.remove(&id);
+        self.on_descendant_focused.remove(&id);
         self.on_blurred.remove(&id);
         self.on_mouse_down.remove(&id);
         self.on_mouse_up.remove(&id);
         self.on_activated.remove(&id);
+        self.widget_actions.remove(&id);
         self.on_accessibility_focus_requested.remove(&id);
         self.on_dismiss_requested.remove(&id);
         self.on_set_value_requested.remove(&id);
@@ -373,6 +462,7 @@ impl EventHooks {
         self.on_scroll_by.remove(&id);
         self.on_scroll_to_index.remove(&id);
         self.on_keyboard_input.remove(&id);
+        self.on_scroll_key.remove(&id);
         self.on_ime_input.remove(&id);
     }
 }
@@ -388,6 +478,7 @@ mod tests {
         let mut hooks = EventHooks::default();
         hooks.on_mouse_up(id, |_| Ok(()));
         hooks.on_activated(id, |_| Ok(()));
+        hooks.set_activation_default(id, |_| Ok(()));
         hooks.on_accessibility_focus_requested(id, |_| Ok(()));
         hooks.on_dismiss_requested(id, |_| Ok(()));
         hooks.on_set_value_requested(id, |_| Ok(()));
@@ -404,6 +495,7 @@ mod tests {
 
         assert!(!hooks.on_mouse_up.contains_key(&id));
         assert!(!hooks.on_activated.contains_key(&id));
+        assert!(!hooks.widget_actions.contains_key(&id));
         assert!(!hooks.on_accessibility_focus_requested.contains_key(&id));
         assert!(!hooks.on_dismiss_requested.contains_key(&id));
         assert!(!hooks.on_set_value_requested.contains_key(&id));

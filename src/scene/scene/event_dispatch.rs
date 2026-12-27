@@ -121,16 +121,31 @@ pub(super) fn handle_event_inner<W: Widget>(
             }
         }
         SceneEvent::Clicked(clicked) => {
-            ui.handle_clicked(*clicked, async_executor)?;
-            if should_bubble(ui.scene(), clicked.id, BUBBLE_CLICKED) {
+            ui.scene.notify_pointer_releases(&ui.tree)?;
+            let stopped = ui.handle_clicked(*clicked, async_executor)?;
+            if !stopped && should_bubble(ui.scene(), clicked.id, BUBBLE_CLICKED) {
                 bubble_to_parent(ui, clicked.id, event, async_executor)?;
             }
         }
+        SceneEvent::DescendantClick {
+            clicked,
+            activation,
+            scope_generation,
+            pointer_hits,
+        } => {
+            ui.scene.notify_pointer_releases(&ui.tree)?;
+            super::descendant_click::dispatch(
+                ui,
+                *clicked,
+                *activation,
+                *scope_generation,
+                *pointer_hits,
+                async_executor,
+            )?;
+        }
         SceneEvent::Activated(activated) => {
-            ui.handle_activated(*activated, async_executor)?;
-            if should_bubble(ui.scene(), activated.id, BUBBLE_ACTIVATED) {
-                bubble_to_parent(ui, activated.id, event, async_executor)?;
-            }
+            ui.scene.notify_pointer_releases(&ui.tree)?;
+            dispatch_activation(ui, *activated, None, async_executor)?;
         }
         SceneEvent::AccessibilityFocusRequested(request) => {
             ui.handle_accessibility_focus_requested(*request, async_executor)?;
@@ -173,6 +188,7 @@ pub(super) fn handle_event_inner<W: Widget>(
         }
         SceneEvent::Focused(focused) => {
             ui.handle_focused(*focused, async_executor)?;
+            ui.handle_descendant_focus(*focused, async_executor)?;
             if should_bubble(ui.scene(), focused.id, BUBBLE_FOCUSED) {
                 bubble_to_parent(ui, focused.id, event, async_executor)?;
             }
@@ -207,6 +223,43 @@ pub(super) fn handle_event_inner<W: Widget>(
             }
         }
         SceneEvent::None => {}
+    }
+    Ok(())
+}
+
+pub(super) fn dispatch_activation<W: Widget>(
+    ui: &mut UI<W>,
+    origin: Activated,
+    release_click_device: Option<crate::interaction::PointerDevice>,
+    async_executor: &AsyncExecutor,
+) -> anyhow::Result<()> {
+    let default = ui.activation_default(origin.id);
+    let mut current = origin;
+    let mut prevented = false;
+    loop {
+        prevented = ui.handle_activated(
+            current,
+            current.id == origin.id,
+            prevented,
+            release_click_device,
+            async_executor,
+        )?;
+        if !should_bubble(ui.scene(), current.id, BUBBLE_ACTIVATED) {
+            break;
+        }
+        let Some(parent) = ui
+            .tree()
+            .node(current.id)
+            .ok()
+            .and_then(|node| node.parent())
+        else {
+            break;
+        };
+        current.id = parent.id();
+    }
+    // A callback may have retired or replaced the default before the route finished.
+    if !prevented && let Some(action) = default {
+        ui.run_activation_default(origin, action, release_click_device, async_executor)?;
     }
     Ok(())
 }
@@ -295,7 +348,9 @@ fn transform_event_for_parent(parent_id: ElementId, event: &SceneEvent) -> Scene
             id: parent_id,
             ..*event
         }),
-        SceneEvent::MultiEvent(_) | SceneEvent::None => event.clone(),
+        SceneEvent::DescendantClick { .. } | SceneEvent::MultiEvent(_) | SceneEvent::None => {
+            event.clone()
+        }
     }
 }
 

@@ -22,7 +22,7 @@ pub fn semantic_snapshot<W: Widget>(
     match semantic_snapshot_attempt(widget, context, size)? {
         ControlFlow::Continue(snapshot) => Ok(snapshot),
         ControlFlow::Break(_) => Err(anyhow::anyhow!(
-            "semantic test frame was invalidated during scene finalization"
+            "semantic test frame was invalidated during preparation or scene finalization"
         )
         .into()),
     }
@@ -70,7 +70,13 @@ fn semantic_snapshot_attempt<W: Widget>(
     errors.record(traversal_result.map(|_| ()));
     errors.record(mutation_result);
     errors.finish()?;
+    let layout_inputs_changed = context.reconcile_layout_inputs()?;
     context.scene.check_reactive_errors()?;
+    if layout_inputs_changed {
+        return Ok(ControlFlow::Break(
+            crate::errors::FrameRetryReason::HookInvalidatedFrame,
+        ));
+    }
     context.compute_layout(widget.id(), size)?;
 
     let mut global_pos = FxHashMap::<ElementId, (f32, f32)>::default();

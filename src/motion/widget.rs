@@ -1,4 +1,6 @@
-use super::{AnimationType, Layout, MotionController, MotionProps, Property};
+use super::{
+    AnimationType, Layout, MotionController, MotionProps, Property, controller::PropsBinding,
+};
 use crate::{
     build::{
         BuildContext, Widget, WidgetSource, WidgetTrace, WidgetTraceMutVisitor, WidgetTraceNode,
@@ -12,7 +14,7 @@ use crate::{
     layout::StyleExt,
     rendering::recording::{Recording, RecordingResultExt, RecordingScopeExt},
     scene::scene_ctx::SceneCtx,
-    var::StateCell,
+    var::{State, StateCell},
 };
 use peniko::kurbo::Affine;
 use std::collections::BTreeSet;
@@ -28,6 +30,7 @@ pub struct Motion<W: Widget + StyleExt> {
     tap: Option<super::tap::TapState>,
     drag: Option<super::drag::DragState>,
     layout: super::projection::LayoutState,
+    has_projection_transform: bool,
     pub(super) membership: Option<super::membership::Membership>,
 }
 impl<W: Widget + StyleExt> Motion<W> {
@@ -77,7 +80,69 @@ impl<W: Widget + StyleExt> Motion<W> {
             .as_ref()
             .map(|member| super::presence::PresenceHandle::new(&member.signal))
     }
+    /// Set the motion recipe and release a previously bound recipe source.
     pub fn configure_motion(
+        &mut self,
+        ctx: &mut BuildContext<'_>,
+        props: MotionProps,
+    ) -> anyhow::Result<&mut Self> {
+        self.apply_motion_props(ctx, props)?;
+        let retired = self.controller.0.borrow_mut().props_binding.take();
+        drop(retired);
+        Ok(self)
+    }
+
+    /// Read a live motion recipe at native preparation on the same retained widget.
+    /// Replacing the source, configuring directly, or removing the owner releases observation.
+    pub fn bind_motion(
+        &mut self,
+        ctx: &mut BuildContext<'_>,
+        source: &State<MotionProps>,
+    ) -> anyhow::Result<&mut Self> {
+        let revision = source.revision();
+        let props = source.get_ref().clone();
+        self.apply_motion_props(ctx, props)?;
+        let redraw = std::rc::Rc::downgrade(ctx.redraw_signal);
+        let watch = source.watch(move || {
+            if let Some(redraw) = redraw.upgrade() {
+                redraw.set(true);
+            }
+        });
+        let retired = self
+            .controller
+            .0
+            .borrow_mut()
+            .props_binding
+            .replace(Box::new(PropsBinding {
+                source: source.clone(),
+                revision,
+                _watch: watch,
+            }));
+        drop(retired);
+        Ok(self)
+    }
+
+    fn prepare_bound_motion(&mut self, ctx: &mut BuildContext<'_>) -> anyhow::Result<()> {
+        let update = self
+            .controller
+            .0
+            .borrow()
+            .props_binding
+            .as_ref()
+            .and_then(|binding| {
+                let revision = binding.source.revision();
+                (revision != binding.revision).then(|| (revision, binding.source.get_ref().clone()))
+            });
+        if let Some((revision, props)) = update {
+            self.apply_motion_props(ctx, props)?;
+            if let Some(binding) = self.controller.0.borrow_mut().props_binding.as_mut() {
+                binding.revision = revision;
+            }
+        }
+        Ok(())
+    }
+
+    fn apply_motion_props(
         &mut self,
         ctx: &mut BuildContext<'_>,
         props: MotionProps,
@@ -201,6 +266,7 @@ impl<W: Widget + StyleExt> Widget for Motion<W> {
             tap: None,
             drag: None,
             layout: Default::default(),
+            has_projection_transform: false,
             membership: None,
         }))
     }
@@ -209,6 +275,7 @@ impl<W: Widget + StyleExt> Widget for Motion<W> {
         ctx: &mut BuildContext,
         visible: bool,
     ) -> crate::errors::Result<bool> {
+        self.prepare_bound_motion(ctx)?;
         if std::mem::take(&mut self.controller.0.borrow_mut().setup_dirty) {
             super::shared_layout::Membership::configure(
                 self.view.as_ref(),
@@ -259,6 +326,8 @@ impl<W: Widget + StyleExt> Widget for Motion<W> {
         self.view.before_compute_layout(ctx, visible)
     }
     fn after_compute_layout(&mut self, ctx: &mut SceneCtx) -> crate::errors::Result<SceneInfo> {
+        // Reset inherited layout/presentation before applying this root's own Motion values.
+        ctx.enter_layout_root(self.id());
         let (mode, transition, shared, opacity) = {
             let node = self.controller.0.borrow();
             (
@@ -273,22 +342,25 @@ impl<W: Widget + StyleExt> Widget for Motion<W> {
         let projection =
             self.layout
                 .sync(ctx, self.id(), mode, transition, shared.as_deref(), opacity)?;
+        self.has_projection_transform = projection != Affine::IDENTITY;
         self.controller.sync_base(super::native_style::base(
             self.view.as_ref(),
             &ctx.build_context(),
         )?);
         self.controller.accept_layout_size(ctx)?;
-        let layout = ctx.tree.layout(self.id())?;
+        let node = ctx.tree.node(self.id())?;
+        let layout = node.layout();
+        let location = node.location_in_parent();
+        let min = (
+            f64::from(ctx.parent_pos.0 + location.x),
+            f64::from(ctx.parent_pos.1 + location.y),
+        );
         let origin = (
-            f64::from(ctx.parent_pos.0 + layout.location.x) + f64::from(layout.size.width) / 2.0,
-            f64::from(ctx.parent_pos.1 + layout.location.y) + f64::from(layout.size.height) / 2.0,
+            min.0 + f64::from(layout.size.width) / 2.0,
+            min.1 + f64::from(layout.size.height) / 2.0,
         );
         if let Some(drag) = &mut self.drag {
             drag.size(f64::from(layout.size.width), f64::from(layout.size.height));
-            let min = (
-                f64::from(ctx.parent_pos.0 + layout.location.x),
-                f64::from(ctx.parent_pos.1 + layout.location.y),
-            );
             let basis = ctx.ancestor_transform * projection * Affine::translate(min);
             if drag.geometry(basis, ctx.ancestor_collapsed)? {
                 drag.configure_reference_bounds(
@@ -394,12 +466,13 @@ impl<W: Widget + StyleExt> Widget for Motion<W> {
         {
             return Recording::Continue(());
         }
-        let layer = if self.scope_depth == 0 {
-            self.begin_motion_effects(ctx).recording()?
-        } else {
-            0
-        };
-        let result = self.view.render(ctx);
+        if self.scope_depth != 0 {
+            return self.view.render(ctx);
+        }
+        let layer = self.begin_motion_effects(ctx).recording()?;
+        let result = ctx.with_isolated_foreground(self.id(), self.isolates_foreground(), |ctx| {
+            self.view.render(ctx)
+        });
         result.finish_scope(|| self.end_motion_effects(ctx, layer))
     }
     fn begin_subtree_presentation(
@@ -410,6 +483,11 @@ impl<W: Widget + StyleExt> Widget for Motion<W> {
     }
     fn end_subtree_presentation(&mut self, ctx: &mut RenderCtx<'_>) -> crate::errors::Result<()> {
         self.end_presentation(ctx)
+    }
+    fn isolates_foreground(&self) -> bool {
+        self.has_projection_transform
+            || self.controller.0.borrow().isolates_foreground()
+            || self.view.isolates_foreground()
     }
     fn render_portals(&mut self, ctx: &mut RenderCtx<'_>) -> Recording {
         self.view.render_portals(ctx)
@@ -590,6 +668,8 @@ mod orchestration_tests;
 
 #[cfg(test)]
 mod property_tests;
+#[cfg(test)]
+mod props_binding_tests;
 
 mod properties;
 

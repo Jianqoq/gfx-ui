@@ -8,7 +8,10 @@ use crate::{
     errors::{AppError, log_app_error},
     frame::FrameTransaction,
     input::ElementState,
-    interaction::mouse_handler::MouseEvent,
+    interaction::{
+        PointerDevice,
+        mouse_handler::{MouseButton, MouseEvent},
+    },
     window::{
         frame_transaction, input_dispatch,
         multi_window::AppVisitor,
@@ -101,6 +104,44 @@ impl WindowEventVisitor {
                 state.modifiers_state = modifiers;
                 Ok(())
             }
+            PlatformEvent::SecondaryTouchStarted => {
+                ui.scene.note_secondary_touch();
+                ui.scene.cancel_primary_touch(&ui.tree)
+            }
+            PlatformEvent::PrimaryTouch {
+                id,
+                phase,
+                x,
+                y,
+                sample_time,
+            } => {
+                let scale = state.window.scale_factor()?;
+                let position = (
+                    physical_to_logical_coord(x as f32, scale),
+                    physical_to_logical_coord(y as f32, scale),
+                );
+                input_dispatch::primary_touch(
+                    ui,
+                    &state.window,
+                    crate::interaction::touch::TouchInput {
+                        id,
+                        phase,
+                        position,
+                        modifiers: state.modifiers_state,
+                        sample_time,
+                    },
+                )
+            }
+            PlatformEvent::TouchFrame(mut frame) => {
+                let scale = state.window.scale_factor()?;
+                for contact in &mut frame.contacts {
+                    contact.position = (
+                        physical_to_logical_coord(contact.position.0, scale),
+                        physical_to_logical_coord(contact.position.1, scale),
+                    );
+                }
+                input_dispatch::touch_frame(ui, &state.window, frame, state.modifiers_state)
+            }
             PlatformEvent::PointerCaptureLost => {
                 input_dispatch::cancel_pointer_transactions(ui, &state.window, async_executor)
                     .map(|_| ())
@@ -108,11 +149,19 @@ impl WindowEventVisitor {
             PlatformEvent::WindowFocused(focused) => {
                 #[cfg(target_os = "macos")]
                 state.window.update_accessibility_focus(focused);
+                let changed = ui.scene.window_focused != focused;
+                ui.scene.window_focused = focused;
+                if changed {
+                    ui.redraw_signal.set(true);
+                }
                 if !focused {
                     state.modifiers_state = Default::default();
                     input_dispatch::cancel_input_transactions(ui, &state.window, async_executor)
                         .map(|_| ())
                 } else {
+                    if changed {
+                        state.window.request_redraw();
+                    }
                     Ok(())
                 }
             }
@@ -134,8 +183,24 @@ impl WindowEventVisitor {
                     .map_err(Into::into)
             }
             PlatformEvent::MouseInput {
+                device: PointerDevice::Touch,
+                state: button_state,
+                button,
+                ..
+            } if ui.scene.suppress_promoted_touch_click() => {
+                // A genuine left press may have acquired capture before the gesture was
+                // recognized. Retire that transaction without turning its release into a click.
+                if button_state == ElementState::Released && button == MouseButton::Left {
+                    input_dispatch::cancel_mouse_press(ui, &state.window, button, async_executor)
+                        .map(|_| ())
+                } else {
+                    Ok(())
+                }
+            }
+            PlatformEvent::MouseInput {
                 state: ElementState::Pressed,
                 button,
+                device,
                 x,
                 y,
                 #[cfg(target_os = "windows")]
@@ -154,6 +219,7 @@ impl WindowEventVisitor {
                     position,
                     button,
                     state.modifiers_state,
+                    device,
                     async_executor,
                 );
                 if ui.scene.take_native_window_drag_request() {
@@ -173,6 +239,7 @@ impl WindowEventVisitor {
             PlatformEvent::MouseInput {
                 state: ElementState::Released,
                 button,
+                device,
                 x,
                 y,
                 ..
@@ -188,15 +255,24 @@ impl WindowEventVisitor {
                     position,
                     button,
                     state.modifiers_state,
+                    device,
                     async_executor,
                 )
                 .map(|_| ())
             }
-            PlatformEvent::CursorMoved { x, y } => {
+            PlatformEvent::CursorMoved { x, y, device } => {
                 let ppp = state.window.scale_factor()?;
                 let x = physical_to_logical_coord(x as f32, ppp);
                 let y = physical_to_logical_coord(y as f32, ppp);
-                input_dispatch::pointer_move(ui, &state.window, (x, y), async_executor).map(|_| ())
+                let device = device.unwrap_or_else(|| ui.scene.pointer_device());
+                input_dispatch::pointer_move_from_device(
+                    ui,
+                    &state.window,
+                    (x, y),
+                    device,
+                    async_executor,
+                )
+                .map(|_| ())
             }
             PlatformEvent::MouseWheel {
                 delta_x: dx,

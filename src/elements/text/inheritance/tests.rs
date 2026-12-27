@@ -1,4 +1,8 @@
 //! Real Text resolution, layout dirtiness, dynamic ownership and authored-property precedence.
+#[path = "align_tests.rs"]
+mod align_tests;
+#[path = "line_height_tests.rs"]
+mod line_height_tests;
 use super::*;
 use crate::{
     elements::Rect,
@@ -21,7 +25,7 @@ fn frame(text: &mut Text, ctx: &mut BuildContext) {
 fn style(size: f32, height: f32) -> State<TextStyle> {
     State::new(TextStyle {
         font_size: Some(size),
-        line_height: Some(height),
+        line_height: Some(height.into()),
         ..Default::default()
     })
 }
@@ -41,7 +45,7 @@ fn nested_defaults_merge_per_property_and_track_live_sources() {
             s.color = Some(Brush::Solid(Color::BLACK));
         });
         let b = State::new(TextStyle {
-            line_height: Some(25.0),
+            line_height: Some(25.0.into()),
             ..Default::default()
         });
         ctx.provide_text_style(outer.id(), &a).unwrap();
@@ -78,7 +82,7 @@ fn authored_values_including_default_values_override_inherited_updates_until_cle
         assert_eq!(text.get_line_height(), 24.0);
         defaults.update(|s| {
             s.font_size = Some(12.0);
-            s.line_height = Some(18.0);
+            s.line_height = Some(18.0.into());
             s.family = Some(Family::Monospace);
             s.weight = Some(TextWeight::MEDIUM);
             s.color = Some(Brush::Solid(Color::BLACK));
@@ -218,10 +222,10 @@ fn invalid_declarations_reject_rebinding_and_reactive_values_recover_without_old
         defaults.update(|s| s.font_size = Some(15.0));
         frame(&mut text, ctx);
         assert_eq!(text.get_font_size(), 15.0);
-        defaults.update(|s| s.line_height = Some(f32::NAN));
+        defaults.update(|s| s.line_height = Some(f32::NAN.into()));
         assert!(text.before_compute_layout(ctx, true).is_err());
         assert!(text.props.base.is_dirty(Text::INHERITED_DIRTY));
-        defaults.update(|s| s.line_height = Some(21.0));
+        defaults.update(|s| s.line_height = Some(21.0.into()));
         frame(&mut text, ctx);
         assert_eq!(text.get_line_height(), 21.0);
     });
@@ -386,5 +390,50 @@ fn owned_derived_defaults_live_with_the_provider_and_rebinding_releases_the_old_
             closed.get(),
             "a retained Text cache owned a removed provider's application producer"
         );
+    });
+}
+#[test]
+fn inherited_baseline_fit_changes_only_paint_and_explicit_text_wins() {
+    use crate::{
+        macros::component,
+        testing::semantic_snapshot,
+        text::TextBaselineFit::{ContentOrigin, LayoutThenDevice},
+    };
+    #[component(hierarchy:root {label})]
+    struct Fixture {
+        #[child]
+        root: Rect,
+        #[child]
+        label: Text,
+    }
+    with_build_context(|ctx| {
+        let mut view = Fixture::build(ctx).unwrap();
+        view.label.text("Avatar".to_owned());
+        semantic_snapshot(view.as_mut(), ctx, (200., 100.)).unwrap();
+        let before = view
+            .label
+            .with_prepared_layout(|p| (p.revision(), p.content_to_window()))
+            .unwrap();
+        ctx.provide_text_style(
+            view.root.id(),
+            TextStyle {
+                baseline_fit: Some(LayoutThenDevice),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        semantic_snapshot(view.as_mut(), ctx, (200., 100.)).unwrap();
+        assert_eq!(view.label.props.attr.baseline_fit, LayoutThenDevice);
+        assert_eq!(
+            view.label
+                .with_prepared_layout(|p| (p.revision(), p.content_to_window())),
+            Some(before)
+        );
+        view.label.baseline_fit(ContentOrigin);
+        semantic_snapshot(view.as_mut(), ctx, (200., 100.)).unwrap();
+        assert_eq!(view.label.props.attr.baseline_fit, ContentOrigin);
+        view.label.inherit_text_style();
+        semantic_snapshot(view.as_mut(), ctx, (200., 100.)).unwrap();
+        assert_eq!(view.label.props.attr.baseline_fit, LayoutThenDevice);
     });
 }

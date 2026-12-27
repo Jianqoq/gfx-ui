@@ -3,27 +3,41 @@ use crate::{
     build::{SceneInfo, Widget},
     layout::StyleExt,
     semantics::AutomationBounds,
+    utils::flags::common::CommonFlag,
 };
 
 pub fn update_scene<W: Widget + StyleExt>(
     ctx: &mut SceneCtx<'_>,
     widget: &mut W,
 ) -> crate::errors::Result<SceneInfo> {
+    update_scene_with_offset(ctx, widget, [0.0; 2])
+}
+
+/// Apply a physical paint offset in the parent's coordinate space without changing Taffy layout.
+pub(crate) fn update_scene_with_offset<W: Widget + StyleExt>(
+    ctx: &mut SceneCtx<'_>,
+    widget: &mut W,
+    offset: [f32; 2],
+) -> crate::errors::Result<SceneInfo> {
+    ctx.enter_layout_root(widget.id());
+    sync_paint_visibility(ctx, widget)?;
     sync_pointer_metadata(ctx, widget);
     widget.get_base_mut().set_parent_pos(ctx.parent_pos);
     crate::elements::geometry_reader::refresh_visibility(widget);
     if !widget.is_visible() {
-        sync_visibility(ctx.scene, widget.id(), widget.get_visible());
+        sync_hidden_semantics(ctx, widget);
         return Ok(SceneInfo {
             x: ctx.parent_pos.0,
             y: ctx.parent_pos.1,
         });
     }
     let id = widget.id();
-    let taffy_layout = ctx.tree.layout(id)?;
+    let node = ctx.tree.node(id)?;
+    let taffy_layout = node.layout();
+    let origin = node.location_in_parent();
     let (new_global_x, new_global_y) = (
-        ctx.parent_pos.0 + taffy_layout.location.x,
-        ctx.parent_pos.1 + taffy_layout.location.y,
+        ctx.parent_pos.0 + origin.x + offset[0],
+        ctx.parent_pos.1 + origin.y + offset[1],
     );
     let (new_width, new_height) = (taffy_layout.size.width, taffy_layout.size.height);
     let content_size = (
@@ -47,11 +61,13 @@ pub fn update_scene_rect<W: Widget + StyleExt>(
     widget: &mut W,
     rect: peniko::kurbo::Rect,
 ) -> crate::errors::Result<SceneInfo> {
+    ctx.enter_layout_root(widget.id());
+    sync_paint_visibility(ctx, widget)?;
     sync_pointer_metadata(ctx, widget);
     widget.get_base_mut().set_parent_pos(ctx.parent_pos);
     crate::elements::geometry_reader::refresh_visibility(widget);
     if !widget.is_visible() {
-        sync_visibility(ctx.scene, widget.id(), widget.get_visible());
+        sync_hidden_semantics(ctx, widget);
         return Ok(SceneInfo {
             x: ctx.parent_pos.0,
             y: ctx.parent_pos.1,
@@ -83,6 +99,7 @@ fn sync_scene_geometry<W: Widget + StyleExt>(
     // through nested origins. Rasterization, not layout, owns physical pixel coverage.
     let visible = widget.get_visible();
     let base = widget.get_base_mut();
+    let had_visible_geometry = std::mem::replace(&mut base.hit_geometry_visible, true);
     base.set_motion_scope((ctx.motion_root == Some(id)).then(|| {
         crate::elements::base::MotionScope {
             transform: ctx.ancestor_transform,
@@ -97,13 +114,22 @@ fn sync_scene_geometry<W: Widget + StyleExt>(
     let ancestor_changed =
         base.set_ancestor_presentation(ctx.ancestor_transform, ctx.ancestor_collapsed);
     base.set_content_size(content_size);
-    if new_width != base.width || new_height != base.height {
+    let clips = crate::scene::positioning_clip::PositioningClips::child(
+        id,
+        ctx.positioning_clips.as_ref(),
+        ctx.tree,
+    );
+    if !crate::scene::positioning_clip::same_chain(&base.positioning_clips, &clips) {
+        base.positioning_clips = clips;
+        ctx.scene.request_pointer_hover_refresh();
+    }
+    let size_changed = new_width != base.width || new_height != base.height;
+    if size_changed {
         base.add_common_dirty(W::SIZE_DIRTY);
     }
-    let position_changed = new_global_x != base.global_x
-        || new_global_y != base.global_y
-        || ancestor_changed
-        || base.is_common_dirty(W::POSITION_DIRTY);
+    let position_moved =
+        new_global_x != base.global_x || new_global_y != base.global_y || ancestor_changed;
+    let position_changed = position_moved || base.is_common_dirty(W::POSITION_DIRTY);
     if position_changed {
         base.add_common_dirty(W::POSITION_DIRTY);
         if ctx.event_hooks.on_pos_update.contains_key(&id) {
@@ -129,7 +155,15 @@ fn sync_scene_geometry<W: Widget + StyleExt>(
         ctx.global_pos.insert(id, base.get_global_pos());
         ctx.layout_global_pos.insert(id, base.get_child_origin());
     }
-    base.remove_common_dirty(W::POSITION_DIRTY);
+    let transformed = base.is_common_dirty(CommonFlag::POINTER_TRANSFORM_DIRTY);
+    base.remove_common_dirty(W::POSITION_DIRTY | CommonFlag::POINTER_TRANSFORM_DIRTY);
+    let boundary = transformed || had_visible_geometry && (position_moved || size_changed);
+    if !had_visible_geometry || position_changed || size_changed || boundary {
+        // Layout publications can move a hit target without an input transaction. Its committed
+        // geometry uses the existing coalesced hover refresh, including for owner-projected leaves.
+        ctx.scene
+            .request_hover_for_geometry_change(ctx.tree, id, || base.world_bounds(), boundary);
+    }
     if base.exposes_semantics() {
         let world_bounds = base.world_bounds();
         ctx.scene.update_semantics(
@@ -143,9 +177,23 @@ fn sync_scene_geometry<W: Widget + StyleExt>(
             ),
         );
     }
+    ctx.record_presentation(id, base);
     let (x, y) = base.get_child_origin();
     crate::elements::geometry_reader::publish(widget, ctx.tree)?;
     Ok(SceneInfo { x, y })
+}
+
+fn sync_hidden_semantics(ctx: &mut SceneCtx<'_>, widget: &mut impl StyleExt) {
+    let id = widget.id();
+    let base = widget.get_base_mut();
+    base.hit_geometry_visible = false;
+    base.remove_common_dirty(CommonFlag::POINTER_TRANSFORM_DIRTY);
+    sync_visibility(ctx.scene, id, widget.get_visible());
+    // Name references can read live metadata from a hidden element that has never been painted.
+    if let Some(metadata) = widget.get_base().get_semantics() {
+        ctx.scene
+            .update_semantics(id, Some(metadata), AutomationBounds::default());
+    }
 }
 
 // Visibility-source replacement must update retained routing even when hidden geometry is skipped.
@@ -163,10 +211,18 @@ fn sync_visibility(
     }
 }
 
+fn sync_paint_visibility(ctx: &mut SceneCtx<'_>, widget: &mut impl Widget) -> anyhow::Result<()> {
+    let id = widget.id();
+    let base = widget.get_base_mut();
+    base.paint_hidden =
+        ctx.scene
+            .resolve_paint_visibility(ctx.tree, id, base.authored_paint_visibility())?;
+    Ok(())
+}
+
 // Cursor, availability and pointer policy do not change layout or paint. Consume their dirty bit at
 // scene finalization so a stationary pointer is refreshed once after the committed frame.
 fn sync_pointer_metadata<W: Widget>(ctx: &mut SceneCtx<'_>, widget: &mut W) {
-    use crate::utils::flags::common::CommonFlag;
     let base = widget.get_base_mut();
     if base.is_common_dirty(CommonFlag::POINTER_DIRTY) {
         base.remove_common_dirty(CommonFlag::POINTER_DIRTY);

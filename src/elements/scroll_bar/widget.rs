@@ -9,7 +9,9 @@ use crate::{
     elements::{Empty, Rect, Triangle, base::ElementBase},
     hit_test::result::{BoxHitTestResult, HitTestEntry},
     ids::ElementId,
-    interaction::{mouse_handler::MouseButton, spatial_index::ClipRegion},
+    interaction::{
+        component_event::ActivationSource, mouse_handler::MouseButton, spatial_index::ClipRegion,
+    },
     layout::{layout::StyleExt, layout_style::Style},
 };
 
@@ -26,13 +28,13 @@ impl<D: ScrollAxis> ElementSetup for ScrollBar<D> {
     ) -> crate::errors::Result<()> {
         let state = self.state.clone();
         self.thumb_target.on_drag_started(ctx, move |event_ctx| {
-            Self::handle_drag_started(&state, event_ctx)?;
+            Self::handle_drag_started(&state, &event_ctx.event)?;
             Ok(())
         });
 
         let state = self.state.clone();
         self.thumb_target.on_drag(ctx, move |event_ctx| {
-            Self::handle_drag(&state, event_ctx)?;
+            Self::handle_drag(&state, &event_ctx.event)?;
             event_ctx.request_redraw();
             Ok(())
         });
@@ -56,6 +58,17 @@ impl<D: ScrollAxis> ElementSetup for ScrollBar<D> {
         let state = self.state.clone();
         self.decrement_target
             .on_activated_preserving_focus(ctx, move |event_ctx| {
+                if state.press_motion.borrow().is_some()
+                    && matches!(
+                        event_ctx.event.source,
+                        ActivationSource::Pointer {
+                            button: MouseButton::Left,
+                            ..
+                        }
+                    )
+                {
+                    return Ok(());
+                }
                 if Self::activate_endpoint(&state, false)? {
                     event_ctx.request_redraw();
                 }
@@ -65,6 +78,17 @@ impl<D: ScrollAxis> ElementSetup for ScrollBar<D> {
         let state = self.state.clone();
         self.increment_target
             .on_activated_preserving_focus(ctx, move |event_ctx| {
+                if state.press_motion.borrow().is_some()
+                    && matches!(
+                        event_ctx.event.source,
+                        ActivationSource::Pointer {
+                            button: MouseButton::Left,
+                            ..
+                        }
+                    )
+                {
+                    return Ok(());
+                }
                 if Self::activate_endpoint(&state, true)? {
                     event_ctx.request_redraw();
                 }
@@ -74,6 +98,9 @@ impl<D: ScrollAxis> ElementSetup for ScrollBar<D> {
         let state = self.state.clone();
         self.rail_target
             .on_mouse_down(ctx, MouseButton::Left, move |event_ctx| {
+                if state.press_motion.borrow().is_some() {
+                    return Ok(());
+                }
                 if Self::activate_background(
                     &state,
                     D::cursor_pos(event_ctx.event.x, event_ctx.event.y),
@@ -157,7 +184,9 @@ impl<D: ScrollAxis> Widget for ScrollBar<D> {
                 decrement_arrow,
                 increment_arrow,
                 state: super::ScrollBarState::new(redraw_signal),
+                rail_origin: (0.0, 0.0),
                 paint_thickness: 6.0.into(),
+                centered_paint: false,
                 phantom: PhantomData,
             });
 
@@ -318,6 +347,7 @@ impl<D: ScrollAxis> ScrollBar<D> {
             resolve_cross_axis_thickness(
                 self.state.interaction_thickness.get_val(),
                 self.paint_thickness.get(),
+                self.centered_paint,
             )?,
         ))
     }
@@ -392,8 +422,9 @@ impl<D: ScrollAxis> ScrollBar<D> {
             });
         }
 
+        let rail_origin = (origin.0 + self.rail_origin.0, origin.1 + self.rail_origin.1);
         let (root_pos, root_size) = D::rect(
-            origin,
+            rail_origin,
             rail_size,
             0.0,
             rail,
@@ -406,7 +437,7 @@ impl<D: ScrollAxis> ScrollBar<D> {
 
         if self.background.is_visible() {
             let (background_pos, background_size) = D::rect(
-                origin,
+                rail_origin,
                 rail_size,
                 0.0,
                 rail,
@@ -424,7 +455,7 @@ impl<D: ScrollAxis> ScrollBar<D> {
         }
 
         let (thumb_pos, thumb_size) = D::rect(
-            origin,
+            rail_origin,
             rail_size,
             geometry.thumb_start,
             geometry.thumb_len,
@@ -434,7 +465,7 @@ impl<D: ScrollAxis> ScrollBar<D> {
         );
         place_widget(ctx, self.thumb.as_mut(), thumb_pos, thumb_size, false);
         let (thumb_target_pos, thumb_target_size) = D::rect(
-            origin,
+            rail_origin,
             rail_size,
             geometry.thumb_start,
             geometry.thumb_len,
@@ -455,7 +486,10 @@ impl<D: ScrollAxis> ScrollBar<D> {
             .set_if_changed((thumb_start, thumb_start + geometry.thumb_len));
 
         if self.state.show_endpoints.get_val() {
-            self.place_endpoints(ctx, origin, rail_size, geometry, thickness);
+            self.place_endpoints(ctx, rail_origin, rail_size, geometry, thickness);
+        }
+        if let Some(press) = self.state.press_motion.borrow().as_ref() {
+            press.place(root_pos, root_size, geometry);
         }
 
         Ok(SceneInfo {
@@ -561,6 +595,7 @@ pub(super) struct CrossAxisThickness {
 pub(super) fn resolve_cross_axis_thickness(
     hit: f32,
     paint: f32,
+    centered: bool,
 ) -> anyhow::Result<CrossAxisThickness> {
     let hit = crate::elements::geometry::non_negative(hit, "ScrollBar.interaction_thickness")?;
     let paint =
@@ -568,6 +603,6 @@ pub(super) fn resolve_cross_axis_thickness(
     Ok(CrossAxisThickness {
         hit,
         paint,
-        paint_start: hit - paint,
+        paint_start: (hit - paint) * if centered { 0.5 } else { 1.0 },
     })
 }

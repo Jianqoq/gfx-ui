@@ -53,6 +53,13 @@ pub struct MyWidget {
   structural membership, semantic state and roving focus in that same pass, including hidden
   owners. It receives read-only tree access; install consumers or change layout/structure in
   `prepare` instead. Errors abort the pass, and it never runs after a failed child traversal.
+- `BuildContext::on_layout_inputs_prepared` registers an owner-scoped structural observer.
+  This runs after the full root traversal and committed dynamic children. It can publish reactive
+  layout inputs from the real tree and return true to retry preparation before Taffy or paint sees
+  stale properties. Stable observers return false. Use it when a later sibling host can change a
+  selector that an earlier owner consumed. Registrations retire with their native owner, including
+  rollback. The observer receives shared context and keeps tree mutation and layout computation in
+  the normal preparation path.
 - `teardown_events: method`: optional infallible `fn method(&mut self)` before generated native
   event teardown. It resets component-owned registration state without ending live model/source
   ownership. Every child still receives the normal failure-total event cleanup.
@@ -80,6 +87,11 @@ aliases; generated ordinary static children and DynChildren/DynSlot's owned chil
 resolved/fitted Rect geometry. A `#[clip]` annotation remains an unconditional explicit boundary.
 Inherited clips constrain descendants as well; the border/background itself remains hittable.
 Manual composites must preserve this distinction rather than rejecting every overflowing child.
+A DynChildren host can combine a typed static prefix with its normal runtime children in the
+same layout row. Use mounted_children_visible for an optional runtime section when the static
+prefix stays visible. This supplies inherited visibility during normal descendant preparation
+and preserves each mounted widget's own visible declaration, identity and event registrations.
+
 Generated root aliases delegate to the wrapped widget even outside its root rectangle: the wrapped
 widget can own overflow-visible runtime children that are absent from the generated hierarchy.
 Only the inherited clip is forwarded on that fallback. A field's explicit/declared external-child
@@ -87,6 +99,23 @@ clip surrounds generated children after the wrapped widget's own render; the wra
 enforce its private child clip itself. This fixes root aliases dropping otherwise valid dynamic
 child hits, rather than adding input-group-specific padding or invisible hit targets.
 Portals and child-source drag previews retain their independent escape passes.
+
+Generated transparent root aliases join their privately owned direct children with externally
+authored siblings before painting or reverse hit testing. The committed native child list supplies
+equal-layer source order across that ownership seam; ordinary paint_layer and explicit overlay
+planes use one shared projection. This fixes source-appended component internals (for example
+Progress Track) painting or hitting behind caller content merely because Rust fields belong to
+different structs. It does not change Taffy, layout, semantic ownership or focus order.
+
+Explicit root clip/opacity groups, declared child clips and manually implemented composites remain
+atomic presentation boundaries. Do not split those groups per sibling: antialiased clip/opacity
+composition would change. Portals retain their separate window pass. Source-order snapshots are
+prepared after layout and scoped to the actual tree; no layout tree is queried from recording.
+Only root-alias compositions allocate this sparse cache. Unchanged source IDs and peer metadata
+reuse the shared paint/hit permutation, including after unrelated topology edits. Metadata changes
+invalidate only that projection; they do not request layout, reshape text or recalculate content.
+Generated child bodies appear once, with field-level closure captures keeping macro output linear.
+
 Both `Widget::contains_point` and `Clippable::get_clip_region` are fallible. Generated components
 delegate the former and propagate clip construction errors with the same `errors::Result` used by
 `hit_test`. Do not restore an infallible adapter that turns invalid data into a hit, miss or empty
@@ -170,6 +199,11 @@ and renderer synchronously without an executor. The public `UIBuilder::new` stil
 when polled. `UIBuilder` owns its font system and renderer directly, so consuming it assembles
 the UI without optional-resource recovery or another error boundary. Explicit font-file requests
 return IO errors with their path and source intact.
+`Window::with_text_locale` supplies the document language before the window shapes any text.
+Without an override, the window uses the system language. The bootstrap translates regional
+Japanese, Korean and Traditional Chinese tags to the exact keys accepted by the official
+Cosmic Text fallback tables. It preserves the loaded fonts, font IDs and generic-family
+mappings. The locale belongs to the window font system and also applies to its Portals.
 Application event and teardown context must preserve structured source errors rather than
 formatting them into a new root error.
 
@@ -345,6 +379,26 @@ algorithms. Composite viewports route wheel and semantic scrolling once through
 own clipping/translation around this primitive; they must not reproduce offset/sensitivity
 algorithms or install duplicate targets for one axis.
 
+A composite with a live modifier or scroll chaining policy can call
+`ScrollBar::pass_scroll_input_to_ancestor` to retain native rail gestures while its existing
+ancestor handles wheel and semantic deltas through the shared controller. The physical endpoint
+hit surfaces can attach hover state without replacing their built-in activation handlers.
+Classic platform chrome may round proportional thumb length before calculating travel and supply
+a measured page increment. Paint, hit testing and drag calculations use that same rounded length.
+The default scrollbar aligns its paint with the outside edge of its pointer strip.
+`center_paint(true)` centers the background, thumb and arrow paint inside that strip for
+classic metrics. Hit bounds and scroll travel keep their full size.
+
+`ScrollBar::set_press_motion` opts in to a Motion step on primary-button down and a
+delayed constant-velocity hold. It reuses the scrollbar's line/page distances and
+inverts the same committed thumb geometry. Track scrolling pauses after the committed
+sample that brings the thumb under the pointer.
+The native button observer retires the hold on release, and a quick release allows
+the initial step to finish. Movement outside the pressed part pauses automatic
+scrolling. Returning resumes it without spending the motion suppressed while paused.
+Changing the measured range, hiding the bar, or claiming the position through its
+controller retires animated presses. Discrete semantic activation remains immediate.
+
 `ScrollController::logical_offset` and `watch_logical_offset` expose the exact committed content
 position, with no pixel flooring or elastic displacement. Position-sensitive logic (anchor
 preservation, half-pixel intent thresholds, visibility) uses this path. `offset` remains a painted
@@ -436,6 +490,11 @@ runtime Brushes compiled from its draw list, so a size-only scene rebuild cannot
 an image again. Hidden detached Rects and inactive optional paints (zero-width borders or absent
 shadows) do not register image resources until they can emit a Canvas operation. This is a root
 resource-lifecycle invariant, not a draw-time optimization.
+
+`ImageFit::Cover` adjusts the image pattern's destination to preserve its aspect ratio and center
+the crop. The painted shape remains the original rectangle with its own border radii.
+Fit changes share the decoded pixels and renderer key. Changing the layout size recalculates
+the paint bounds using cached dimensions.
 Decoding failures stay cached in the immutable image resource but are returned to every recording
 destination. A failed decode or invalid image rectangle must fail recording, never paint an
 unregistered image or transparent replacement. Brush coordinates widen before multiplication and
@@ -2889,6 +2948,15 @@ color binding, reusing the tree when colors agree or scheduling recoloring when 
 `Svg::data` uses the same path. Components with multiple icon inputs must validate every candidate
 before retiring events/model bindings, so a malformed second icon cannot leave a partial UI.
 
+### Direct SVG child display rules
+
+`BuildContext::provide_svg_direct_children_hidden` publishes a display rule on a containing
+surface. Its SVG children combine that rule with inherited visibility before layout, paint, hit
+testing and accessibility projection. An intervening wrapper stops the rule. Moving a child
+or clearing the rule restores its authored visibility without resetting its identity or its
+authored style. This lets component recipes express direct-child selectors for ordinary SVG
+widgets at their source.
+
 
 ### Components as hierarchy roots
 
@@ -2910,11 +2978,21 @@ layout. This is the root-cause correction for composable parts such as an Alert 
 application-authored title/description/action parts. Construction still validates the complete
 result through LayoutTree and rolls back failures.
 
-A dynamic host preserves an authored static layout prefix when it commits its own dynamic suffix.
-Queued move/remove/replace indices and child-order snapshots refer only to dynamic children.
+A dynamic host preserves authored static layout children before and after its contiguous managed
+range. Queued move/remove/replace indices and child-order snapshots refer only to dynamic children.
 The full layout child list is captured before factories run and checked again at commit, preserving
-the existing rejection of structural edits during candidate preparation. Static widgets keep their
-normal generated paint/hit/trace ownership; the dynamic host never adopts or retires those widgets.
+the existing rejection of structural edits during candidate preparation. Managed roots must remain
+contiguous and in committed order; gaps and externally reordered managed roots reject before any
+factory runs. When the managed range is empty, the default insertion position is the end of the
+current static children. A component with a trailing generated child can reconcile that child's
+layout order during ordinary preparation; it must never rewrite the dynamic ownership vector.
+
+This fixes the suffix-only assumption which rejected legitimate mutations after an external
+component put its own generated static child last. Static widgets keep their normal generated
+paint/hit/trace ownership; the dynamic host never adopts or retires those widgets. This is a layout
+transaction fix, not a change to generated painter order or a claim that arbitrary manual layout
+reordering also reorders drawing. Range validation runs only on structural mutation, never on
+ordinary frames or controlled-value updates.
 
 
 `RecordingScopeExt::finish_scope` closes recording scopes before propagating success, an expected
@@ -2923,7 +3001,13 @@ objects. Generated explicit/declared clips, generated opacity scopes and dynamic
 this shared protocol; a child `?` must not leave a retained clip/filter scope open. Scope bodies are
 emitted once even for conditional clipping, avoiding exponential generated-code growth in nested
 hierarchies. The declared clip fixes external/static children bypassing a component's own boundary;
-it does not alter the existing authored static-prefix/dynamic-suffix layout order.
+it preserves the existing native layout order outside the host's managed range.
+
+When a generated component shares a clipped surface with an authored widget, the authored
+widget paints its owned children first and the caller records its attached child group afterward.
+Both resolve the boundary from the same surface. The recording context keys the attached group's
+retained layer on its first non-portal child, so the owned and attached groups keep distinct layer
+identities and the existing painting and hit order.
 
 `tests/native_declared_child_clip.rs` checks ten GPU pixels across clipped and unclipped
 surfaces, rounded corners, borders, mixed child ownership and escaping portals. It closes
@@ -2945,11 +3029,13 @@ already copied for dispatch. This supplies genuine source stacking for independe
 pictures, outline layers and multiple badges; reordering logical children would corrupt Tab order.
 
 
-DynChildren and DynSlot implement Opacitable through their actual host Rect. A generated
-`#[opacity]` scope therefore includes the surface, runtime children and external authored children
-without inserting a layout ancestor or altering logical/Tab order. The surface opacity property
-alone still paints only that surface unless the caller explicitly opts into the group scope.
-This is a missing primitive-capability fix; components must not emulate it with extra layout nodes.
+DynChildren and DynSlot apply opacity through their actual host Rect. A generated `#[opacity]`
+scope includes the surface, runtime children and authored children in that generated hierarchy.
+When a host is the root of an aliased component, `group_opacity(true)` extends this boundary to
+ordinary children declared by the caller in an enclosing hierarchy. It also works on directly
+rendered hosts. Repeated scope entries for the same root apply alpha once and close on retry or
+error. Grouping preserves overflow, layout and Tab order. The surface opacity property paints only
+the surface by default. This fixes the missing presentation boundary at its source.
 
 ## Intrinsic presentation scopes
 
@@ -3018,3 +3104,34 @@ thick borders. `tests/native_border_styles.rs` renders 32 authored cases in a na
 and checks the capture size and semantic IDs. On a Windows desktop at 100% scaling, run
 `cargo test --release -p gfx_ui --features dx12,native-window-tests --test native_border_styles`.
 Set `BORDER_ARTIFACTS` to a directory to save the screenshot and measured bounds.
+
+## Widget ownership at registration
+
+Use BuildContext::validate_widget_owner(widget) before an external component registers context,
+callbacks or lifetime resources from a widget reference. It first compares actual native window
+identity, then checks live node and dynamic-candidate ownership. It allocates no resources and
+does not dirty layout or redraw. Root aliases preserve the wrapped widget's window identity.
+
+Numeric ElementId values can be equal in different windows. validate_owner(id) intentionally
+cannot establish a widget reference's origin; callers using only an ID must still validate their
+retained LayoutTreeScope first. Checking a scope created from the supplied BuildContext after
+registration does not validate the original widget. The reference-based guard fixes that root
+cause before any local registry mutation, rather than cleaning up a foreign registration later.
+### Rectangle overflow paint and hit geometry
+
+A positioning-aware rectangle commits its exact padding-box hit region during
+layout. During rendering it updates the shared overflow mask from the same
+pixel-fit plan as the surface. Descendants use that mask with the owner's
+effective snapping scope and presentation transform. A change to the painted
+mask gets a new retained revision, while an unchanged mask keeps its revision.
+The fitted paint boundary leaves the hit region and the containing-block rules
+intact.
+
+`RectPixelSnapGrid::LayoutThenDevice` first fits both logical box edges and then
+aligns the resulting paint to the backing grid. It shares the existing resting
+pixel basis during Motion. This lets sampled image paint stay sharp inside a
+rounded clip that follows the logical edge at fractional display scales.
+
+The outside-only ring records after the surface fill and border. Its geometry
+already excludes the interior. This order preserves the ring's fractional
+coverage where the two edges share a physical pixel.

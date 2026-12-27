@@ -90,7 +90,7 @@ fn child_alignment_reparenting_releases_the_previous_ancestor_rule_before_layout
     tree.set_owned_child_alignments(owner, [(child, Some(AlignSelf::END))])
         .unwrap();
     tree.set_children(other, &[child]).unwrap();
-    tree.reconcile_child_alignments().unwrap();
+    tree.reconcile_child_styles().unwrap();
     assert_eq!(tree.node(child).unwrap().style().align_self, None);
     assert!(tree.child_alignments.is_empty());
 }
@@ -140,6 +140,6 @@ fn child_alignment_candidate_preparation_cannot_publish_unrelated_committed_rule
         "candidate work must not modify committed styles"
     );
     tree.rollback_candidate_transaction(transaction).unwrap();
-    tree.reconcile_child_alignments().unwrap();
+    tree.reconcile_child_styles().unwrap();
     assert_eq!(tree.node(child).unwrap().style().align_self, None);
 }

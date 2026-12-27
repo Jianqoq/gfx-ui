@@ -535,3 +535,206 @@ fn public_pending_widget_mutations_tracks_nested_commits_and_retirement() {
         );
     });
 }
+
+#[test]
+fn replacing_widget_event_bindings_preserves_authored_handlers_and_retires_old_snapshots() {
+    crate::testing::with_build_context(|ctx| {
+        let mut owner = Rect::build(ctx).unwrap();
+        let id = owner.id();
+        owner.on_activated(ctx, |_| Ok(()));
+        owner.on_hovered(ctx, |_| Ok(()));
+        let authored = ctx.event_hooks.on_activated.scope(id);
+        let mut bindings = WidgetEventBindings::default();
+        for _ in 0..3 {
+            let mut writer = ctx
+                .replace_widget_event_bindings(owner.as_ref(), &mut bindings)
+                .unwrap();
+            owner.on_activated(&mut writer, |_| Ok(()));
+            owner.on_hovered(&mut writer, |_| Ok(()));
+            owner.on_passive_keyboard_input(&mut writer, |_, _| Ok(()));
+        }
+        assert!(authored.is_alive());
+        assert_eq!(ctx.event_hooks.on_activated.callback_count(&id), 2);
+        assert_eq!(ctx.event_hooks.on_hovered.callback_count(&id), 2);
+        assert_eq!(ctx.event_hooks.on_keyboard_input.callback_count(&id), 1);
+        let in_flight = ctx.event_hooks.on_activated.get(&id).unwrap().clone();
+        let scope = ctx.event_hooks.on_keyboard_input.scope(id);
+        ctx.clear_widget_event_bindings(&mut bindings).unwrap();
+        assert_eq!(in_flight.callbacks().count(), 1);
+        assert!(authored.is_alive());
+        assert!(!scope.is_alive());
+        assert_eq!(ctx.event_hooks.on_hovered.callback_count(&id), 1);
+        assert_eq!(ctx.event_hooks.on_keyboard_input.callback_count(&id), 0);
+    });
+}
+
+#[test]
+fn moving_a_widget_event_binding_to_another_owner_is_atomic() {
+    crate::testing::with_build_context(|ctx| {
+        let mut owner = Rect::build(ctx).unwrap();
+        let other = Rect::build(ctx).unwrap();
+        let mut bindings = WidgetEventBindings::default();
+        {
+            let mut writer = ctx
+                .replace_widget_event_bindings(owner.as_ref(), &mut bindings)
+                .unwrap();
+            owner.on_activated(&mut writer, |_| Ok(()));
+        }
+        let id = owner.id();
+        assert!(
+            ctx.replace_widget_event_bindings(other.as_ref(), &mut bindings)
+                .is_err()
+        );
+        assert_eq!(ctx.event_hooks.on_activated.callback_count(&id), 1);
+        assert!(ctx.tree.has_node(id));
+        let copied = ctx.event_hooks.on_activated.get(&id).unwrap().clone();
+        drop(bindings);
+        assert_eq!(copied.callbacks().count(), 0);
+    });
+}
+
+#[test]
+fn widget_event_bindings_can_be_cleared_after_native_owner_removal() {
+    crate::testing::with_build_context(|ctx| {
+        let mut owner = Rect::build(ctx).unwrap();
+        let mut bindings = WidgetEventBindings::default();
+        {
+            let mut writer = ctx
+                .replace_widget_event_bindings(owner.as_ref(), &mut bindings)
+                .unwrap();
+            owner.on_activated(&mut writer, |_| Ok(()));
+        }
+        let id = owner.id();
+        let captured = ctx.event_hooks.on_activated.get(&id).unwrap().clone();
+        crate::testing::with_build_context(|foreign| {
+            assert!(foreign.clear_widget_event_bindings(&mut bindings).is_err());
+        });
+        assert_eq!(captured.callbacks().count(), 1);
+        owner.drop_widget(ctx).unwrap();
+        assert_eq!(captured.callbacks().count(), 0);
+        ctx.clear_widget_event_bindings(&mut bindings).unwrap();
+        let mut next = Rect::build(ctx).unwrap();
+        let mut writer = ctx
+            .replace_widget_event_bindings(next.as_ref(), &mut bindings)
+            .unwrap();
+        next.on_activated(&mut writer, |_| Ok(()));
+    });
+}
+
+#[test]
+fn scoped_activation_defaults_retire_independently_of_authored_defaults() {
+    crate::testing::with_build_context(|ctx| {
+        let mut owner = Rect::build(ctx).unwrap();
+        let id = owner.id();
+        ctx.set_activation_default(id, |_| Ok(())).unwrap();
+        let authored = ctx.event_hooks.activation_default(id).unwrap().clone();
+
+        let mut first = WidgetEventBindings::default();
+        ctx.replace_widget_event_bindings(owner.as_ref(), &mut first)
+            .unwrap()
+            .set_activation_default(|_| Ok(()));
+        let captured = ctx.event_hooks.activation_default(id).unwrap().clone();
+        assert!(!Rc::ptr_eq(&authored, &captured));
+
+        let mut second = WidgetEventBindings::default();
+        ctx.replace_widget_event_bindings(owner.as_ref(), &mut second)
+            .unwrap()
+            .set_activation_default(|_| Ok(()));
+        assert!(!Rc::ptr_eq(
+            &captured,
+            ctx.event_hooks.activation_default(id).unwrap()
+        ));
+        ctx.clear_widget_event_bindings(&mut second).unwrap();
+        assert!(Rc::ptr_eq(
+            &captured,
+            ctx.event_hooks.activation_default(id).unwrap()
+        ));
+        drop(first);
+        assert!(Rc::ptr_eq(
+            &authored,
+            ctx.event_hooks.activation_default(id).unwrap()
+        ));
+        owner.drop_widget(ctx).unwrap();
+        assert!(ctx.event_hooks.activation_default(id).is_none());
+    });
+}
+
+#[test]
+fn scoped_component_activation_does_not_replace_the_native_default() {
+    crate::testing::with_build_context(|ctx| {
+        let mut owner = Rect::build(ctx).unwrap();
+        let id = owner.id();
+        assert!(!ctx.event_hooks.has_activation_handler(id));
+        ctx.set_activation_default(id, |_| Ok(())).unwrap();
+        let default = ctx.event_hooks.activation_default(id).unwrap().clone();
+        let mut first = WidgetEventBindings::default();
+        ctx.replace_widget_event_bindings(owner.as_ref(), &mut first)
+            .unwrap()
+            .set_component_action(|_| Ok(()));
+        let original = ctx
+            .event_hooks
+            .activation_component_action(id)
+            .unwrap()
+            .clone();
+
+        let mut replacement = WidgetEventBindings::default();
+        ctx.replace_widget_event_bindings(owner.as_ref(), &mut replacement)
+            .unwrap()
+            .set_component_action(|_| Ok(()));
+        assert!(!Rc::ptr_eq(
+            &original,
+            ctx.event_hooks.activation_component_action(id).unwrap()
+        ));
+        assert!(Rc::ptr_eq(
+            &default,
+            ctx.event_hooks.activation_default(id).unwrap()
+        ));
+        assert!(ctx.event_hooks.has_activation_handler(id));
+
+        ctx.clear_widget_event_bindings(&mut replacement).unwrap();
+        assert!(Rc::ptr_eq(
+            &original,
+            ctx.event_hooks.activation_component_action(id).unwrap()
+        ));
+        drop(first);
+        assert!(ctx.event_hooks.activation_component_action(id).is_none());
+        assert!(Rc::ptr_eq(
+            &default,
+            ctx.event_hooks.activation_default(id).unwrap()
+        ));
+        owner.drop_widget(ctx).unwrap();
+        assert!(!ctx.event_hooks.has_activation_handler(id));
+    });
+}
+
+#[test]
+fn scoped_keyboard_default_tracks_the_live_binding_without_claiming_pointer_activation() {
+    use std::rc::Rc;
+
+    crate::testing::with_build_context(|ctx| {
+        let root = crate::elements::Rect::build(ctx).unwrap();
+        let id = root.id();
+        let mut first = WidgetEventBindings::default();
+        let mut second = WidgetEventBindings::default();
+        ctx.replace_widget_event_bindings(root.as_ref(), &mut first)
+            .unwrap()
+            .set_keyboard_default(|_, _| Ok(()));
+        let original = ctx.event_hooks.keyboard_default(id).unwrap().clone();
+        assert!(!ctx.event_hooks.has_activation_handler(id));
+
+        ctx.replace_widget_event_bindings(root.as_ref(), &mut second)
+            .unwrap()
+            .set_keyboard_default(|_, _| Ok(()));
+        assert!(!Rc::ptr_eq(
+            &original,
+            ctx.event_hooks.keyboard_default(id).unwrap()
+        ));
+        ctx.clear_widget_event_bindings(&mut second).unwrap();
+        assert!(Rc::ptr_eq(
+            &original,
+            ctx.event_hooks.keyboard_default(id).unwrap()
+        ));
+        drop(first);
+        assert!(ctx.event_hooks.keyboard_default(id).is_none());
+    });
+}

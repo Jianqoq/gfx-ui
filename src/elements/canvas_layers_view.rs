@@ -310,110 +310,119 @@ impl Widget for CanvasLayersView {
     }
 
     fn render(&mut self, ctx: &mut RenderCtx<'_>) -> Recording {
-        if self.get_base().is_common_dirty(Self::LAYOUT_DIRTY) {
-            return Recording::Break(RecordingStop::Retry(
-                crate::errors::FrameRetryReason::WidgetSceneNotUpdated {
-                    widget: "CanvasLayersView",
-                    id: self.id(),
-                },
-            ));
-        }
-        if !self.is_visible()
-            || !self
-                .get_base()
-                .has_presentation_area(self.id())
-                .recording()?
-        {
-            return Recording::Continue(());
-        }
-
-        let scale_factor = ctx.target_canvas.scale_factor();
-        let (width, height) = self.props.base.get_size();
-        let size_dirty = self
-            .props
-            .base
-            .is_common_dirty(Self::UNINITIALIZED | Self::SIZE_DIRTY);
-        let layers = self.props.scene.get().clone();
-        let active = layers
-            .layers
-            .iter()
-            .map(|layer| layer.id)
-            .collect::<HashSet<_>>();
-        self.layers.retain(|id, _| active.contains(id));
-        let active_clips = layers
-            .layers
-            .iter()
-            .filter_map(|layer| layer.clip.map(|clip| clip.id))
-            .collect::<HashSet<_>>();
-        self.clip_revisions
-            .retain(|id, _| active_clips.contains(id));
-        for layer in layers.layers.iter() {
-            let cache = self.layers.entry(layer.id).or_insert_with(|| LayerCache {
-                source: layer.scene.clone(),
-                scene: CachedScene::new(scale_factor),
-            });
-            let source_changed = !cache.source.same_painter(&layer.scene);
-            if size_dirty || source_changed || !cache.scene.is_ready_for(scale_factor) {
-                rebuild_layer_cache(
-                    cache,
-                    &layer.scene,
-                    width,
-                    height,
-                    scale_factor,
-                    ctx.font_system,
-                    ctx.text_context,
-                )
-                .recording()?;
+        let clips = self.get_base().positioning_clips.clone();
+        ctx.with_positioning_clips(clips.as_deref(), |ctx| {
+            if self.get_base().is_common_dirty(Self::LAYOUT_DIRTY) {
+                return Recording::Break(RecordingStop::Retry(
+                    crate::errors::FrameRetryReason::WidgetSceneNotUpdated {
+                        widget: "CanvasLayersView",
+                        id: self.id(),
+                    },
+                ));
             }
-        }
-
-        let world = self
-            .props
-            .base
-            .paint_transform_in_scope(self.id(), ctx)
-            .recording()?;
-        let mut active_clip = None;
-        for layer in layers.layers.iter() {
-            if layer.clip != active_clip {
-                if let Some(clip) = active_clip {
-                    self.end_clip(ctx, clip).recording()?;
-                }
-                if let Some(clip) = layer.clip {
-                    self.begin_clip(ctx, clip, world).recording()?;
-                }
-                active_clip = layer.clip;
+            if !self.is_visible()
+                || !self.get_base().is_paint_visible()
+                || !self
+                    .get_base()
+                    .has_presentation_area(self.id())
+                    .recording()?
+            {
+                return Recording::Continue(());
             }
-            let cache = self
+
+            let scale_factor = ctx.target_canvas.scale_factor();
+            let (width, height) = self.props.base.get_size();
+            let size_dirty = self
+                .props
+                .base
+                .is_common_dirty(Self::UNINITIALIZED | Self::SIZE_DIRTY);
+            let layers = self.props.scene.get().clone();
+            let active = layers
                 .layers
-                .get(&layer.id)
-                .expect("active Canvas layer cache was prepared above");
-            let prepared = cache.scene.prepared(scale_factor).recording()?;
-            let transform = world * layer.transform;
-            if let Some(bounds) = layer.damage_bounds {
-                prepared
-                    .append_to_transform_slot_bounded(
-                        ctx,
-                        self.id(),
-                        layer.id.get(),
-                        transform,
-                        world.transform_rect_bbox(bounds),
+                .iter()
+                .map(|layer| layer.id)
+                .collect::<HashSet<_>>();
+            self.layers.retain(|id, _| active.contains(id));
+            let active_clips = layers
+                .layers
+                .iter()
+                .filter_map(|layer| layer.clip.map(|clip| clip.id))
+                .collect::<HashSet<_>>();
+            self.clip_revisions
+                .retain(|id, _| active_clips.contains(id));
+            for layer in layers.layers.iter() {
+                let cache = self.layers.entry(layer.id).or_insert_with(|| LayerCache {
+                    source: layer.scene.clone(),
+                    scene: CachedScene::new(scale_factor),
+                });
+                let source_changed = !cache.source.same_painter(&layer.scene);
+                let rebuild =
+                    size_dirty || source_changed || !cache.scene.is_ready_for(scale_factor);
+                if rebuild || ctx.renderer_resources_are_fresh() {
+                    layer.scene.sync_images(ctx.renderer).recording()?;
+                }
+                if rebuild {
+                    rebuild_layer_cache(
+                        cache,
+                        &layer.scene,
+                        width,
+                        height,
+                        scale_factor,
+                        ctx.font_system,
+                        ctx.text_context,
                     )
                     .recording()?;
-            } else {
-                prepared
-                    .append_to_transform_slot(ctx, self.id(), layer.id.get(), transform)
-                    .recording()?;
+                }
             }
-        }
-        if let Some(clip) = active_clip {
-            self.end_clip(ctx, clip).recording()?;
-        }
 
-        self.props
-            .base
-            .remove_common_dirty(Self::UNINITIALIZED | Self::SIZE_DIRTY);
-        self.props.base.remove_dirty(Self::SCENE_DIRTY);
-        Recording::Continue(())
+            let world = self
+                .props
+                .base
+                .paint_transform_in_scope(self.id(), ctx)
+                .recording()?;
+            let mut active_clip = None;
+            for layer in layers.layers.iter() {
+                if layer.clip != active_clip {
+                    if let Some(clip) = active_clip {
+                        self.end_clip(ctx, clip).recording()?;
+                    }
+                    if let Some(clip) = layer.clip {
+                        self.begin_clip(ctx, clip, world).recording()?;
+                    }
+                    active_clip = layer.clip;
+                }
+                let cache = self
+                    .layers
+                    .get(&layer.id)
+                    .expect("active Canvas layer cache was prepared above");
+                let prepared = cache.scene.prepared(scale_factor).recording()?;
+                let transform = world * layer.transform;
+                if let Some(bounds) = layer.damage_bounds {
+                    prepared
+                        .append_to_transform_slot_bounded(
+                            ctx,
+                            self.id(),
+                            layer.id.get(),
+                            transform,
+                            world.transform_rect_bbox(bounds),
+                        )
+                        .recording()?;
+                } else {
+                    prepared
+                        .append_to_transform_slot(ctx, self.id(), layer.id.get(), transform)
+                        .recording()?;
+                }
+            }
+            if let Some(clip) = active_clip {
+                self.end_clip(ctx, clip).recording()?;
+            }
+
+            self.props
+                .base
+                .remove_common_dirty(Self::UNINITIALIZED | Self::SIZE_DIRTY);
+            self.props.base.remove_dirty(Self::SCENE_DIRTY);
+            Recording::Continue(())
+        })
     }
 
     fn drop_widget(&mut self, ctx: &mut BuildContext) -> crate::errors::Result<()> {

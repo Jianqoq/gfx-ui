@@ -12,9 +12,9 @@ pub(super) struct Corner {
     pub y: f64,
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Corners(pub [Corner; 4]);
+pub(crate) struct Corners(pub(super) [Corner; 4]);
 impl Corners {
-    pub(super) fn new(
+    pub(crate) fn new(
         radius: BorderRadius,
         scale: [f64; 2],
         width: f64,
@@ -44,7 +44,10 @@ impl Corners {
                 y: corrected.y_percent / 100.0,
             };
         }
-        let [tl, tr, br, bl] = corners;
+        Ok(Self(corners).fit(width, height))
+    }
+    pub(super) fn fit(mut self, width: f64, height: f64) -> Self {
+        let [tl, tr, br, bl] = self.0;
         let mut factor = 1.0_f64;
         for (sum, extent) in [
             (tl.x + tr.x, width),
@@ -56,11 +59,11 @@ impl Corners {
                 factor = factor.min(extent / sum);
             }
         }
-        for corner in &mut corners {
+        for corner in &mut self.0 {
             corner.x *= factor;
             corner.y *= factor;
         }
-        Ok(Self(corners))
+        self
     }
     pub(super) fn inset(self, widths: BorderWidths) -> Self {
         let sides = [
@@ -168,7 +171,7 @@ impl Corners {
             Region::path(self.path(rect), Affine::IDENTITY, RENDER_TOLERANCE)
         }
     }
-    pub(super) fn contains(self, rect: Rect, point: Point) -> bool {
+    pub(crate) fn contains(self, rect: Rect, point: Point) -> bool {
         if !point.x.is_finite()
             || !point.y.is_finite()
             || rect.width() <= 0.0

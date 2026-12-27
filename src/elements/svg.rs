@@ -1,11 +1,23 @@
+#[cfg(test)]
+mod defaults_tests;
+#[cfg(test)]
+mod intrinsic_tests;
+#[cfg(test)]
+mod placement_tests;
+#[cfg(test)]
+mod sizing_tests;
+mod style;
+
 use crate::build::{Recording, RecordingResultExt, RecordingStop};
 use std::{rc::Rc, sync::Arc};
+pub(crate) use style::SvgStyleRegistry;
+pub use style::{SvgChildPlacement, SvgDescendantDefaults, SvgDescendantStyle};
 
 use crate::errors::AppError;
-use crate::interaction::spatial_index::ClipRegion;
+use crate::interaction::{PointerEvents, spatial_index::ClipRegion};
 
 use crate::rendering::backend::{
-    RENDER_TOLERANCE, SvgOptions,
+    SvgOptions,
     kurbo::{Affine, Rect},
 };
 use crate::var::{VarCellArg, VariableCell};
@@ -19,10 +31,21 @@ use crate::{
         scene_cache::CachedScene,
     },
     ids::ElementId,
-    layout::{layout::StyleExt, layout_style::Style},
+    layout::{
+        layout::StyleExt,
+        layout_style::Style,
+        measure::{MeasureContext, project_natural_aspect},
+    },
     scene::scene_ctx::SceneCtx,
-    utils::{flags::flag::Flag, scene::update_scene, state::handle_cell_arg},
+    utils::{
+        flags::{common::CommonFlag, flag::Flag},
+        scene::update_scene_with_offset,
+        state::handle_cell_arg,
+    },
 };
+
+// Quarter-pixel flattening can remove visible area from a subpixel stroke and its round caps.
+const SVG_CURVE_TOLERANCE: f64 = 0.05;
 
 /// A validated, shareable SVG document. Parse all candidate assets before committing a reconfiguration.
 #[derive(Clone)]
@@ -50,9 +73,18 @@ pub struct Svg {
     source: Option<Arc<str>>,
     current_color: VariableCell<Color>,
     color_reading: Option<crate::text::TextColorReading>,
+    color_mode: ColorMode,
+    scope: style::Scope,
     tree: Option<Arc<usvg::Tree>>,
     cached_scene: CachedScene,
     style: Style,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ColorMode {
+    Scoped,
+    Inherited,
+    Explicit,
 }
 
 pub(crate) struct SvgProps {
@@ -60,6 +92,18 @@ pub(crate) struct SvgProps {
     pub(crate) view_box: Option<VariableCell<Rect>>,
 }
 impl Svg {
+    /// Withdraw the authored flex-shrink declaration and resume containing SVG defaults.
+    /// The replaced reactive source is retired; leaving the scope restores native shrink=1.
+    pub fn inherit_flex_shrink(&mut self) -> &mut Self {
+        if self.style.flex_shrink_declared {
+            self.style.flex_shrink_declared = false;
+            self.style.flex_shrink.set_value(1.0);
+            self.props.base.add_common_dirty(Self::LAYOUT_DIRTY);
+            self.props.base.request_redraw();
+        }
+        self
+    }
+
     /// Complete SVG document source.
     pub fn data(&mut self, data: &str) -> crate::errors::Result<()> {
         self.document(SvgDocument::parse(data, self.current_color.get())?);
@@ -68,6 +112,8 @@ impl Svg {
 
     /// Commit a previously validated document without replacing the currentColor binding.
     pub fn document(&mut self, document: SvgDocument) -> &mut Self {
+        let intrinsic_changed =
+            self.tree.as_ref().map(|tree| tree.size()) != Some(document.tree.size());
         let width = document.tree.size().width() as f64;
         let height = document.tree.size().height() as f64;
         self.props.view_box = Some(Rect::new(0.0, 0.0, width, height).into());
@@ -78,7 +124,13 @@ impl Svg {
         } else {
             self.props.base.add_dirty(Svg::COLOR_DIRTY);
         }
+        if intrinsic_changed {
+            self.props.base.add_dirty(Self::INTRINSIC_DIRTY);
+            self.props.base.add_common_dirty(Self::LAYOUT_DIRTY);
+        }
         self.props.base.add_dirty(Svg::DATA_DIRTY);
+        // Dirty paint alone does not wake an otherwise idle native window.
+        self.props.base.request_redraw();
         self
     }
 
@@ -89,29 +141,41 @@ impl Svg {
         &mut self,
         ctx: &mut BuildContext,
     ) -> crate::errors::Result<&mut Self> {
-        if self.color_reading.is_none() {
-            let reading =
-                ctx.text_color_reader(self.id(), crate::text::TextColorScope::SelfAndAncestors)?;
-            self.current_color.set_value(Color::BLACK);
-            // Resetting the scalar can equal the new inherited default while the parsed tree
-            // still contains the previous explicit color. Retire that paint at the mode change.
-            self.props.base.add_dirty(Self::COLOR_DIRTY);
-            self.color_reading = Some(reading);
-        }
-        self.prepare_current_color(ctx)?;
+        self.read_inherited_color(ctx)?;
+        self.color_mode = ColorMode::Inherited;
         Ok(self)
     }
-    fn prepare_current_color(&mut self, ctx: &BuildContext) -> crate::errors::Result<()> {
-        if let Some(reading) = &self.color_reading {
-            reading.prepare(ctx)?;
-            let color = match reading.source().get_ref().as_ref() {
-                Some(crate::Brush::Solid(color)) => *color,
-                _ => Color::BLACK,
-            };
-            if self.current_color.get() != color {
-                self.current_color.replace_local(color);
-                self.props.base.add_dirty(Self::COLOR_DIRTY);
+
+    fn inherits_color(&self) -> bool {
+        match self.color_mode {
+            ColorMode::Scoped => self.scope.style.inherit_current_color,
+            ColorMode::Inherited => true,
+            ColorMode::Explicit => false,
+        }
+    }
+
+    fn read_inherited_color(&mut self, ctx: &mut BuildContext) -> crate::errors::Result<()> {
+        let id = self.id();
+        let reading = match &mut self.color_reading {
+            Some(reading) => {
+                reading.prepare(ctx)?;
+                reading
             }
+            slot @ None => slot
+                .insert(ctx.text_color_reader(id, crate::text::TextColorScope::SelfAndAncestors)?),
+        };
+        let color = match reading.source().get_ref().as_ref() {
+            Some(crate::Brush::Solid(color)) => *color,
+            _ => Color::BLACK,
+        };
+        let changed = self.current_color.get() != color;
+        if self.color_mode == ColorMode::Explicit {
+            self.current_color.set_value(color);
+        } else if changed {
+            self.current_color.replace_local(color);
+        }
+        if changed {
+            self.props.base.add_dirty(Self::COLOR_DIRTY);
         }
         Ok(())
     }
@@ -123,6 +187,7 @@ impl Svg {
     /// the source document remain unchanged.
     pub fn current_color<'a>(&mut self, color: impl Into<VarCellArg<'a, Color>>) -> &mut Self {
         self.color_reading.take();
+        self.color_mode = ColorMode::Explicit;
         handle_cell_arg(
             self.id(),
             &mut self.current_color,
@@ -138,6 +203,7 @@ impl Svg {
 impl Svg {
     pub(crate) const DATA_DIRTY: Flag = Flag::new(3);
     pub(crate) const COLOR_DIRTY: Flag = Flag::new(4);
+    const INTRINSIC_DIRTY: Flag = Flag::new(5);
 
     pub fn translate<'a>(&mut self, transform: impl Into<VarCellArg<'a, Affine>>) -> &mut Self {
         self.props
@@ -188,7 +254,7 @@ impl Widget for Svg {
     fn build(build_context: &mut BuildContext) -> crate::errors::Result<Box<Self>> {
         build_context.construct(|build_context| {
             let style = Style::default();
-            let id = build_context.tree.new_leaf(style.clone())?;
+            let id = build_context.tree.new_svg_leaf(style.clone())?;
             let mut base = ElementBase::default();
             base.set_redraw_signal(Rc::clone(build_context.redraw_signal));
             base.pixel_snap =
@@ -204,6 +270,8 @@ impl Widget for Svg {
                 source: None,
                 current_color: Color::BLACK.into(),
                 color_reading: None,
+                color_mode: ColorMode::Scoped,
+                scope: style::Scope::default(),
                 tree: None,
                 cached_scene: CachedScene::new(build_context.scale_factor),
             }))
@@ -215,104 +283,185 @@ impl Widget for Svg {
         build_context: &mut BuildContext,
         parent_visible: bool,
     ) -> crate::errors::Result<bool> {
-        self.parent_visible(parent_visible);
-        self.prepare_current_color(build_context)?;
+        let old = self.scope.style;
+        let previous_placement = self.scope.placement;
+        let previous_defaults = self.scope.descendants;
+        let previous_pointer = self.pointer_events();
+        let inherited_color = self.inherits_color();
+        self.scope.prepare(build_context, self.id)?;
+        self.parent_visible(parent_visible && !self.scope.hidden);
+        let style = self.scope.style;
+        let placement = self.scope.placement;
+        let defaults = self.scope.descendants;
+        if old.direct_size != style.direct_size
+            || defaults.layout_changed(previous_defaults)
+            || placement.layout_changed(previous_placement)
+        {
+            self.props.base.add_common_dirty(Self::LAYOUT_DIRTY);
+        }
+        if previous_pointer != self.pointer_events() {
+            self.props.base.add_common_dirty(CommonFlag::POINTER_DIRTY);
+            self.props.base.request_redraw();
+        }
+        if self.inherits_color() {
+            self.read_inherited_color(build_context)?;
+        } else if inherited_color {
+            if let Some(reading) = &self.color_reading {
+                reading.suspend();
+            }
+            if self.current_color.get() != Color::BLACK {
+                self.current_color.replace_local(Color::BLACK);
+                self.props.base.add_dirty(Self::COLOR_DIRTY);
+            }
+        }
+        if self.props.base.is_dirty(Self::INTRINSIC_DIRTY) {
+            let size = self
+                .tree
+                .as_ref()
+                .ok_or(AppError::SvgViewBoxNotSet { id: self.id() })?
+                .size();
+            // Root fix: parsed SVGs previously had no measurement context and collapsed to zero.
+            build_context.tree.set_node_context(
+                self.id(),
+                Some(MeasureContext::Replaced(taffy::Size {
+                    width: size.width(),
+                    height: size.height(),
+                })),
+            )?;
+            self.props.base.remove_dirty(Self::INTRINSIC_DIRTY);
+        }
         if self.props.base.is_common_dirty(Self::LAYOUT_DIRTY) {
             build_context
                 .tree
-                .set_widget_style(self.id(), &self.style)?;
+                .set_projected_widget_style(self.id(), &self.style, |layout| {
+                    placement.project(layout);
+                    defaults.project(layout, self.style.flex_shrink_declared);
+                    if let Some([width, height]) = style.direct_size {
+                        layout.size = taffy::Size {
+                            width: taffy::Dimension::length(width),
+                            height: taffy::Dimension::length(height),
+                        };
+                    }
+                    if let Some(tree) = &self.tree {
+                        let size = tree.size();
+                        project_natural_aspect(
+                            layout,
+                            taffy::Size {
+                                width: size.width(),
+                                height: size.height(),
+                            },
+                        );
+                    }
+                })?;
             self.props.base.remove_common_dirty(Self::LAYOUT_DIRTY);
         }
         Ok(self.is_visible())
     }
 
     fn after_compute_layout(&mut self, ctx: &mut SceneCtx<'_>) -> crate::errors::Result<SceneInfo> {
-        update_scene(ctx, self)
+        let offset = self.scope.placement.paint_offset;
+        update_scene_with_offset(ctx, self, offset)
     }
 
     fn render(&mut self, ctx: &mut RenderCtx<'_>) -> Recording {
-        if self.get_base().is_common_dirty(Self::LAYOUT_DIRTY)
-            || self
-                .color_reading
-                .as_ref()
-                .is_some_and(crate::text::TextColorReading::is_pending)
-        {
-            return Recording::Break(RecordingStop::Retry(
-                crate::errors::FrameRetryReason::WidgetSceneNotUpdated {
-                    widget: "Svg",
-                    id: self.id(),
-                },
-            ));
-        }
-        if !self.is_visible()
-            || !self
-                .get_base()
-                .has_presentation_area(self.id())
-                .recording()?
-        {
-            return Recording::Continue(());
-        }
-        let Some(options) = local_svg_options(self.id(), &self.props).recording()? else {
-            return Recording::Continue(());
-        };
-        if self.props.base.is_dirty(Self::COLOR_DIRTY)
-            && let Some(source) = self.source.as_deref()
-        {
-            self.tree = Some(Arc::new(
-                parse_svg(source, self.current_color.get()).recording()?,
-            ));
-        }
-        let plan = self
-            .props
-            .base
-            .paint_plan_in_scope(
-                self.id(),
-                ctx.target_canvas.scale_factor(),
-                ctx.pixel_snap_allowed(),
-            )
+        let clips = self.get_base().positioning_clips.clone();
+        ctx.with_positioning_clips(clips.as_deref(), |ctx| {
+            if self.get_base().is_common_dirty(Self::LAYOUT_DIRTY)
+                || (self.inherits_color()
+                    && self
+                        .color_reading
+                        .as_ref()
+                        .is_some_and(crate::text::TextColorReading::is_pending))
+            {
+                return Recording::Break(RecordingStop::Retry(
+                    crate::errors::FrameRetryReason::WidgetSceneNotUpdated {
+                        widget: "Svg",
+                        id: self.id(),
+                    },
+                ));
+            }
+            if !self.is_visible()
+                || !self.get_base().is_paint_visible()
+                || !self
+                    .get_base()
+                    .has_presentation_area(self.id())
+                    .recording()?
+            {
+                return Recording::Continue(());
+            }
+            let Some(options) = local_svg_options(self.id(), &self.props).recording()? else {
+                return Recording::Continue(());
+            };
+            if self.props.base.is_dirty(Self::COLOR_DIRTY)
+                && let Some(source) = self.source.as_deref()
+            {
+                self.tree = Some(Arc::new(
+                    parse_svg(source, self.current_color.get()).recording()?,
+                ));
+            }
+            let base = &self.props.base;
+            let plan = if self.scope.layout_pixel_grid {
+                base.layout_pixel_plan(self.id(), ctx.pixel_snap_allowed())
+            } else {
+                base.paint_plan_for_context(self.id(), ctx)
+            }
             .recording()?;
-        // Fit placement, not document geometry: a 2-unit stroke scaled from 24 to 16
-        // must remain 4/3 pixels, rather than being rewritten to a 1-pixel UI glyph.
-        // The local scene is independent of origin fitting and ancestor zoom.
-        let needs_rebuild = !self
-            .cached_scene
-            .is_ready_for(ctx.target_canvas.scale_factor())
-            || self
-                .props
-                .base
-                .is_common_dirty(Self::UNINITIALIZED | Self::SIZE_DIRTY)
-            || self
-                .props
-                .base
-                .is_dirty(Self::DATA_DIRTY | Self::COLOR_DIRTY);
+            // Fit placement, not document geometry: a 2-unit stroke scaled from 24 to 16
+            // must remain 4/3 pixels, rather than being rewritten to a 1-pixel UI glyph.
+            // The local scene is independent of origin fitting and ancestor zoom.
+            let needs_rebuild = !self
+                .cached_scene
+                .is_ready_for(ctx.target_canvas.scale_factor())
+                || self
+                    .props
+                    .base
+                    .is_common_dirty(Self::UNINITIALIZED | Self::SIZE_DIRTY)
+                || self
+                    .props
+                    .base
+                    .is_dirty(Self::DATA_DIRTY | Self::COLOR_DIRTY);
 
-        if needs_rebuild {
-            let tree = self
-                .tree
-                .as_ref()
-                .ok_or(AppError::SvgViewBoxNotSet { id: self.id() })
-                .recording()?;
-            let (w, h) = self.props.base.get_size();
+            if needs_rebuild {
+                let tree = self
+                    .tree
+                    .as_ref()
+                    .ok_or(AppError::SvgViewBoxNotSet { id: self.id() })
+                    .recording()?;
+                let (w, h) = self.props.base.get_size();
+                self.cached_scene
+                    .rebuild_with_size(w, h, ctx.target_canvas.scale_factor(), |scene| {
+                        scene.push_svg_with_options(tree, options)?;
+                        Ok(())
+                    })
+                    .recording()?;
+                self.props
+                    .base
+                    .remove_common_dirty(Self::UNINITIALIZED | Self::SIZE_DIRTY);
+                self.props
+                    .base
+                    .remove_dirty(Self::DATA_DIRTY | Self::COLOR_DIRTY);
+            }
             self.cached_scene
-                .rebuild_with_size(w, h, ctx.target_canvas.scale_factor(), |scene| {
-                    scene.push_svg_with_options(tree, options)?;
-                    Ok(())
-                })
+                .prepared(ctx.target_canvas.scale_factor())
+                .recording()?
+                .append_to_transform(ctx, self.id(), plan.transform)
                 .recording()?;
-            self.props
-                .base
-                .remove_common_dirty(Self::UNINITIALIZED | Self::SIZE_DIRTY);
-            self.props
-                .base
-                .remove_dirty(Self::DATA_DIRTY | Self::COLOR_DIRTY);
-        }
-        self.cached_scene
-            .prepared(ctx.target_canvas.scale_factor())
-            .recording()?
-            .append_to_transform(ctx, self.id(), plan.transform)
-            .recording()?;
-        Recording::Continue(())
+            Recording::Continue(())
+        })
     }
+    fn pointer_events(&self) -> PointerEvents {
+        let authored = self.get_base().pointer_events();
+        if authored == PointerEvents::Inherit {
+            self.scope
+                .style
+                .direct_pointer_events
+                .or(self.scope.descendants.pointer_events)
+                .unwrap_or(authored)
+        } else {
+            authored
+        }
+    }
+
     fn contains_point(&self, pos: (f32, f32)) -> crate::errors::Result<bool> {
         self.box_hit_test(pos)
     }
@@ -360,7 +509,7 @@ fn local_svg_options(id: ElementId, props: &SvgProps) -> crate::errors::Result<O
             * Affine::scale(scale)
             * Affine::translate((-view_box.x0, -view_box.y0));
         Ok(Some(SvgOptions {
-            tolerance: RENDER_TOLERANCE,
+            tolerance: SVG_CURVE_TOLERANCE,
             transform,
             pixel_grid: None,
         }))
@@ -428,6 +577,161 @@ mod tests {
             let document = SvgDocument::parse(CURRENT_COLOR_ICON, Color::WHITE).unwrap();
             svg.document(document);
             assert!(!svg.props.base.is_dirty(Svg::COLOR_DIRTY));
+        });
+    }
+
+    #[test]
+    fn scoped_svg_layout_and_hit_defaults_follow_the_direct_parent() {
+        use crate::elements::Rect;
+        use taffy::Dimension;
+        let px = Dimension::length;
+        with_build_context(|ctx| {
+            let parent = Rect::build(ctx).unwrap();
+            let wrapper = Rect::build(ctx).unwrap();
+            let mut svg = Svg::build(ctx).unwrap();
+            ctx.tree.add_child(parent.id(), wrapper.id()).unwrap();
+            ctx.tree.add_child(parent.id(), svg.id()).unwrap();
+            let authored_width = StateCell::new(px(24.0));
+            svg.width(&authored_width).height(px(16.0));
+            let rule = SvgDescendantStyle {
+                direct_size: Some([12.0, 12.0]),
+                direct_pointer_events: Some(PointerEvents::None),
+                ..Default::default()
+            };
+            ctx.provide_svg_descendant_style(parent.id(), rule).unwrap();
+            svg.before_compute_layout(ctx, true).unwrap();
+            let size = |ctx: &BuildContext, id| ctx.tree.node(id).unwrap().style().size;
+            assert_eq!(size(ctx, svg.id()).width, px(12.0));
+            assert_eq!(size(ctx, svg.id()).height, px(12.0));
+            assert_eq!(svg.pointer_events(), PointerEvents::None);
+            assert_eq!(
+                svg.interaction_handle().pointer_events(),
+                PointerEvents::Inherit
+            );
+
+            assert!(
+                ctx.provide_svg_descendant_style(
+                    parent.id(),
+                    SvgDescendantStyle {
+                        direct_size: Some([f32::NAN, 4.0]),
+                        ..rule
+                    },
+                )
+                .is_err()
+            );
+            authored_width.set(px(26.0));
+            svg.before_compute_layout(ctx, true).unwrap();
+            assert_eq!(size(ctx, svg.id()).width, px(12.0));
+            svg.interaction_handle()
+                .set_pointer_events(PointerEvents::Auto);
+            assert_eq!(svg.pointer_events(), PointerEvents::Auto);
+
+            ctx.tree.add_child(wrapper.id(), svg.id()).unwrap();
+            svg.before_compute_layout(ctx, true).unwrap();
+            assert_eq!(size(ctx, svg.id()).width, px(26.0));
+            assert_eq!(size(ctx, svg.id()).height, px(16.0));
+            assert_eq!(svg.pointer_events(), PointerEvents::Auto);
+            svg.interaction_handle()
+                .set_pointer_events(PointerEvents::Inherit);
+            assert_eq!(svg.pointer_events(), PointerEvents::Inherit);
+
+            ctx.tree.add_child(parent.id(), svg.id()).unwrap();
+            svg.before_compute_layout(ctx, true).unwrap();
+            assert_eq!(size(ctx, svg.id()).width, px(12.0));
+            ctx.provide_svg_descendant_style(parent.id(), SvgDescendantStyle::default())
+                .unwrap();
+            svg.before_compute_layout(ctx, true).unwrap();
+            assert_eq!(size(ctx, svg.id()).width, px(26.0));
+            assert_eq!(svg.pointer_events(), PointerEvents::Inherit);
+        });
+    }
+
+    #[test]
+    fn direct_svg_display_rule_retires_on_reparent_without_overwriting_authored_visibility() {
+        use crate::elements::Rect;
+        use taffy::Display;
+        with_build_context(|ctx| {
+            let parent = Rect::build(ctx).unwrap();
+            let wrapper = Rect::build(ctx).unwrap();
+            let mut svg = Svg::build(ctx).unwrap();
+            svg.data(CURRENT_COLOR_ICON).unwrap();
+            ctx.tree.add_child(parent.id(), wrapper.id()).unwrap();
+            ctx.tree.add_child(parent.id(), svg.id()).unwrap();
+            let id = svg.id();
+            let display = |ctx: &BuildContext| ctx.tree.node(id).unwrap().style().display;
+            assert!(svg.before_compute_layout(ctx, true).unwrap());
+            let ordinary_display = display(ctx);
+            ctx.provide_svg_direct_children_hidden(parent.id(), true)
+                .unwrap();
+            assert!(!svg.before_compute_layout(ctx, true).unwrap());
+            assert_eq!(display(ctx), Display::None);
+
+            ctx.tree.add_child(wrapper.id(), svg.id()).unwrap();
+            assert!(svg.before_compute_layout(ctx, true).unwrap());
+            assert_eq!(display(ctx), ordinary_display);
+
+            ctx.tree.add_child(parent.id(), svg.id()).unwrap();
+            assert!(!svg.before_compute_layout(ctx, true).unwrap());
+            svg.visible(false);
+            ctx.provide_svg_direct_children_hidden(parent.id(), false)
+                .unwrap();
+            assert!(!svg.before_compute_layout(ctx, true).unwrap());
+            svg.visible(true);
+            assert!(svg.before_compute_layout(ctx, true).unwrap());
+            assert_eq!(display(ctx), ordinary_display);
+        });
+    }
+
+    #[test]
+    fn scoped_svg_color_follows_the_nearest_text_style_and_retires_on_exit() {
+        use crate::{Brush, elements::Rect, text::TextStyle, var::State};
+        with_build_context(|ctx| {
+            let parent = Rect::build(ctx).unwrap();
+            let wrapper = Rect::build(ctx).unwrap();
+            let outside = Rect::build(ctx).unwrap();
+            let mut svg = Svg::build(ctx).unwrap();
+            ctx.tree.add_child(parent.id(), wrapper.id()).unwrap();
+            ctx.tree.add_child(wrapper.id(), svg.id()).unwrap();
+            let decl = |color| TextStyle {
+                color: Some(Brush::Solid(color)),
+                ..Default::default()
+            };
+            ctx.provide_text_style(parent.id(), decl(Color::WHITE))
+                .unwrap();
+            let near = State::new(decl(Color::rgb(9, 25, 170)));
+            ctx.provide_text_style(wrapper.id(), &near).unwrap();
+            ctx.provide_svg_descendant_style(
+                parent.id(),
+                SvgDescendantStyle {
+                    inherit_current_color: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            svg.data(CURRENT_COLOR_ICON).unwrap();
+            svg.before_compute_layout(ctx, true).unwrap();
+            assert_eq!(svg.current_color.get(), Color::rgb(9, 25, 170));
+
+            svg.props.base.remove_dirty(Svg::COLOR_DIRTY);
+            near.set(decl(Color::rgb(41, 80, 22)));
+            svg.before_compute_layout(ctx, true).unwrap();
+            assert!(svg.get_base().is_dirty(Svg::COLOR_DIRTY));
+            assert!(!svg.get_base().is_common_dirty(Svg::LAYOUT_DIRTY));
+
+            ctx.tree.add_child(outside.id(), svg.id()).unwrap();
+            svg.before_compute_layout(ctx, true).unwrap();
+            assert_eq!(svg.current_color.get(), Color::BLACK);
+            ctx.redraw_signal.set(false);
+            near.set(decl(Color::rgb(131, 51, 12)));
+            assert!(!ctx.redraw_signal.get());
+
+            ctx.tree.add_child(wrapper.id(), svg.id()).unwrap();
+            svg.before_compute_layout(ctx, true).unwrap();
+            assert_eq!(svg.current_color.get(), Color::rgb(131, 51, 12));
+            svg.current_color(Color::WHITE);
+            near.set(decl(Color::BLACK));
+            svg.before_compute_layout(ctx, true).unwrap();
+            assert_eq!(svg.current_color.get(), Color::WHITE);
         });
     }
 

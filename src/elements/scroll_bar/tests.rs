@@ -193,8 +193,8 @@ fn unchanged_scrollbar_layout_does_not_read_unrelated_style() {
 fn painted_thickness_expands_toward_the_leading_cross_axis_edge() {
     let origin = (10.0, 20.0);
     let rail_size = (100.0, 80.0);
-    let compact = resolve_cross_axis_thickness(12.0, 3.0).unwrap();
-    let expanded = resolve_cross_axis_thickness(12.0, 8.0).unwrap();
+    let compact = resolve_cross_axis_thickness(12.0, 3.0, false).unwrap();
+    let expanded = resolve_cross_axis_thickness(12.0, 8.0, false).unwrap();
 
     let (vertical_root, vertical_root_size) =
         ScrollVertical::rect(origin, rail_size, 0.0, 80.0, compact.hit, 0.0, compact.hit);
@@ -255,6 +255,21 @@ fn painted_thickness_expands_toward_the_leading_cross_axis_edge() {
 }
 
 #[test]
+fn centered_scrollbar_paint_keeps_the_whole_pointer_strip() {
+    for (hit, paint, start, thickness) in [
+        (15.0, 9.0, 3.0, 9.0),
+        (12.0, 3.0, 4.5, 3.0),
+        (4.0, 9.0, 0.0, 4.0),
+    ] {
+        let metrics = resolve_cross_axis_thickness(hit, paint, true).unwrap();
+        assert_eq!(
+            (metrics.hit, metrics.paint, metrics.paint_start),
+            (hit, thickness, start)
+        );
+    }
+}
+
+#[test]
 fn endpoint_hit_path_excludes_the_independent_rail_paging_target() {
     with_build_context(|ctx| {
         let mut scroll_bar = ScrollBarY::build(ctx).unwrap();
@@ -284,6 +299,40 @@ fn endpoint_hit_path_excludes_the_independent_rail_paging_target() {
                 .entries()
                 .iter()
                 .all(|entry| entry.target != scroll_bar.rail_target.id())
+        );
+    });
+}
+
+#[test]
+fn moving_the_rail_updates_paint_and_hit_without_changing_scroll_metrics() {
+    with_build_context(|ctx| {
+        let mut bar = ScrollBarX::build(ctx).unwrap();
+        bar.thickness(10.0);
+        bar.set_metrics((100.0, 50.0), (400.0, 50.0), None).unwrap();
+        bar.set_offset(100.0).unwrap();
+        semantic_snapshot(bar.as_mut(), ctx, (160.0, 80.0)).unwrap();
+        let previous = bar.thumb.get_base().world_bounds();
+
+        assert!(bar.set_rail_origin((12.0, -5.0)).unwrap());
+        assert!(!bar.set_rail_origin((12.0, -5.0)).unwrap());
+        assert!(bar.set_rail_origin((3.0, f32::NAN)).is_err());
+        semantic_snapshot(bar.as_mut(), ctx, (160.0, 80.0)).unwrap();
+        let current = bar.thumb.get_base().world_bounds();
+        assert_eq!(current, previous + peniko::kurbo::Vec2::new(12.0, -5.0));
+        assert_eq!(bar.controller().logical_offset(), 100.0);
+        assert_eq!(bar.controller().max_offset(), 300.0);
+
+        let mut result = BoxHitTestResult::new();
+        let center = current.center();
+        assert!(
+            bar.hit_test(&mut result, (center.x as f32, center.y as f32), None)
+                .unwrap()
+        );
+        assert!(
+            result
+                .entries()
+                .iter()
+                .any(|hit| hit.target == bar.thumb_target.id())
         );
     });
 }
@@ -332,6 +381,92 @@ fn fixed_wheel_sensitivity_can_return_to_live_viewport_scaling() {
         ScrollBar::<ScrollVertical>::wheel_sensitivity(&state).unwrap(),
         40.0
     );
+}
+
+#[test]
+fn routed_wheel_uses_the_live_axis_scale_and_reports_only_consumed_device_input() {
+    let state = ScrollBarState::new(Rc::new(Cell::new(false)));
+    state.viewport_size.set((500.0, 100.0));
+    state.content_size.set((600.0, 100.0));
+    let controller: ScrollControllerX = ScrollController {
+        state,
+        phantom: PhantomData,
+    };
+    assert_eq!(controller.scroll_wheel(-1.0).unwrap(), -1.0);
+    assert_eq!(controller.logical_offset(), 50.0);
+    assert_eq!(controller.scroll_wheel(-2.0).unwrap(), -1.0);
+    assert_eq!(controller.logical_offset(), 100.0);
+    assert_eq!(controller.scroll_wheel(-1.0).unwrap(), 0.0);
+    assert!(controller.scroll_wheel(f32::INFINITY).is_err());
+    assert_eq!(controller.logical_offset(), 100.0);
+}
+
+#[test]
+fn delegating_scroll_input_keeps_native_pointer_gestures_on_the_rail() {
+    with_build_context(|ctx| {
+        let mut rail = ScrollBarY::build(ctx).unwrap();
+        let mut viewport = Rect::build(ctx).unwrap();
+        let before = rail.get_base().get_interaction().get();
+        let thumb = rail.thumb_target.get_base().get_interaction().get();
+        let track = rail.rail_target.get_base().get_interaction().get();
+        rail.delegate_scroll_input_to(viewport.as_mut(), ctx);
+        let after = rail.get_base().get_interaction().get();
+        let destination = viewport.get_base().get_interaction().get();
+        for flag in [Interaction::SCROLLABLE, Interaction::SEMANTIC_SCROLLABLE] {
+            assert!(before.contains(flag));
+            assert!(!after.contains(flag));
+            assert!(destination.contains(flag));
+        }
+        assert_eq!(rail.thumb_target.get_base().get_interaction().get(), thumb);
+        assert_eq!(rail.rail_target.get_base().get_interaction().get(), track);
+    });
+}
+
+#[test]
+fn existing_ancestor_scroll_policy_can_own_wheel_without_installing_another_target() {
+    with_build_context(|ctx| {
+        let mut rail = ScrollBarX::build(ctx).unwrap();
+        let thumb = rail.thumb_target.get_base().get_interaction().get();
+        let (_, increment) = rail.endpoint_targets_mut();
+        let button = increment.get_base().get_interaction().get();
+        rail.pass_scroll_input_to_ancestor();
+        let flags = rail.get_base().get_interaction().get();
+        assert!(!flags.contains(Interaction::SCROLLABLE));
+        assert!(!flags.contains(Interaction::SEMANTIC_SCROLLABLE));
+        assert_eq!(rail.thumb_target.get_base().get_interaction().get(), thumb);
+        assert_eq!(
+            rail.increment_target.get_base().get_interaction().get(),
+            button
+        );
+    });
+}
+
+#[test]
+fn platform_chrome_uses_the_rounded_thumb_for_travel_and_custom_page_steps() {
+    with_build_context(|ctx| {
+        let mut rail = ScrollBarX::build(ctx).unwrap();
+        rail.show_endpoints(true)
+            .endpoint_extent(18.0)
+            .round_thumb_length(true)
+            .page_step(Some(157.0));
+        rail.set_metrics((180.0, 15.0), (420.0, 15.0), None)
+            .unwrap();
+        let geometry = rail.state.geometry::<ScrollHorizontal>().unwrap().unwrap();
+        assert_eq!(geometry.thumb_len, 62.0);
+        assert_eq!(geometry.thumb_travel(), 82.0);
+        rail.state.thumb_axis_range.set((18.0, 80.0));
+        assert!(ScrollBarX::activate_background(&rail.state, 110.0).unwrap());
+        assert_eq!(rail.controller().logical_offset(), 157.0);
+        rail.set_offset(240.0).unwrap();
+        let geometry = rail.state.geometry::<ScrollHorizontal>().unwrap().unwrap();
+        assert_eq!(geometry.thumb_start + geometry.thumb_len, 162.0);
+        rail.page_step(Some(f32::NAN));
+        assert!(
+            rail.set_metrics((180.0, 15.0), (680.0, 15.0), None)
+                .is_err()
+        );
+        assert_eq!(rail.controller().content_extent(), 420.0);
+    });
 }
 
 #[test]
@@ -620,4 +755,56 @@ fn background_activation_pages_only_outside_the_thumb() {
     assert_eq!(state.logical_offset.get_val(), 100.0);
     assert!(ScrollBar::<ScrollVertical>::activate_background(&state, 80.0).unwrap());
     assert_eq!(state.logical_offset.get_val(), 200.0);
+}
+
+#[test]
+fn scrollbar_drag_keeps_the_press_origin_when_recognition_occurs_after_the_first_move() {
+    use crate::interaction::component_event::{DragStarted, Dragging};
+    fn check<D: ScrollAxis>(ctx: &mut BuildContext<'_>) {
+        let mut bar = ScrollBar::<D>::build(ctx).unwrap();
+        bar.show_endpoints(false);
+        bar.set_metrics((240., 240.), (720., 720.), Some((240., 240.)))
+            .unwrap();
+        // Different first-move distances must not consume part of the same 160px gesture.
+        // Exercise the real native drag algorithm, including both axes and range clamping.
+        for first in [40., 45., 60., 80.] {
+            bar.controller().set_offset(0.).unwrap();
+            ScrollBar::<D>::handle_drag_started(
+                &bar.state,
+                &DragStarted {
+                    id: bar.thumb_target.id(),
+                    start_x: 40.,
+                    start_y: 40.,
+                    x: first,
+                    y: first,
+                    modifiers: crate::input::ModifiersState::empty(),
+                },
+            )
+            .unwrap();
+            for (cursor, expected) in [(120., 240.), (200., 480.), (300., 480.), (20., 0.)] {
+                ScrollBar::<D>::handle_drag(
+                    &bar.state,
+                    &Dragging {
+                        id: bar.thumb_target.id(),
+                        x: cursor,
+                        y: cursor,
+                        dx: cursor - first,
+                        dy: cursor - first,
+                        total_dx: cursor - 40.,
+                        total_dy: cursor - 40.,
+                    },
+                )
+                .unwrap();
+                assert_eq!(
+                    bar.controller().logical_offset(),
+                    expected,
+                    "first={first}, cursor={cursor}"
+                );
+            }
+        }
+    }
+    with_build_context(|ctx| {
+        check::<ScrollHorizontal>(ctx);
+        check::<ScrollVertical>(ctx);
+    });
 }

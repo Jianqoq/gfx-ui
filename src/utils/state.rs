@@ -54,9 +54,8 @@ pub fn handle_cell_arg_if_changed<'a, T: Copy + 'a + PartialEq>(
     let arg: VarCellArg<'a, T> = arg.into();
     match arg {
         VarCellArg::Value(value) => {
-            if field.get() != value {
+            if field.set_value_if_changed(value) {
                 mark_dirty(&flag, dirty_flag);
-                field.set_value(value);
                 redraw_signal.set(true);
             }
         }

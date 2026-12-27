@@ -2,7 +2,7 @@
 use gfx_ui::{
     build::{BuildContext, Widget},
     elements::Rect,
-    layout::StyleExt,
+    layout::{PaintVisibility, StyleExt},
     macros::component,
     prelude::*,
     semantics::{AutomationBounds, SemanticChildren, SemanticRole},
@@ -93,6 +93,26 @@ fn logical_children_expose_never_painted_rows_without_stale_bounds_or_input_capa
         assert_eq!(option.id, identity);
         assert_eq!(option.bounds, AutomationBounds::default());
         assert!(!option.invokable);
+    });
+}
+#[test]
+fn retained_logical_children_keep_identity_when_their_boxes_stop_painting() {
+    with_build_context(|ctx| {
+        let mut s = setup(ctx);
+        s.popup.visible(true);
+        let visible = semantic_snapshot(s.as_mut(), ctx, (200., 160.)).unwrap();
+        let original = visible.unique_node_by_automation_id("one").unwrap();
+        assert!(original.visible && original.invokable);
+
+        s.popup.paint_visibility(PaintVisibility::Hidden);
+        let hidden = semantic_snapshot(s.as_mut(), ctx, (200., 160.)).unwrap();
+        let popup = hidden.unique_node_by_automation_id("popup").unwrap();
+        let option = hidden.unique_node_by_automation_id("one").unwrap();
+        assert_eq!(option.id, original.id);
+        assert_eq!(option.parent, Some(popup.id));
+        assert_eq!(option.bounds, AutomationBounds::default());
+        assert!(!option.visible && !option.invokable);
+        assert_eq!(s.option.get_base().get_size(), (100., 25.));
     });
 }
 #[test]

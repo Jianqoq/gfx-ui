@@ -1,6 +1,7 @@
 //! Native node integration for the UI-independent `gfx_motion` engine.
 mod context;
 mod controller;
+pub(crate) mod css_reversal;
 mod orchestration;
 pub use gfx_motion::variants::When;
 mod drag;
@@ -19,6 +20,8 @@ pub use shared_layout::LayoutGroup;
 pub use svg_path::{SvgPathBuffer, SvgPathData, SvgPathMorph};
 mod sequence;
 mod sources;
+mod style_transition;
+pub use style_transition::{StyleColorSpace, StyleTransition};
 mod tap;
 mod value_binding;
 mod widget;

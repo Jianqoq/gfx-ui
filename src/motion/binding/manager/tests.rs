@@ -244,6 +244,93 @@ fn property_trigger_coalesces_to_the_latest_command() {
 }
 
 #[test]
+fn numeric_velocity_comes_from_the_last_committed_segment() {
+    let mut manager = MotionManager::new();
+    let end: crate::var::VariableCell<f32> = 40.0.into();
+    let (id, motion) = manager
+        .binding(ElementId::new(1), Duration::from_millis(200))
+        .property(
+            [
+                Keyframe {
+                    time: 0.0,
+                    value: 0.0.into(),
+                },
+                Keyframe {
+                    time: 1.0,
+                    value: end.clone(),
+                },
+            ],
+            |_| {},
+        )
+        .build_with_velocity_trigger();
+    assert_eq!(motion.velocity(), None);
+    manager.start_animation(id);
+    manager
+        .get_mut(id)
+        .unwrap()
+        .seek(Duration::from_millis(100));
+    manager.update_animations().unwrap();
+    let velocity = motion.velocity().unwrap();
+    assert!((velocity - 200.0 * 50.0 / 29.0).abs() < 0.05);
+    end.replace_local(90.0);
+    assert_eq!(motion.velocity(), Some(velocity));
+    assert!(manager.pause_animation(id));
+    assert_eq!(motion.velocity(), None);
+    assert!(manager.resume_animation(id));
+    manager.update_animations().unwrap();
+    assert!(motion.velocity().unwrap() > velocity);
+    assert!(manager.remove_animation_id(id));
+    assert_eq!(motion.velocity(), None);
+}
+
+#[test]
+fn deferred_number_trigger_resolves_only_the_latest_request_and_keeps_a_paused_track() {
+    let mut manager = MotionManager::new();
+    let (id, trigger) = triggered_property_animation(&mut manager);
+    let duration = Duration::from_millis(150);
+    let update = Rc::new(Cell::new(NumberMotionUpdate::Restart {
+        easing: Ease::Linear,
+        duration,
+        delay: Duration::ZERO,
+    }));
+    let selected = update.clone();
+    let calls = Rc::new(Cell::new(0));
+    let count = calls.clone();
+    let resolve: Rc<dyn Fn() -> NumberMotionUpdate> = Rc::new(move || {
+        count.set(count.get() + 1);
+        selected.get()
+    });
+    assert!(trigger.retarget_with(resolve.clone()));
+    assert_eq!(calls.get(), 0);
+    manager.update_animations().unwrap();
+    assert_eq!(calls.get(), 1);
+    assert!(manager.get(id).unwrap().is_running());
+    manager.pause_animation(id);
+    manager.get_mut(id).unwrap().seek(duration / 4);
+    manager.update_animations().unwrap();
+
+    assert!(trigger.retarget_with(Rc::new(|| panic!("replaced request was resolved"))));
+    assert!(trigger.retarget_with(resolve.clone()));
+    update.set(NumberMotionUpdate::Keep);
+    manager.update_animations().unwrap();
+    assert_eq!(calls.get(), 2);
+    assert_eq!(manager.get(id).unwrap().state(), BindingState::Paused);
+    assert_eq!(manager.get(id).unwrap().duration, duration);
+    assert!(!manager.has_running_animations());
+
+    update.set(NumberMotionUpdate::Cancel);
+    assert!(trigger.retarget_with(resolve.clone()));
+    manager.update_animations().unwrap();
+    assert_eq!(calls.get(), 3);
+    assert_eq!(manager.get(id).unwrap().state(), BindingState::Pending);
+    assert!(trigger.retarget_with(resolve.clone()));
+    assert!(manager.remove_animation_id(id));
+    manager.update_animations().unwrap();
+    assert_eq!(calls.get(), 3);
+    assert!(!trigger.retarget_with(resolve));
+}
+
+#[test]
 fn brush_trigger_retargets_the_prebuilt_brush_track() {
     let mut manager = MotionManager::new();
     let (id, trigger) = triggered_brush_animation(&mut manager);

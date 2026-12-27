@@ -22,9 +22,7 @@ impl DrawingResources {
     ) -> anyhow::Result<Self> {
         let mut renderer = gpu.create_renderer(physical)?;
         if diagnostics {
-            let mut config = renderer.incremental_render_config();
-            config.capture_active_tiles = true;
-            renderer.set_incremental_render_config(config);
+            renderer.enable_frame_diagnostics();
         }
         let mut text = backend::TextContext::new();
         text.set_raster_options(text_options);
@@ -104,14 +102,17 @@ impl WindowResources {
         Ok(Self { main, mode })
     }
 
-    pub(super) fn stats(&self) -> backend::IncrementalRenderStats {
-        match &self.mode {
-            RenderingMode::Immediate { .. } => self.main.renderer.incremental_render_stats(),
-            RenderingMode::Retained(state) => match state.submitted {
-                RetainedSource::Stable => self.main.renderer.incremental_render_stats(),
-                RetainedSource::Transition => state.transition.renderer.incremental_render_stats(),
-            },
-        }
+    pub(super) fn latest_profile(&self) -> Option<&backend::FrameProfile> {
+        // A resize can submit through a different renderer while retaining the stable scene.
+        let submitted = match &self.mode {
+            RenderingMode::Retained(state)
+                if matches!(state.submitted, RetainedSource::Transition) =>
+            {
+                &state.transition
+            }
+            _ => &self.main,
+        };
+        submitted.renderer.latest_profile()
     }
 
     pub(super) fn render(

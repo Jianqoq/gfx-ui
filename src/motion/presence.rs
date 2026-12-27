@@ -8,19 +8,23 @@ use crate::{
     build::{BuildContext, Widget, WidgetTraceNode},
     elements::{DynChildId, DynChildren, DynMutationBatch, DynMutationOutcome, DynMutationTicket},
     layout::StyleExt,
+    scene::scene::RetainedPresentation,
 };
 pub use gfx_motion::presence::PresenceMode;
 use std::collections::BTreeMap;
 
 type Mount = Box<dyn FnOnce(&mut DynMutationBatch, Member) -> anyhow::Result<DynChildId>>;
 /// An owned, typed factory. Existing keys retain their original widget and state.
-pub struct PresenceChild(Mount);
+pub struct PresenceChild {
+    mount: Mount,
+    exit_presentation: RetainedPresentation,
+}
 impl PresenceChild {
     pub fn new<W: Widget + StyleExt + WidgetTraceNode + 'static>(
         setup: impl for<'a> FnOnce(&mut Motion<W>, &mut BuildContext<'a>) -> crate::errors::Result<()>
         + 'static,
     ) -> Self {
-        Self(Box::new(move |batch, signal| {
+        let mount = Box::new(move |batch: &mut DynMutationBatch, signal: Member| {
             Ok(batch.push_with::<Motion<W>, _>(move |widget, ctx| {
                 signal.0.borrow_mut().root = Some(widget.id());
                 signal.0.borrow_mut().redraw = std::rc::Rc::downgrade(ctx.redraw_signal);
@@ -37,7 +41,19 @@ impl PresenceChild {
                 setup(widget, ctx)?;
                 Ok(())
             })?)
-        }))
+        });
+        Self {
+            mount,
+            exit_presentation: RetainedPresentation::PaintOnly,
+        }
+    }
+
+    /// Keep the painted root's static accessibility role and name through its exit.
+    /// Static roles such as images and labels qualify. Descendants, focus and actions
+    /// retire at exit start. The opt-in belongs to the originally mounted key.
+    pub fn retain_exit_semantics(mut self) -> Self {
+        self.exit_presentation = RetainedPresentation::PassiveSemanticRoot;
+        self
     }
 }
 mod registration;
@@ -210,8 +226,8 @@ impl<K: Ord + Clone + 'static> AnimatePresence<K> {
                     .factories
                     .remove(&child.key)
                     .ok_or_else(|| anyhow::anyhow!("missing factory for new presence key"))?;
-                let member = Member::new(child.generation);
-                let id = (factory.0)(&mut batch, member.clone())?;
+                let member = Member::new(child.generation, factory.exit_presentation);
+                let id = (factory.mount)(&mut batch, member.clone())?;
                 mounted.insert(child.key.clone(), Mounted { id, member });
             }
             batch.move_child(mounted[&child.key].id, index)?;

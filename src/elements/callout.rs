@@ -381,130 +381,130 @@ impl Widget for Callout {
     }
 
     fn render(&mut self, ctx: &mut RenderCtx<'_>) -> Recording {
-        if self.get_base().is_common_dirty(Self::LAYOUT_DIRTY) {
-            return Recording::Break(RecordingStop::Retry(
-                crate::errors::FrameRetryReason::WidgetSceneNotUpdated {
-                    widget: "Callout",
-                    id: self.id(),
-                },
-            ));
-        }
-        if !self.is_visible()
-            || !self
-                .get_base()
-                .has_presentation_area(self.id())
-                .recording()?
-        {
-            return Recording::Continue(());
-        }
-        if ctx.renderer_resources_are_fresh()
-            || self.props.base.is_common_dirty(Self::UNINITIALIZED)
-            || self
-                .props
-                .base
-                .is_dirty(Self::COLOR_DIRTY | Self::BORDER_DIRTY | Self::SHADOW_DIRTY)
-        {
-            sync_image_brush(ctx.renderer, &self.props.color.get()).recording()?;
-            sync_image_brush(ctx.renderer, &self.props.border_color.get()).recording()?;
-            sync_image_brush(ctx.renderer, &self.props.shadow_color.get()).recording()?;
-        }
+        let clips = self.get_base().positioning_clips.clone();
+        ctx.with_positioning_clips(clips.as_deref(), |ctx| {
+            if self.get_base().is_common_dirty(Self::LAYOUT_DIRTY) {
+                return Recording::Break(RecordingStop::Retry(
+                    crate::errors::FrameRetryReason::WidgetSceneNotUpdated {
+                        widget: "Callout",
+                        id: self.id(),
+                    },
+                ));
+            }
+            if !self.is_visible()
+                || !self.get_base().is_paint_visible()
+                || !self
+                    .get_base()
+                    .has_presentation_area(self.id())
+                    .recording()?
+            {
+                return Recording::Continue(());
+            }
+            if ctx.renderer_resources_are_fresh()
+                || self.props.base.is_common_dirty(Self::UNINITIALIZED)
+                || self
+                    .props
+                    .base
+                    .is_dirty(Self::COLOR_DIRTY | Self::BORDER_DIRTY | Self::SHADOW_DIRTY)
+            {
+                sync_image_brush(ctx.renderer, &self.props.color.get()).recording()?;
+                sync_image_brush(ctx.renderer, &self.props.border_color.get()).recording()?;
+                sync_image_brush(ctx.renderer, &self.props.shadow_color.get()).recording()?;
+            }
 
-        let plan = self
-            .props
-            .base
-            .paint_plan_in_scope(
-                self.id(),
-                ctx.target_canvas.scale_factor(),
-                ctx.pixel_snap_allowed(),
-            )
-            .recording()?;
-        self.cached_scene
-            .set_pixel_geometry(plan.grid, plan.size(self.props.base.get_size()));
-        let rebuild = !self
-            .cached_scene
-            .is_ready_for(ctx.target_canvas.scale_factor())
-            || self
+            let plan = self
                 .props
                 .base
-                .is_common_dirty(Self::UNINITIALIZED | Self::SIZE_DIRTY)
-            || self.props.base.is_dirty(
-                Self::COLOR_DIRTY | Self::SHAPE_DIRTY | Self::BORDER_DIRTY | Self::SHADOW_DIRTY,
-            );
-        if rebuild {
-            let (width, height) = plan.size(self.props.base.get_size());
-            self.props.validate_geometry().recording()?;
-            let border_width = plan.extent(self.props.border_width.get());
-            let callout = callout_sdf(
-                width,
-                height,
-                self.props.body_radius.get(),
-                border_width * 0.5,
-                self.props.tail.get(),
-            )
-            .recording()?;
-            let color = self.props.color.get();
-            let border_color = self.props.border_color.get();
-            let shadow_color = self.props.shadow_color.get();
-            let shadow = self.props.shadow;
+                .paint_plan_for_context(self.id(), ctx)
+                .recording()?;
             self.cached_scene
-                .rebuild_with_size(
+                .set_pixel_geometry(plan.grid, plan.size(self.props.base.get_size()));
+            let rebuild = !self
+                .cached_scene
+                .is_ready_for(ctx.target_canvas.scale_factor())
+                || self
+                    .props
+                    .base
+                    .is_common_dirty(Self::UNINITIALIZED | Self::SIZE_DIRTY)
+                || self.props.base.is_dirty(
+                    Self::COLOR_DIRTY | Self::SHAPE_DIRTY | Self::BORDER_DIRTY | Self::SHADOW_DIRTY,
+                );
+            if rebuild {
+                let (width, height) = plan.size(self.props.base.get_size());
+                self.props.validate_geometry().recording()?;
+                let border_width = plan.extent(self.props.border_width.get());
+                let callout = callout_sdf(
                     width,
                     height,
-                    ctx.target_canvas.scale_factor(),
-                    |scene: &mut Canvas| {
-                        let Some(callout) = callout else {
-                            return Ok(());
-                        };
-                        if let Some(shadow) = shadow
-                            && let Some((strength, brush)) = shadow_paint(
-                                &shadow_color,
-                                shadow.strength,
-                                0.0,
-                                0.0,
-                                width,
-                                height,
-                            )?
-                        {
-                            scene.push_callout_shadow(
-                                callout,
-                                ShadowOptions::new(
-                                    shadow.offset_x,
-                                    shadow.offset_y,
-                                    shadow.expand,
-                                    strength,
-                                ),
-                                brush,
-                            );
-                        }
-                        scene.push_callout(
-                            callout,
-                            to_tileink_brush(&color, 0.0, 0.0, width, height)?,
-                        );
-                        if border_width > 0.0 {
-                            scene.push_callout_stroke(
-                                callout_stroke(callout, border_width),
-                                to_tileink_brush(&border_color, 0.0, 0.0, width, height)?,
-                            );
-                        }
-                        Ok(())
-                    },
+                    self.props.body_radius.get(),
+                    border_width * 0.5,
+                    self.props.tail.get(),
                 )
                 .recording()?;
-            self.props
-                .base
-                .remove_common_dirty(Self::UNINITIALIZED | Self::SIZE_DIRTY);
-            self.props.base.remove_dirty(
-                Self::COLOR_DIRTY | Self::SHAPE_DIRTY | Self::BORDER_DIRTY | Self::SHADOW_DIRTY,
-            );
-        }
+                let color = self.props.color.get();
+                let border_color = self.props.border_color.get();
+                let shadow_color = self.props.shadow_color.get();
+                let shadow = self.props.shadow;
+                self.cached_scene
+                    .rebuild_with_size(
+                        width,
+                        height,
+                        ctx.target_canvas.scale_factor(),
+                        |scene: &mut Canvas| {
+                            let Some(callout) = callout else {
+                                return Ok(());
+                            };
+                            if let Some(shadow) = shadow
+                                && let Some((strength, brush)) = shadow_paint(
+                                    &shadow_color,
+                                    shadow.strength,
+                                    0.0,
+                                    0.0,
+                                    width,
+                                    height,
+                                )?
+                            {
+                                scene.push_callout_shadow(
+                                    callout,
+                                    ShadowOptions::new(
+                                        shadow.offset_x,
+                                        shadow.offset_y,
+                                        shadow.expand,
+                                        strength,
+                                    ),
+                                    brush,
+                                );
+                            }
+                            scene.push_callout(
+                                callout,
+                                to_tileink_brush(&color, 0.0, 0.0, width, height)?,
+                            );
+                            if border_width > 0.0 {
+                                scene.push_callout_stroke(
+                                    callout_stroke(callout, border_width),
+                                    to_tileink_brush(&border_color, 0.0, 0.0, width, height)?,
+                                );
+                            }
+                            Ok(())
+                        },
+                    )
+                    .recording()?;
+                self.props
+                    .base
+                    .remove_common_dirty(Self::UNINITIALIZED | Self::SIZE_DIRTY);
+                self.props.base.remove_dirty(
+                    Self::COLOR_DIRTY | Self::SHAPE_DIRTY | Self::BORDER_DIRTY | Self::SHADOW_DIRTY,
+                );
+            }
 
-        self.cached_scene
-            .prepared(ctx.target_canvas.scale_factor())
-            .recording()?
-            .append_to_transform(ctx, self.id(), plan.transform)
-            .recording()?;
-        self.props.base.remove_dirty(Self::OPACITY_DIRTY);
-        Recording::Continue(())
+            self.cached_scene
+                .prepared(ctx.target_canvas.scale_factor())
+                .recording()?
+                .append_to_transform(ctx, self.id(), plan.transform)
+                .recording()?;
+            self.props.base.remove_dirty(Self::OPACITY_DIRTY);
+            Recording::Continue(())
+        })
     }
 
     fn drop_widget(&mut self, ctx: &mut BuildContext) -> crate::errors::Result<()> {
@@ -612,11 +612,7 @@ impl Clippable for Callout {
         if !self.props.base.has_presentation_area(self.id)? {
             return Ok(false);
         }
-        let plan = self.props.base.paint_plan_in_scope(
-            self.id,
-            ctx.target_canvas.scale_factor(),
-            ctx.pixel_snap_allowed(),
-        )?;
+        let plan = self.props.base.paint_plan_for_context(self.id, ctx)?;
         let (width, height) = plan.size(self.props.base.get_size());
         let Some(callout) = callout_sdf(
             width,

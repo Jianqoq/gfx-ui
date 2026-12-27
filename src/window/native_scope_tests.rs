@@ -188,6 +188,7 @@ pub(crate) fn run(event_loop: &NativeEventLoop<AppEvent>) {
             PlatformEvent::MouseInput {
                 state,
                 button: MouseButton::Left,
+                device: crate::interaction::PointerDevice::Mouse,
                 x: 20.0,
                 y: 20.0,
             },

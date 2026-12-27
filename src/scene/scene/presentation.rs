@@ -6,26 +6,61 @@ use crate::{
     layout::LayoutTree,
 };
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RetainedPresentation {
+    PaintOnly,
+    PassiveSemanticRoot,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SemanticPresence {
+    Active,
+    PassiveRoot,
+    Hidden,
+}
+
 impl Scene {
     pub(crate) fn is_presentation_only(&self, tree: &LayoutTree, id: ElementId) -> bool {
         !self.presentation_only.is_empty()
             && tree.node(id).is_ok_and(|node| {
                 node.ancestors()
-                    .any(|node| self.presentation_only.contains(&node.id()))
+                    .any(|node| self.presentation_only.contains_key(&node.id()))
             })
+    }
+
+    pub(super) fn semantic_presence(&self, tree: &LayoutTree, id: ElementId) -> SemanticPresence {
+        if self.presentation_only.is_empty() {
+            return SemanticPresence::Active;
+        }
+        let Ok(node) = tree.node(id) else {
+            return SemanticPresence::Active;
+        };
+        let mut boundaries = node.ancestors().filter_map(|ancestor| {
+            let id = ancestor.id();
+            self.presentation_only.get(&id).map(|mode| (id, *mode))
+        });
+        match boundaries.next() {
+            None => SemanticPresence::Active,
+            Some((root, RetainedPresentation::PassiveSemanticRoot))
+                if root == id && boundaries.next().is_none() =>
+            {
+                SemanticPresence::PassiveRoot
+            }
+            Some(_) => SemanticPresence::Hidden,
+        }
     }
     pub(crate) fn set_presentation_only(
         &mut self,
         tree: &LayoutTree,
         root: ElementId,
-        retained: bool,
+        mode: Option<RetainedPresentation>,
     ) {
-        let changed = if retained {
-            self.presentation_only.insert(root)
+        let previous = if let Some(mode) = mode {
+            self.presentation_only.insert(root, mode)
         } else {
             self.presentation_only.remove(&root)
         };
-        if !changed {
+        if previous.is_some() == mode.is_some() {
             return;
         }
         // Retention is an overlay on the declared scopes, never a destructive rewrite.
@@ -33,8 +68,8 @@ impl Scene {
         if self.presentation_pointer_boundary_changes(tree, root) {
             self.advance_pointer_scope_generation();
         }
-        self.pointer_hover_refresh_pending = true;
-        if !retained {
+        self.request_pointer_boundary_refresh();
+        if mode.is_none() {
             return;
         }
         self.motion_hover

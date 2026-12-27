@@ -70,18 +70,26 @@ pub(super) fn verify(gpu: &mut Gpu, window: &PlatformWindow) {
                 };
                 {
                     let mut ctx = RenderCtx {
+                        declared_clip_anchor: None,
+                        text_glyph_fill: None,
                         pixel_snap_allowed: true,
+                        pixel_snap_reference: None,
                         window,
                         font_system: build.font_system,
                         swash_cache: &mut swash,
                         text_context: &mut resources.main.text,
                         show_caret: false,
+                        window_focused: true,
                         window_size: (400.0, 120.0),
                         target_canvas: canvas,
                         renderer: &mut resources.main.renderer,
                         fresh_renderer_resources: false,
                         redraw_signal: &redraw,
                         retained_frame: None,
+                        deferred_layout: None,
+                        layout_paint_context: None,
+                        foreground: None,
+                        foreground_frame: None,
                         drag_preview_source: None,
                         portal_owners_present: false,
                         rendering_drag_preview: false,
@@ -91,6 +99,26 @@ pub(super) fn verify(gpu: &mut Gpu, window: &PlatformWindow) {
                         ctx.render_widget_tree(fixture.as_mut()),
                         crate::build::Recording::Continue(())
                     ));
+                }
+                // Direct recording places the glyphs at their raster phase before sampling.
+                // Compare it in the same capture so old/new atlas contents and GPU differ only
+                // in how the widget places the cached scene.
+                for (text, x, y) in [
+                    (&mut fixture.first, 20.0_f64, 20.0_f64),
+                    (&mut fixture.second, 20.5, 60.5),
+                ] {
+                    let layout = resources
+                        .main
+                        .text
+                        .layout_buffer(build.font_system, &mut text.get_buffer_mut());
+                    let scale = f64::from(dpi);
+                    let phase_x = (x * scale * 4.0).round() / (scale * 4.0);
+                    let pixel_y = (y * scale).round() / scale;
+                    canvas.push_text_layout(
+                        &layout,
+                        backend::kurbo::Point::new(phase_x + 200.0, pixel_y),
+                        backend::PaintColor::from_rgba8(foreground, foreground, foreground, 255),
+                    );
                 }
                 let target = gpu.capture_target(physical).unwrap();
                 let submission = resources
@@ -120,17 +148,16 @@ pub(super) fn verify(gpu: &mut Gpu, window: &PlatformWindow) {
                     colored, 0,
                     "neutral native UI text must not acquire RGB color fringes (dpi {dpi})"
                 );
-                let first = ((20.0 * dpi).round() as usize, (20.0 * dpi).round() as usize);
-                let second = ((20.5 * dpi).round() as usize, (60.5 * dpi).round() as usize);
                 let mut ink = 0;
-                for y in 0..(24.0 * dpi) as usize {
-                    for x in 0..(160.0 * dpi) as usize {
-                        let a = pixel(first.0 + x, first.1 + y);
-                        let b = pixel(second.0 + x, second.1 + y);
-                        ink += usize::from(a[0] != background);
+                let reference_offset = (200.0 * dpi) as usize;
+                for y in 0..physical.1 as usize {
+                    for x in 0..reference_offset {
+                        let actual = pixel(x, y);
+                        let expected = pixel(x + reference_offset, y);
+                        ink += usize::from(expected[0] != background);
                         assert_eq!(
-                            a, b,
-                            "a half-pixel layout origin softened the cached text at {dpi}x ({x},{y})"
+                            actual, expected,
+                            "cached glyphs must match direct phase-aware rasterization at {dpi}x ({x},{y})"
                         );
                     }
                 }

@@ -1,14 +1,16 @@
-//! A single owned source binding, shared by plain and styled Text content.
-use super::{Text, TextAttr};
+//! Logical content and validated typography share one retained buffer with explicit authority.
+use super::{Text, TextAttr, font_matching::InlineFallbacks};
 use crate::{
     build::Widget,
-    text::{RichText, TextSpan},
+    text::RichText,
     utils::state::handle_arg,
     var::{VarArg, Variable},
 };
-use cosmic_text::{Attrs, AttrsList, Buffer, Metrics, Shaping};
+use cosmic_text::{Attrs, Buffer, FontSystem, Metrics, Shaping};
+mod styles;
+use styles::Styles;
 
-pub(super) fn buffer_text(buffer: &Buffer) -> String {
+pub(crate) fn buffer_text(buffer: &Buffer) -> String {
     let mut text = String::new();
     for line in &buffer.lines {
         text.push_str(line.text());
@@ -31,98 +33,53 @@ impl Default for TextSource {
         Self::Plain(String::new().into())
     }
 }
-fn span_attrs(span: &TextSpan, defaults: &Attrs<'static>, metrics: Metrics) -> Attrs<'static> {
-    let style = &span.style;
-    let mut attrs = defaults.clone().metadata(span.metadata);
-    if let Some(value) = style.family {
-        attrs = attrs.family(value.to_cosmic());
-    }
-    if let Some(value) = style.weight {
-        attrs = attrs.weight(value.to_cosmic());
-    }
-    if let Some(value) = style.stretch {
-        attrs = attrs.stretch(value.to_cosmic());
-    }
-    if style.italic {
-        attrs = attrs.style(cosmic_text::Style::Italic);
-    }
-    if let Some(value) = style.letter_spacing {
-        attrs = attrs.letter_spacing(value);
-    }
-    if let Some(value) = &style.font_features {
-        attrs = attrs.font_features(value.to_cosmic());
-    }
-    if let Some(value) = style.color {
-        attrs = attrs.color(cosmic_text::Color::rgba(value.r, value.g, value.b, value.a));
-    }
-    if style.font_size.is_some() || style.line_height.is_some() {
-        attrs = attrs.metrics(Metrics::new(
-            style.font_size.unwrap_or(metrics.font_size),
-            style.line_height.unwrap_or(metrics.line_height),
-        ));
-    }
-    attrs
-}
 fn metrics(attr: &TextAttr) -> Metrics {
     Metrics::new(attr.effective_font_size(), attr.effective_line_height())
 }
 impl TextSource {
-    pub(super) fn apply(&self, buffer: &mut Buffer, attr: &TextAttr) {
-        let defaults = attr.cosmic_attrs();
-        let align = attr.align.map(|value| value.to_cosmic());
+    pub(super) fn composes_inline_leading(&self) -> bool {
+        let Self::Rich(value) = self else {
+            return false;
+        };
+        value.get().spans().iter().any(|span| {
+            let style = &span.style;
+            style.font_size.is_some()
+                || style.line_height.is_some()
+                || style.family.is_some()
+                || style.weight.is_some()
+                || style.stretch.is_some()
+                || style.italic
+        })
+    }
+
+    fn inline_fallbacks(&self, buffer: &Buffer) -> InlineFallbacks {
         match self {
-            Self::Plain(value) => {
-                buffer.set_text(&value.get(), &defaults, Shaping::Advanced, align)
-            }
+            Self::Plain(_) => InlineFallbacks::default(),
+            Self::Rich(value) => InlineFallbacks::from_spans(buffer, value.get().spans()),
+        }
+    }
+
+    pub(super) fn apply_text(
+        &self,
+        buffer: &mut Buffer,
+        defaults: &Attrs<'static>,
+        attr: &TextAttr,
+    ) {
+        let align = attr.cosmic_align();
+        match self {
+            Self::Plain(value) => buffer.set_text(&value.get(), defaults, Shaping::Advanced, align),
             Self::Rich(value) => {
+                // Rich text uses the same exact-source splitter as plain text. In particular,
+                // Cosmic's rich setter must not normalize authored paragraph endings to LF.
                 let value = value.get();
-                // Cosmic's rich setter normalizes every paragraph ending to LF. Use the
-                // same exact-source line splitter as plain Text, then attach span attributes
-                // to those lines. This fixes copy/edit source loss without shaping per span.
                 let source: String = value
                     .spans()
                     .iter()
                     .map(|span| span.text.as_str())
                     .collect();
-                buffer.set_text(&source, &defaults, Shaping::Advanced, align);
-                let mut offset = 0;
-                let mut runs = value
-                    .spans()
-                    .iter()
-                    .map(|span| {
-                        let range = offset..offset + span.text.len();
-                        offset = range.end;
-                        (range, span_attrs(span, &defaults, metrics(attr)))
-                    })
-                    .peekable();
-                let mut line_start = 0;
-                for line in &mut buffer.lines {
-                    let line_end = line_start + line.text().len();
-                    let mut attrs = AttrsList::new(&defaults);
-                    while let Some((range, style)) = runs.peek() {
-                        if range.end <= line_start {
-                            runs.next();
-                            continue;
-                        }
-                        if range.start >= line_end {
-                            break;
-                        }
-                        let start = range.start.max(line_start) - line_start;
-                        let end = range.end.min(line_end) - line_start;
-                        attrs.add_span(start..end, style);
-                        if range.end <= line_end {
-                            runs.next();
-                        } else {
-                            break;
-                        }
-                    }
-                    line_start = line_end + line.ending().as_str().len();
-                    line.set_attrs_list(attrs);
-                }
+                buffer.set_text(&source, defaults, Shaping::Advanced, align);
             }
         }
-        buffer.set_metrics(metrics(attr));
-        buffer.set_wrap(attr.wrap.to_cosmic());
     }
 }
 impl Text {
@@ -145,6 +102,7 @@ impl Text {
         self.props.base.add_common_dirty(Self::LAYOUT_DIRTY);
         self
     }
+
     /// Styled content. One retained buffer owns wrapping, copy, selection and range geometry.
     /// Updating resolved defaults reapplies declarations without flattening their span styles.
     /// Replaces and detaches any previous plain or rich source binding.
@@ -166,50 +124,114 @@ impl Text {
         self.props.base.add_common_dirty(Self::LAYOUT_DIRTY);
         self
     }
+
     /// Direct buffer replacement. Call mark_edited after imperative mutations to transfer authority.
     pub fn set_buffer(&mut self, text: &str) {
+        let mut attrs = self.props.attr.cosmic_attrs();
+        // Preserve the selected face until the next typography change. Marking all
+        // typography dirty here would erase manually authored spans after a replacement.
+        if !self.props.base.is_dirty(Self::TEXT_DIRTY)
+            && let Some((family, weight)) = self.prepared_font
+        {
+            attrs.family = family;
+            attrs.weight = weight;
+        }
         let mut buffer = self.buffer.borrow_mut();
+        self.flow.borrow_mut().restore_fallbacks(&mut buffer);
         buffer.set_text(
             text,
-            &self.props.attr.cosmic_attrs(),
+            &attrs,
             Shaping::Advanced,
-            self.props.attr.align.map(|v| v.to_cosmic()),
+            self.props.attr.cosmic_align(),
         );
         buffer.set_metrics(metrics(&self.props.attr));
         buffer.set_wrap(self.props.attr.wrap.to_cosmic());
         drop(buffer);
+        {
+            let mut flow = self.flow.borrow_mut();
+            flow.inline_fallbacks.clear();
+            flow.invalidate();
+        }
         self.reconcile_content_selection();
     }
-    fn reconcile_content_selection(&self) {
+
+    pub(super) fn has_rich_property(&self) -> bool {
+        self.content_authority.get() == TextContentAuthority::Property
+            && matches!(self.props.content, TextSource::Rich(_))
+    }
+
+    pub(super) fn reconcile_content_selection(&self) {
         if let Some(selection) = &self.selection {
             selection.handle.reset_pointer_sequence();
             selection.handle.reconcile_with_buffer();
         }
     }
-    fn apply_source_buffer(&mut self) {
-        self.props
-            .content
-            .apply(&mut self.buffer.borrow_mut(), &self.props.attr);
-        self.reconcile_content_selection();
-    }
-    pub(super) fn rebuild_style_content(&mut self) {
-        match self.content_authority.get() {
-            TextContentAuthority::Property => self.apply_source_buffer(),
-            TextContentAuthority::Buffer => {
-                let value = buffer_text(&self.buffer.borrow());
-                self.set_buffer(&value);
-            }
-        }
-    }
-    pub(super) fn materialize_property_content(&mut self) {
-        self.content_authority.set(TextContentAuthority::Property);
+
+    pub(super) fn clear_property_selection(&self) {
         if let Some(selection) = &self.selection {
             selection.handle.clear();
         }
-        self.apply_source_buffer();
+        self.reconcile_content_selection();
+    }
+
+    pub(super) fn materialize_logical_content(&mut self) {
+        let attr = &self.props.attr;
+        let mut buffer = self.buffer.borrow_mut();
+        self.flow.borrow_mut().restore_fallbacks(&mut buffer);
+        self.props
+            .content
+            .apply_text(&mut buffer, &attr.cosmic_attrs(), attr);
+        buffer.set_metrics(metrics(attr));
+        buffer.set_wrap(attr.wrap.to_cosmic());
+        {
+            let mut flow = self.flow.borrow_mut();
+            flow.inline_fallbacks = self.props.content.inline_fallbacks(&buffer);
+            flow.invalidate();
+        }
+        drop(buffer);
+        // Consume the old input before publishing selection changes. A callback may publish
+        // newer content or edit the buffer, and that notification/authority must survive.
         self.props.base.remove_dirty(Self::CONTENT_DIRTY);
+        self.content_authority.set(TextContentAuthority::Property);
         self.props
             .base
-            .add_dirty(Self::BUFFER_EDITED | Self::PAINT_DIRTY);
+            .add_dirty(Self::TEXT_DIRTY | Self::BUFFER_EDITED | Self::PAINT_DIRTY);
+        self.clear_property_selection();
+        // The handle needs characters before a font/layout context exists; typography stays dirty.
+    }
+
+    pub(super) fn materialize_property_content(
+        &mut self,
+        fonts: &mut FontSystem,
+    ) -> anyhow::Result<()> {
+        let styles = Styles::prepare(
+            &self.props.content,
+            &self.props.attr,
+            self.effective_line_height_rule(),
+            fonts,
+        )?;
+        let mut buffer = self.buffer.borrow_mut();
+        self.prepared_font =
+            Some(styles.apply(&mut buffer, &self.props.attr, Some(&self.props.content)));
+        self.flow.borrow_mut().inline_fallbacks = self.props.content.inline_fallbacks(&buffer);
+        drop(buffer);
+        self.content_authority.set(TextContentAuthority::Property);
+        Ok(())
+    }
+
+    pub(super) fn rebuild_style_content(&mut self, fonts: &mut FontSystem) -> anyhow::Result<()> {
+        let styles = match self.content_authority.get() {
+            TextContentAuthority::Property => Styles::prepare(
+                &self.props.content,
+                &self.props.attr,
+                self.effective_line_height_rule(),
+                fonts,
+            )?,
+            TextContentAuthority::Buffer => Styles::plain(&self.props.attr, fonts),
+        };
+        // Typography updates never re-concatenate or replace the authoritative characters.
+        self.prepared_font =
+            Some(styles.apply(&mut self.buffer.borrow_mut(), &self.props.attr, None));
+        Ok(())
     }
 }

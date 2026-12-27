@@ -2,7 +2,7 @@ use crate::{
     build::Widget,
     elements::build::WidgetInit,
     input::MouseButton,
-    interaction::keyboard::input::KeyInput,
+    interaction::{PointerDevice, keyboard::input::KeyInput},
     utils::async_executor::AsyncExecutor,
     window::{input_dispatch, window::WindowState},
 };
@@ -22,6 +22,7 @@ pub(super) fn click<W: Widget + WidgetInit + input_dispatch::PointerWidget + 'st
         position,
         button,
         state.modifiers_state,
+        PointerDevice::Mouse,
         async_executor,
     ) {
         return Err(crate::errors::TeardownErrors::with_cleanup(
@@ -35,6 +36,7 @@ pub(super) fn click<W: Widget + WidgetInit + input_dispatch::PointerWidget + 'st
         position,
         button,
         state.modifiers_state,
+        PointerDevice::Mouse,
         async_executor,
     )?;
     Ok(())
@@ -54,6 +56,7 @@ pub(super) fn drag<W: Widget + WidgetInit + input_dispatch::PointerWidget + 'sta
         from,
         MouseButton::Left,
         state.modifiers_state,
+        PointerDevice::Mouse,
         async_executor,
     ) {
         return Err(crate::errors::TeardownErrors::with_cleanup(
@@ -78,6 +81,7 @@ pub(super) fn drag<W: Widget + WidgetInit + input_dispatch::PointerWidget + 'sta
         to,
         MouseButton::Left,
         state.modifiers_state,
+        PointerDevice::Mouse,
         async_executor,
     )?;
     Ok(())

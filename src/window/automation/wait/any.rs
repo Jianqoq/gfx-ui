@@ -142,6 +142,7 @@ mod tests {
             idle: true,
             roots: vec![node.id],
             nodes: vec![node],
+            ..Default::default()
         };
         let targets = [
             AutomationWaitTarget::new(AutomationSelector::by_id("status")).value("Ready"),
@@ -158,6 +159,7 @@ mod tests {
             idle: true,
             roots: vec![node.id],
             nodes: vec![node],
+            ..Default::default()
         };
         let targets = [
             AutomationWaitTarget::new(AutomationSelector::by_role(SemanticRole::Label)),
@@ -174,6 +176,7 @@ mod tests {
             idle: true,
             roots: vec![node.id],
             nodes: vec![node.clone()],
+            ..Default::default()
         };
         let missing = [AutomationWaitTarget::new(AutomationSelector::by_id(
             "missing",
@@ -186,6 +189,7 @@ mod tests {
             idle: true,
             roots: vec![AutomationNodeId(1), duplicate.id],
             nodes: vec![snapshot.nodes[0].clone(), duplicate],
+            ..Default::default()
         };
         assert!(matches!(
             first_matching_target(

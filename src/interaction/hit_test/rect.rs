@@ -1,16 +1,13 @@
 use crate::{
-    elements::rect::{BorderRadiusMode, resolved_border_radius},
+    elements::rect::{BorderRadiusMode, Corners, resolved_border_radius},
     interaction::hit_test::shape::Shape,
     props::BorderRadius,
 };
 
 #[derive(Clone, Debug)]
 pub struct Rect {
-    x: f32,
-    y: f32,
-    width: f32,
-    height: f32,
-    border_radius: BorderRadius,
+    bounds: crate::rendering::backend::kurbo::Rect,
+    corners: Corners,
 }
 
 impl Rect {
@@ -26,52 +23,25 @@ impl Rect {
         crate::elements::geometry::finite(y, "hit rectangle.y")?;
         let border_radius = resolved_border_radius(radius, BorderRadiusMode::Fixed, width, height)?;
         Ok(Self {
-            x,
-            y,
-            width,
-            height,
-            border_radius,
+            bounds: crate::rendering::backend::kurbo::Rect::new(
+                f64::from(x),
+                f64::from(y),
+                f64::from(x) + f64::from(width),
+                f64::from(y) + f64::from(height),
+            ),
+            corners: Corners::new(border_radius, [1., 1.], f64::from(width), f64::from(height))?,
         })
     }
 }
 
 impl Shape for Rect {
     fn contains_point(&self, x: f32, y: f32) -> bool {
-        if self.width == 0.0 || self.height == 0.0 {
-            return false;
-        }
-        if !(f64::from(self.x)..=f64::from(self.x) + f64::from(self.width)).contains(&f64::from(x))
-            || !(f64::from(self.y)..=f64::from(self.y) + f64::from(self.height))
-                .contains(&f64::from(y))
-        {
-            return false;
-        }
-        // Authored f32 geometry can overflow/underflow intermediate f32 distances. Project and
-        // evaluate the SDF in f64, as the circle and spatial-region predicates already do.
-        let cx = f64::from(self.x) + f64::from(self.width) * 0.5;
-        let cy = f64::from(self.y) + f64::from(self.height) * 0.5;
-        let lx = f64::from(x) - cx;
-        let ly = f64::from(y) - cy;
-        let hx = f64::from(self.width) * 0.5;
-        let hy = f64::from(self.height) * 0.5;
-        let border_radius = self.border_radius;
-
-        let r = if lx >= 0.0 && ly <= 0.0 {
-            border_radius.top_right
-        } else if lx < 0.0 && ly <= 0.0 {
-            border_radius.top_left
-        } else if lx < 0.0 && ly > 0.0 {
-            border_radius.bottom_left
-        } else {
-            border_radius.bottom_right
-        };
-
-        let r = f64::from(r);
-        let qx = lx.abs() - hx + r;
-        let qy = ly.abs() - hy + r;
-        let dist = qx.max(0.0).hypot(qy.max(0.0)) + qx.min(0.0).max(qy.min(0.0)) - r;
-
-        dist <= 0.0
+        // Reuse the same per-corner silhouette as native Rect clips and projected hit shapes.
+        // Midpoint-quadrant SDF selection misses arcs that legitimately cross the midpoint.
+        self.corners.contains(
+            self.bounds,
+            crate::rendering::backend::kurbo::Point::new(f64::from(x), f64::from(y)),
+        )
     }
 }
 

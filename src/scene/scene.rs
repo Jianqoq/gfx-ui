@@ -9,12 +9,14 @@ use crate::input::CursorIcon;
 use crate::hit_test::result::BoxHitTestResult;
 use crate::interaction::component_event::{MouseMove, Wheel};
 use crate::layout::LayoutTree;
+use crate::layout::tree::{TabPosition, TabPositionHandle};
 use crate::layout::visibility::Visibility;
 use crate::window::platform_window::PlatformWindow;
 use crate::{
     build::Widget,
     core::event::BubbleFlags,
     interaction::{
+        PointerDevice,
         component_event::{
             AccessibilityFocusRequested, Activated, Blurred, Clicked, Deselected, DismissRequested,
             DragEnded, DragStarted, Dragging, FocusOrigin, Focused, Hovered, HoveredOut, MouseDown,
@@ -29,18 +31,24 @@ mod accessibility_focus;
 mod activation;
 #[cfg(all(test, target_os = "windows"))]
 mod cursor_tests;
+mod descendant_click;
 mod dismiss_scope;
 mod event_dispatch;
 mod focus;
 mod focus_scope;
 mod hover;
+mod modal_branch;
+mod paint_visibility;
 mod pointer;
 mod pointer_buttons;
+mod pointer_release_click;
 mod presentation;
 mod scroll;
 mod semantics;
+mod touch;
 mod transaction;
 
+pub(crate) use presentation::RetainedPresentation;
 use semantics::SemanticRecord;
 
 use dismiss_scope::DismissScope;
@@ -60,6 +68,13 @@ pub enum SceneEvent {
     MouseUp(MouseUp),
     MouseMove(MouseMove),
     Clicked(Clicked),
+    #[doc(hidden)]
+    DescendantClick {
+        clicked: Clicked,
+        activation: Activated,
+        scope_generation: u64,
+        pointer_hits: [ElementId; 2],
+    },
     Activated(Activated),
     AccessibilityFocusRequested(AccessibilityFocusRequested),
     DismissRequested(DismissRequested),
@@ -81,7 +96,9 @@ pub enum SceneEvent {
 impl SceneEvent {
     pub fn id(&self) -> Option<ElementId> {
         match self {
-            SceneEvent::Clicked(clicked) => Some(clicked.id),
+            SceneEvent::Clicked(clicked) | SceneEvent::DescendantClick { clicked, .. } => {
+                Some(clicked.id)
+            }
             SceneEvent::Activated(activated) => Some(activated.id),
             SceneEvent::AccessibilityFocusRequested(request) => Some(request.id),
             SceneEvent::DismissRequested(request) => Some(request.id),
@@ -120,6 +137,7 @@ pub struct DragState {
 struct MouseDownState {
     /// 按下时的组件ID
     component_id: Option<ElementId>,
+    click_origin: Option<descendant_click::ClickOrigin>,
     /// 按下时的鼠标位置
     x: f32,
     y: f32,
@@ -134,15 +152,31 @@ pub(crate) struct Flags {
 }
 
 impl Flags {
+    pub(crate) fn pointer_events(&self) -> crate::interaction::PointerEvents {
+        self.interaction_flags.get().pointer_events()
+    }
+
     #[inline]
     fn is_enabled(&self) -> bool {
         self.interaction_flags.get().is_enabled()
     }
 
     #[inline]
-    fn accepts(&self, interaction: Interaction) -> bool {
+    fn accepts_hover(&self) -> bool {
         let current = self.interaction_flags.get();
-        current.is_enabled() && self.visible.is_visible() && current.contains(interaction)
+        self.visible.is_visible()
+            && (current.keeps_hover_when_disabled()
+                || (current.is_enabled() && current.contains(Interaction::HOVERABLE)))
+    }
+
+    #[inline]
+    fn accepts(&self, interaction: Interaction) -> bool {
+        self.visible.is_visible() && self.accepts_enabled(interaction)
+    }
+
+    fn accepts_enabled(&self, interaction: Interaction) -> bool {
+        let current = self.interaction_flags.get();
+        current.is_enabled() && current.contains(interaction)
     }
 }
 
@@ -150,14 +184,26 @@ impl Flags {
 pub struct Scene {
     pub(crate) frame_callbacks: crate::frame::FrameCallbacks,
     pub(crate) pointer_observers: crate::interaction::observer::PointerObservers,
+    pub(crate) pointer_hit_observers: Option<crate::interaction::observer::PointerObservers>,
     pub(crate) pointer_button_observers: crate::interaction::observer::PointerButtonObservers,
+    pub(crate) pointer_release_observers:
+        Option<crate::interaction::observer::PointerButtonObservers>,
+    pub(crate) touch_observers: Option<crate::interaction::observer::TouchObservers>,
+    pub(crate) touch_sequence_observers: Option<crate::interaction::observer::TouchObservers>,
+    primary_touch: touch::PrimaryTouch,
+    touch_sequence: touch::TouchSequence,
     pub(crate) motion_hover: hover::motion::HoverGestures,
     pub(crate) keyboard_observers: Option<crate::interaction::observer::KeyboardObservers>,
     pointer_buttons: pointer_buttons::ButtonState,
+    pointer_modifiers: crate::input::ModifiersState,
+    pointer_device: PointerDevice,
     pending_pointer_buttons: VecDeque<pointer_buttons::ButtonTransition>,
     pub(crate) primary_click_suppressed: Cell<bool>,
     pub(crate) window_shared: crate::scene::window_shared::WindowShared,
     pub(crate) text_styles: crate::text_sys::style::TextStyleRegistry,
+    pub(crate) text_documents: crate::elements::text::TextDocumentRegistry,
+    pub(crate) text_underlines: crate::text_sys::decoration::UnderlineRegistry,
+    pub(crate) svg_styles: crate::elements::svg::SvgStyleRegistry,
     pub(crate) viewport_size: Option<(f32, f32)>,
     motion_viewport: Option<crate::var::StateCell<(f32, f32)>>,
     pub(crate) pixel_align: bool,
@@ -170,6 +216,11 @@ pub struct Scene {
     /// ElementId while independently owning portals. Runtime owners must register only on 0 -> 1
     /// and unregister on 1 -> 0 transitions; removing the element retires every collocated owner.
     portal_owners: FxHashMap<ElementId, usize>,
+    pub(crate) fractional_layout_batch: crate::rendering::FractionalLayoutBatch,
+    pub(crate) foreground_owners: crate::core::foreground::ForegroundOwners,
+    pub(crate) presented_foregrounds: Option<Rc<crate::core::foreground::ForegroundHits>>,
+    // Sparse declared modal branches; ordinary scenes allocate no branch storage.
+    modal_branches: FxHashSet<ElementId>,
     /// Window-local snapshot clock shared by every dynamic host in this scene.
     dynamic_mutation_epoch: Rc<Cell<u64>>,
     /// Exact count of submitted dynamic batches that have not entered a safe-phase traversal.
@@ -191,13 +242,17 @@ pub struct Scene {
 
     /// 当前聚焦的组件
     pub(crate) focused_component: Option<ElementId>,
+    pub(crate) window_focused: bool,
+
+    /// Authored position shared with layout edits. Focus ownership is committed separately.
+    tab_position: TabPositionHandle,
 
     /// Keyboard/programmatic focus is rendered visibly; pointer focus remains visually quiet.
     focus_visible: bool,
 
     /// Programmatic focus is committed after the current event and its bubbling complete.
     pending_focus_request: Option<FocusRequest>,
-    pending_activations: VecDeque<ElementId>,
+    pending_activations: VecDeque<activation::Request>,
 
     /// Hover exits caused by a modal boundary change share the deferred focus transaction. This
     /// keeps callbacks out of another active handler while guaranteeing they run before render.
@@ -211,7 +266,8 @@ pub struct Scene {
     focus_scopes: Vec<FocusScope>,
     scroll_parents: FxHashMap<ElementId, crate::scene::scroll::ScrollParent>,
     document_scroll_locks: FxHashSet<ElementId>,
-    presentation_only: FxHashSet<ElementId>,
+    presentation_only: FxHashMap<ElementId, RetainedPresentation>,
+    paint_hidden: FxHashSet<ElementId>,
 
     /// Non-modal transient roots ordered from the outermost to the active nested surface.
     dismiss_scopes: Vec<DismissScope>,
@@ -242,7 +298,9 @@ pub struct Scene {
     mouse_position: (f32, f32),
     pointer_position_known: bool,
     last_mouse_move_position: Option<(f32, f32)>,
-    pointer_hover_refresh_pending: bool,
+    pointer_hover_refresh_pending: Option<crate::interaction::observer::PointerHoverRefresh>,
+    pointer_boundary_target: Option<ElementId>,
+    pointer_layout_stamp: Option<([u64; 3], (f32, f32))>,
     pointer_input_blocked: bool,
     /// Leaf-to-root hit path from the most recent pointer event. Higher-level pointer
     /// transactions (drag/drop, reorder) must reuse this path so portals, clips, modal scopes,
@@ -262,20 +320,35 @@ impl Default for Scene {
         Self {
             frame_callbacks: crate::frame::FrameCallbacks::default(),
             pointer_observers: crate::interaction::observer::PointerObservers::default(),
+            pointer_hit_observers: None,
             pointer_button_observers: Default::default(),
+            pointer_release_observers: None,
+            touch_observers: None,
+            touch_sequence_observers: None,
+            primary_touch: Default::default(),
+            touch_sequence: Default::default(),
             motion_hover: Default::default(),
             keyboard_observers: None,
             primary_click_suppressed: Cell::new(false),
             pointer_buttons: Default::default(),
+            pointer_modifiers: crate::input::ModifiersState::empty(),
+            pointer_device: PointerDevice::Mouse,
             pending_pointer_buttons: Default::default(),
             window_shared: Default::default(),
             text_styles: Default::default(),
+            text_documents: Default::default(),
+            text_underlines: Default::default(),
+            svg_styles: Default::default(),
             viewport_size: None,
             motion_viewport: None,
             pixel_align: false,
             flags: FxHashMap::default(),
             semantic_records: FxHashMap::default(),
             portal_owners: FxHashMap::default(),
+            fractional_layout_batch: Default::default(),
+            foreground_owners: Default::default(),
+            presented_foregrounds: None,
+            modal_branches: FxHashSet::default(),
             dynamic_mutation_epoch: Rc::new(Cell::new(0)),
             pending_dynamic_mutations: Rc::new(Cell::new(0)),
             dynamic_mutation_submission_generation: Rc::new(Cell::new(0)),
@@ -294,6 +367,8 @@ impl Default for Scene {
             mouse_down_scope_generations: FxHashMap::default(),
             pointer_scope_generation: 0,
             focused_component: None,
+            window_focused: false,
+            tab_position: Default::default(),
             focus_visible: false,
             pending_focus_request: None,
             pending_activations: VecDeque::new(),
@@ -302,13 +377,16 @@ impl Default for Scene {
             focus_scopes: Vec::new(),
             scroll_parents: FxHashMap::default(),
             document_scroll_locks: FxHashSet::default(),
-            presentation_only: FxHashSet::default(),
+            presentation_only: FxHashMap::default(),
+            paint_hidden: FxHashSet::default(),
             dismiss_scopes: Vec::new(),
             space_activation_target: None,
             mouse_position: (0.0, 0.0),
             pointer_position_known: false,
             last_mouse_move_position: None,
-            pointer_hover_refresh_pending: false,
+            pointer_hover_refresh_pending: None,
+            pointer_boundary_target: None,
+            pointer_layout_stamp: None,
             pointer_input_blocked: false,
             pointer_hit_path: Vec::new(),
             drag_preview_source: Rc::new(Cell::new(None)),
@@ -428,6 +506,16 @@ impl Scene {
         !self.portal_owners.is_empty()
     }
 
+    pub(crate) fn hit_presented_tree<W: Widget>(
+        &self,
+        root: &W,
+        result: &mut BoxHitTestResult,
+        pos: (f32, f32),
+    ) -> crate::errors::Result<bool> {
+        result.set_presented_foregrounds(self.presented_foregrounds.clone());
+        root.hit_test_tree_with_portal_pass(result, pos, None, self.has_portal_owners())
+    }
+
     fn mouse_down_state(&self, button: MouseButton) -> Option<MouseDownState> {
         match button {
             MouseButton::Left => self.left_mouse_down_state,
@@ -485,13 +573,8 @@ impl Scene {
             ignored_preview_subtree(self.drag_state.is_some(), self.drag_preview_source.get())
                 .map(BoxHitTestResult::ignoring_subtree)
                 .unwrap_or_default();
-        result.include_disabled_cursor_hits();
-        root.hit_test_tree_with_portal_pass(
-            &mut result,
-            self.mouse_position,
-            None,
-            self.has_portal_owners(),
-        )?;
+        result.include_disabled_pointer_geometry();
+        self.hit_presented_tree(root, &mut result, self.mouse_position)?;
         self.pointer_input_blocked = result.input_blocked();
         let mut ids = Vec::new();
         let mut seen = FxHashSet::default();
@@ -577,6 +660,7 @@ impl Scene {
                 button,
                 Some(MouseDownState {
                     component_id: None,
+                    click_origin: None,
                     x: self.mouse_position.0,
                     y: self.mouse_position.1,
                     button,
@@ -594,18 +678,34 @@ impl Scene {
         layout_tree: &LayoutTree,
         hit_ids: &[ElementId],
     ) -> SceneEvent {
-        // Keep geometric ancestry for dismissal, but a disabled Auto cursor surface
+        // Keep geometric ancestry for dismissal, but a disabled pointer surface
         // cannot transfer focus or activate a clickable ancestor behind that surface.
         if self.pointer_input_blocked {
             self.set_mouse_down_state(
                 button,
                 Some(MouseDownState {
                     component_id: None,
+                    click_origin: None,
                     x: self.mouse_position.0,
                     y: self.mouse_position.1,
                     button,
                 }),
             );
+            // Native controls may suppress the click but still allow the press to blur.
+            if button == MouseButton::Left
+                && hit_ids
+                    .iter()
+                    .filter_map(|id| self.flags.get(id))
+                    .map(|flags| flags.interaction_flags.get())
+                    .find(|flags| !flags.is_enabled())
+                    .is_some_and(|flags| {
+                        flags.contains(Interaction::BLUR_ON_DISABLED_POINTER_PRESS)
+                    })
+            {
+                let mut events = Vec::new();
+                self.clear_pointer_focus(&mut events);
+                return SceneEvent::MultiEvent(events);
+            }
             return SceneEvent::None;
         }
         if button != MouseButton::Left {
@@ -615,6 +715,7 @@ impl Scene {
                 button,
                 Some(MouseDownState {
                     component_id: hit_component_id,
+                    click_origin: None,
                     x: self.mouse_position.0,
                     y: self.mouse_position.1,
                     button,
@@ -631,6 +732,9 @@ impl Scene {
             });
         }
 
+        let preserve_focus = hit_ids
+            .first()
+            .is_some_and(|hit| self.pointer_focus_is_preserved(layout_tree, *hit));
         let hit_component_id = self.first_hit_with(
             hit_ids,
             Interaction::PRESSABLE
@@ -639,11 +743,15 @@ impl Scene {
                 | Interaction::DRAGGABLE,
         );
         if let Some(id) = hit_component_id {
+            let click_origin = hit_ids
+                .first()
+                .and_then(|&leaf| self.descendant_click_origin(layout_tree, leaf));
             self.selected_component = Some(id);
             self.set_mouse_down_state(
                 MouseButton::Left,
                 Some(MouseDownState {
                     component_id: Some(id),
+                    click_origin,
                     x: self.mouse_position.0,
                     y: self.mouse_position.1,
                     button,
@@ -666,23 +774,27 @@ impl Scene {
             if top_flags.contains(Interaction::NATIVE_WINDOW_CHROME) {
                 self.request_native_window_drag();
             }
-            if top_flags.contains(Interaction::FOCUSABLE) {
+            if preserve_focus {
+                return SceneEvent::MultiEvent(events);
+            }
+            let focus_target = if top_flags.contains(Interaction::FOCUSABLE) {
+                Some(id)
+            } else {
+                click_origin.map(|origin| origin.receiver)
+            };
+            if let Some(target) = focus_target {
                 // A pointer-transparent surface may still contain focus independently. Deliver
                 // its outside press without moving focus through the restrictive boundary.
-                if self.focus_target_is_available(layout_tree, id) {
-                    events.extend(self.focus_events(layout_tree, id, false, FocusOrigin::Pointer));
+                if self.focus_target_is_available(layout_tree, target) {
+                    events.extend(self.focus_events(
+                        layout_tree,
+                        target,
+                        false,
+                        FocusOrigin::Pointer,
+                    ));
                 }
             } else if !top_flags.contains(Interaction::FOCUS_PRESERVING) {
-                if let Some(old_id) = self.replace_focused_component(None) {
-                    events.push(SceneEvent::Blurred(Blurred {
-                        id: old_id,
-                        x: self.mouse_position.0,
-                        y: self.mouse_position.1,
-                    }));
-                }
-                if let Some(old_id) = self.selected_component.take() {
-                    events.push(SceneEvent::Deselected(Deselected { id: old_id }));
-                }
+                self.clear_pointer_focus(&mut events);
             }
 
             return SceneEvent::MultiEvent(events);
@@ -692,16 +804,22 @@ impl Scene {
             MouseButton::Left,
             Some(MouseDownState {
                 component_id: None,
+                click_origin: None,
                 x: self.mouse_position.0,
                 y: self.mouse_position.1,
                 button,
             }),
         );
 
-        if self.active_focus_scope_root(layout_tree).is_some() {
+        if preserve_focus || self.active_focus_scope_root(layout_tree).is_some() {
             return SceneEvent::None;
         }
-        let mut events = vec![];
+        let mut events = Vec::new();
+        self.clear_pointer_focus(&mut events);
+        SceneEvent::MultiEvent(events)
+    }
+
+    fn clear_pointer_focus(&mut self, events: &mut Vec<SceneEvent>) {
         if let Some(id) = self.replace_focused_component(None) {
             events.push(SceneEvent::Blurred(Blurred {
                 id,
@@ -712,7 +830,6 @@ impl Scene {
         if let Some(id) = self.selected_component.take() {
             events.push(SceneEvent::Deselected(Deselected { id }));
         }
-        SceneEvent::MultiEvent(events)
     }
 
     fn handle_pointer_release(
@@ -736,7 +853,7 @@ impl Scene {
         } else {
             None
         };
-        let release = self.handle_mouse_up(button, modifiers, hit_ids);
+        let release = self.handle_mouse_up(button, modifiers, hit_ids, Some(tree));
         let Some(dismissal) = dismissal else {
             return release;
         };
@@ -748,7 +865,12 @@ impl Scene {
         if self.outside_dismiss_consumes_pointer(tree) {
             // MouseUp still clears pressed visuals; only click/activation are consumed.
             events.retain(|event| {
-                !matches!(event, SceneEvent::Clicked(_) | SceneEvent::Activated(_))
+                !matches!(
+                    event,
+                    SceneEvent::Clicked(_)
+                        | SceneEvent::DescendantClick { .. }
+                        | SceneEvent::Activated(_)
+                )
             });
         }
         events.insert(0, dismissal);
@@ -766,8 +888,8 @@ impl Scene {
         need: Interaction,
     ) -> crate::errors::Result<Option<ElementId>> {
         let mut result = BoxHitTestResult::new();
-        result.include_disabled_cursor_hits();
-        root.hit_test_tree_with_portal_pass(&mut result, position, None, self.has_portal_owners())?;
+        result.include_disabled_pointer_geometry();
+        self.hit_presented_tree(root, &mut result, position)?;
         if result.input_blocked() {
             return Ok(None);
         }
@@ -798,6 +920,7 @@ impl Scene {
         let routed = self.handle_mouse_event_with_root_and_modifiers(
             event,
             crate::input::ModifiersState::empty(),
+            PointerDevice::Mouse,
             layout_tree,
             window,
             root,
@@ -812,10 +935,12 @@ impl Scene {
         &mut self,
         event: MouseEvent,
         modifiers: crate::input::ModifiersState,
+        device: PointerDevice,
         layout_tree: &LayoutTree,
         window: &PlatformWindow,
         root: &W,
     ) -> crate::errors::Result<SceneEvent> {
+        self.record_pointer_input(&event, modifiers, device);
         if matches!(
             event,
             MouseEvent::Up {
@@ -829,16 +954,12 @@ impl Scene {
         // Pointer handlers may change hit geometry in their resulting frame. Coalesce a real
         // post-layout hit test without another Move/drag; primary drag capture keeps its hover
         // policy until release. In particular, a Right-only Slider gesture is no longer captured.
-        let primary_captured = self
-            .mouse_down_state(MouseButton::Left)
-            .and_then(|press| press.component_id)
-            .is_some_and(|owner| {
-                self.accepts_interaction(layout_tree, owner, Interaction::DRAGGABLE)
-            });
-        if matches!(event, MouseEvent::Down { .. } | MouseEvent::Up { .. }) || !primary_captured {
-            self.pointer_hover_refresh_pending = true;
+        if matches!(event, MouseEvent::Down { .. } | MouseEvent::Up { .. }) {
+            self.request_pointer_boundary_refresh();
+        } else if !self.primary_drag_has_pointer_capture(layout_tree) {
+            self.request_pointer_hover_refresh();
         }
-        let button_change = self.pointer_buttons.observe(&event);
+        let button_change = self.pointer_buttons.observe(&event, device);
         // A failed new geometry query must never expose the previous event's hit target.
         self.pointer_hit_path.clear();
         let hit_result = self.hit_path_ids(layout_tree, window, root);
@@ -849,11 +970,14 @@ impl Scene {
                     .as_ref()
                     .ok()
                     .and_then(|ids| ids.first().copied()),
+                Some(device),
             );
         }
         let hit_ids = hit_result?;
         self.pointer_hit_path.clone_from(&hit_ids);
-        if !matches!(event, MouseEvent::Move) {
+        if matches!(event, MouseEvent::Move) {
+            self.pointer_boundary_target = self.pointer_target();
+        } else {
             self.reconcile_motion_hover(layout_tree);
         }
         if matches!(
@@ -895,6 +1019,24 @@ impl Scene {
         Ok(SceneEvent::None)
     }
 
+    pub(crate) fn current_pointer<'a>(
+        &'a self,
+        tree: &'a LayoutTree,
+    ) -> crate::interaction::WindowPointer<'a> {
+        crate::interaction::WindowPointer::new(
+            self.pointer_position(),
+            self.pointer_target(),
+            tree,
+            self.held_pointer_buttons(),
+            self.pointer_modifiers,
+        )
+        .with_device(self.pointer_device)
+    }
+
+    pub(crate) fn pointer_device(&self) -> PointerDevice {
+        self.pointer_device
+    }
+
     pub(crate) fn pointer_target(&self) -> Option<ElementId> {
         self.pointer_hit_path.first().copied()
     }
@@ -929,7 +1071,9 @@ impl Scene {
         id: ElementId,
         interaction: Interaction,
     ) -> bool {
-        self.is_in_active_pointer_scope(tree, id)
+        // An explicitly visible descendant may still scroll its hidden ancestor.
+        (self.is_paint_visible(id) || interaction == Interaction::SCROLLABLE)
+            && self.is_in_active_pointer_scope(tree, id)
             && (!interaction.contains(Interaction::SCROLLABLE | Interaction::SEMANTIC_SCROLLABLE)
                 || self.scroll_input_allowed(tree, id))
             && self
@@ -949,6 +1093,11 @@ impl Scene {
         interaction_flags: Rc<Cell<Interaction>>,
         visible: Visibility,
     ) {
+        if interaction_flags.get().contains(Interaction::MODAL_BRANCH) {
+            self.modal_branches.insert(id);
+        } else if !self.modal_branches.is_empty() {
+            self.modal_branches.remove(&id);
+        }
         self.flags.insert(
             id,
             Flags {
@@ -995,7 +1144,9 @@ impl Scene {
     pub fn remove_component(&mut self, id: ElementId) {
         self.motion_hover.remove(id);
         self.presentation_only.remove(&id);
+        self.paint_hidden.remove(&id);
         self.flags.remove(&id);
+        self.modal_branches.remove(&id);
         if self
             .hover_cursor_override
             .is_some_and(|(_, owner)| owner == id)
@@ -1006,6 +1157,7 @@ impl Scene {
         self.document_scroll_locks.remove(&id);
         self.semantic_records.remove(&id);
         self.portal_owners.remove(&id);
+        self.foreground_owners.remove(id);
         self.remove_focus_scope_component(id);
         self.remove_dismiss_scope_component(id);
         match &mut self.pending_focus_request {
@@ -1025,8 +1177,17 @@ impl Scene {
         if self.selected_component == Some(id) {
             self.selected_component = None;
         }
+        let position = self
+            .tab_position
+            .get()
+            .filter(|position| position.container() != id);
         if self.focused_component == Some(id) {
             self.replace_focused_component(None);
+            // Layout retires the subtree before Scene clears the actual focus owner.
+            self.tab_position
+                .set(position.filter(|position| matches!(position, TabPosition::Between { .. })));
+        } else {
+            self.tab_position.set(position);
         }
         self.hovered_components
             .retain(|element_id| *element_id != id);
@@ -1120,6 +1281,61 @@ mod tests {
     }
 
     #[test]
+    fn programmatic_only_focus_preserves_pointer_focus_and_authored_tab_policy() {
+        use crate::{input::ModifiersState, interaction::FocusPolicy};
+
+        let mut tree = LayoutTree::default();
+        let [root, before, control, child, after] =
+            std::array::from_fn(|_| tree.new_leaf(Default::default()).unwrap());
+        tree.set_children(root, &[before, control, after]).unwrap();
+        tree.set_children(control, &[child]).unwrap();
+        let mut scene = Scene::default();
+        register(&mut scene, root, Interaction::NONE);
+        scene.set_focus_root(root);
+        let focusable = Interaction::FOCUSABLE | Interaction::PRESSABLE;
+        for id in [before, control, after] {
+            register(&mut scene, id, focusable);
+        }
+        register(&mut scene, child, Interaction::CLICKABLE);
+        let flags = scene.flags[&control].interaction_flags.clone();
+        let mut control_flags = flags.get();
+        control_flags.set_focus_policy(FocusPolicy::ProgrammaticOnly);
+        flags.set(control_flags);
+
+        scene.set_focused_state(before, true);
+        scene.handle_pointer_press(
+            MouseButton::Left,
+            ModifiersState::empty(),
+            &tree,
+            &[control],
+        );
+        assert_eq!(scene.focused_component, Some(before));
+        let event = scene.handle_pointer_press(
+            MouseButton::Left,
+            ModifiersState::empty(),
+            &tree,
+            &[child, control],
+        );
+        assert!(matches!(event, SceneEvent::MultiEvent(events)
+            if matches!(events.as_slice(), [SceneEvent::MouseDown(event)] if event.id == child)));
+        assert_eq!(scene.focused_component, Some(before));
+
+        assert!(scene.request_focus_with_visibility(&tree, control, true));
+        assert!(scene.take_pending_focus_event(&tree).is_some());
+        assert_eq!(scene.focused_component, Some(control));
+        scene.move_focus(&tree, root, false).unwrap();
+        assert_eq!(scene.focused_component, Some(after));
+        scene.move_focus(&tree, root, true).unwrap();
+        assert_eq!(scene.focused_component, Some(before));
+
+        control_flags.set(Interaction::SKIP_TAB, true);
+        control_flags.set_focus_policy(FocusPolicy::Default);
+        flags.set(control_flags);
+        scene.move_focus(&tree, root, false).unwrap();
+        assert_eq!(scene.focused_component, Some(after));
+    }
+
+    #[test]
     fn committed_hover_refresh_enters_a_moved_thumb_without_pointer_motion() {
         let mut scene = Scene::default();
         let thumb = make_id(600);
@@ -1164,6 +1380,54 @@ mod tests {
     }
 
     #[test]
+    fn disabled_visual_hover_keeps_native_input_unavailable() {
+        let mut scene = Scene::default();
+        let id = make_id(603);
+        register_enabled(
+            &mut scene,
+            id,
+            Interaction::HOVERABLE
+                | Interaction::MOUSE_MOVE
+                | Interaction::CLICKABLE
+                | Interaction::ACTIVATABLE
+                | Interaction::FOCUSABLE
+                | Interaction::HOVER_WHEN_DISABLED,
+            false,
+        );
+        scene.set_mouse_position((20., 12.));
+        scene.pointer_input_blocked = true;
+        let tree = LayoutTree::default();
+        // A disabled native button can drive a hover paint selector. Movement and
+        // activation still follow the disabled control's ordinary availability gate.
+        assert_eq!(
+            scene.reconcile_hover(&tree, &[id], Some((3., 4.))),
+            SceneEvent::MultiEvent(vec![SceneEvent::Hovered(Hovered { id, x: 20., y: 12. })])
+        );
+        for interaction in [
+            Interaction::CLICKABLE,
+            Interaction::ACTIVATABLE,
+            Interaction::FOCUSABLE,
+        ] {
+            assert!(!scene.flags.get(&id).unwrap().accepts(interaction));
+            assert_eq!(scene.first_hit_with(&[id], interaction), None);
+        }
+        assert_eq!(
+            scene.reconcile_hover(&tree, &[id], Some((2., 1.))),
+            SceneEvent::None
+        );
+        scene
+            .flags
+            .get(&id)
+            .unwrap()
+            .interaction_flags
+            .set(Interaction::DISABLED | Interaction::HOVERABLE);
+        assert_eq!(
+            scene.reconcile_hover(&tree, &[id], None),
+            SceneEvent::HoveredOut(HoveredOut { id, x: 20., y: 12. })
+        );
+    }
+
+    #[test]
     fn hover_refresh_excludes_disabled_targets_and_preserves_press_ownership() {
         let mut scene = Scene::default();
         let thumb = make_id(601);
@@ -1173,6 +1437,7 @@ mod tests {
             MouseButton::Left,
             Some(MouseDownState {
                 component_id: Some(track),
+                click_origin: None,
                 x: 75.0,
                 y: 8.0,
                 button: MouseButton::Left,
@@ -1189,9 +1454,9 @@ mod tests {
                 .component_id,
             Some(track)
         );
-        scene.pointer_hover_refresh_pending = true;
+        scene.request_pointer_hover_refresh();
         scene.cancel_input_transactions();
-        assert!(!scene.pointer_hover_refresh_pending);
+        assert!(scene.pointer_hover_refresh_pending.is_none());
     }
 
     #[test]
@@ -1250,6 +1515,7 @@ mod tests {
             MouseButton::Left,
             Some(MouseDownState {
                 component_id: Some(button),
+                click_origin: None,
                 x: 10.0,
                 y: 10.0,
                 button: MouseButton::Left,
@@ -1285,6 +1551,7 @@ mod tests {
                     pressed,
                     Some(MouseDownState {
                         component_id: Some(button),
+                        click_origin: None,
                         x: 1.0,
                         y: 2.0,
                         button: pressed,
@@ -1356,6 +1623,7 @@ mod tests {
             MouseButton::Left,
             Some(MouseDownState {
                 component_id: Some(button),
+                click_origin: None,
                 x: 4.0,
                 y: 5.0,
                 button: MouseButton::Left,
@@ -1366,6 +1634,7 @@ mod tests {
             MouseButton::Left,
             crate::input::ModifiersState::empty(),
             &[button],
+            None,
         );
 
         assert!(matches!(event, SceneEvent::MouseUp(_)));
@@ -1384,6 +1653,7 @@ mod tests {
             MouseButton::Left,
             Some(MouseDownState {
                 component_id: Some(button),
+                click_origin: None,
                 x: 4.0,
                 y: 5.0,
                 button: MouseButton::Left,
@@ -1394,6 +1664,7 @@ mod tests {
             MouseButton::Left,
             crate::input::ModifiersState::empty(),
             &[button],
+            None,
         ) else {
             panic!("release and activation must be dispatched as one ordered transaction");
         };
@@ -1420,6 +1691,7 @@ mod tests {
             MouseButton::Left,
             Some(MouseDownState {
                 component_id: Some(target),
+                click_origin: None,
                 x: 4.0,
                 y: 5.0,
                 button: MouseButton::Left,
@@ -1432,6 +1704,7 @@ mod tests {
                 MouseButton::Left,
                 crate::input::ModifiersState::empty(),
                 &[target],
+                None,
             ),
             SceneEvent::MultiEvent(vec![
                 SceneEvent::MouseUp(MouseUp {
@@ -1468,6 +1741,7 @@ mod tests {
             MouseButton::Right,
             Some(MouseDownState {
                 component_id: Some(button),
+                click_origin: None,
                 x: 4.0,
                 y: 5.0,
                 button: MouseButton::Right,
@@ -1479,6 +1753,7 @@ mod tests {
                 MouseButton::Right,
                 crate::input::ModifiersState::empty(),
                 &[button],
+                None,
             ),
             SceneEvent::MouseUp(MouseUp {
                 button: MouseButton::Right,
@@ -1520,6 +1795,7 @@ mod tests {
             MouseButton::Left,
             Some(MouseDownState {
                 component_id: Some(target),
+                click_origin: None,
                 x: 4.0,
                 y: 5.0,
                 button: MouseButton::Left,
@@ -1527,7 +1803,7 @@ mod tests {
         );
         let modifiers = crate::input::ModifiersState::CONTROL;
         let SceneEvent::MultiEvent(events) =
-            scene.handle_mouse_up(MouseButton::Left, modifiers, &[target])
+            scene.handle_mouse_up(MouseButton::Left, modifiers, &[target], None)
         else {
             panic!("pointer release did not emit its complete event transaction");
         };
@@ -1598,18 +1874,21 @@ mod tests {
         register(&mut scene, id, Interaction::PRESSABLE);
         scene.left_mouse_down_state = Some(MouseDownState {
             component_id: Some(id),
+            click_origin: None,
             x: 10.0,
             y: 10.0,
             button: MouseButton::Left,
         });
         scene.right_mouse_down_state = Some(MouseDownState {
             component_id: Some(id),
+            click_origin: None,
             x: 11.0,
             y: 11.0,
             button: MouseButton::Right,
         });
         scene.wheel_mouse_down_state = Some(MouseDownState {
             component_id: Some(id),
+            click_origin: None,
             x: 12.0,
             y: 12.0,
             button: MouseButton::Middle,
@@ -1641,18 +1920,21 @@ mod tests {
         register(&mut scene, id_b, Interaction::PRESSABLE);
         scene.left_mouse_down_state = Some(MouseDownState {
             component_id: Some(id_a),
+            click_origin: None,
             x: 5.0,
             y: 5.0,
             button: MouseButton::Left,
         });
         scene.right_mouse_down_state = Some(MouseDownState {
             component_id: Some(id_a),
+            click_origin: None,
             x: 6.0,
             y: 6.0,
             button: MouseButton::Right,
         });
         scene.wheel_mouse_down_state = Some(MouseDownState {
             component_id: Some(id_a),
+            click_origin: None,
             x: 7.0,
             y: 7.0,
             button: MouseButton::Middle,
@@ -1682,6 +1964,7 @@ mod tests {
             MouseButton::Left,
             Some(MouseDownState {
                 component_id: Some(make_id(20)),
+                click_origin: None,
                 x: 1.0,
                 y: 2.0,
                 button: MouseButton::Left,
@@ -1691,6 +1974,7 @@ mod tests {
             MouseButton::Right,
             Some(MouseDownState {
                 component_id: Some(make_id(21)),
+                click_origin: None,
                 x: 3.0,
                 y: 4.0,
                 button: MouseButton::Right,
@@ -1700,6 +1984,7 @@ mod tests {
             MouseButton::Middle,
             Some(MouseDownState {
                 component_id: Some(make_id(22)),
+                click_origin: None,
                 x: 5.0,
                 y: 6.0,
                 button: MouseButton::Middle,
@@ -1709,6 +1994,7 @@ mod tests {
             MouseButton::Back,
             Some(MouseDownState {
                 component_id: Some(make_id(23)),
+                click_origin: None,
                 x: 7.0,
                 y: 8.0,
                 button: MouseButton::Back,
@@ -1750,6 +2036,7 @@ mod tests {
             MouseButton::Forward,
             Some(MouseDownState {
                 component_id: Some(id),
+                click_origin: None,
                 x: 1.0,
                 y: 2.0,
                 button: MouseButton::Forward,
@@ -1777,6 +2064,7 @@ mod tests {
         // read start position from mouse_down_state, not from mouse_position.
         let mouse_down_state = Some(MouseDownState {
             component_id: Some(make_id(5)),
+            click_origin: None,
             x: press_x,
             y: press_y,
             button: MouseButton::Left,
@@ -1806,6 +2094,7 @@ mod tests {
             MouseButton::Left,
             Some(MouseDownState {
                 component_id: Some(target),
+                click_origin: None,
                 x: 10.0,
                 y: 20.0,
                 button: MouseButton::Left,
@@ -1840,6 +2129,7 @@ mod tests {
             MouseButton::Left,
             Some(MouseDownState {
                 component_id: Some(target),
+                click_origin: None,
                 x: 10.0,
                 y: 20.0,
                 button: MouseButton::Left,
@@ -1860,6 +2150,7 @@ mod tests {
             MouseButton::Right,
             crate::input::ModifiersState::empty(),
             &[],
+            None,
         );
         assert_eq!(scene.drag_cursor_override, Some(CursorIcon::Grabbing));
 
@@ -1867,6 +2158,7 @@ mod tests {
             MouseButton::Left,
             crate::input::ModifiersState::empty(),
             &[],
+            None,
         );
         assert_eq!(scene.drag_cursor_override, None);
         assert!(matches!(
@@ -1899,6 +2191,7 @@ mod tests {
             MouseButton::Left,
             Some(MouseDownState {
                 component_id: Some(background),
+                click_origin: None,
                 x: 10.0,
                 y: 20.0,
                 button: MouseButton::Left,
@@ -1941,6 +2234,7 @@ mod tests {
                 MouseButton::Left,
                 crate::input::ModifiersState::empty(),
                 &[dialog],
+                None,
             ),
             SceneEvent::None
         );
@@ -1963,6 +2257,7 @@ mod tests {
             MouseButton::Left,
             Some(MouseDownState {
                 component_id: Some(background),
+                click_origin: None,
                 x: 10.0,
                 y: 20.0,
                 button: MouseButton::Left,
@@ -1987,6 +2282,7 @@ mod tests {
                 MouseButton::Left,
                 crate::input::ModifiersState::empty(),
                 &[background],
+                None,
             ),
             SceneEvent::None
         );
@@ -2007,6 +2303,7 @@ mod tests {
             MouseButton::Left,
             Some(MouseDownState {
                 component_id: Some(button),
+                click_origin: None,
                 x: 10.0,
                 y: 20.0,
                 button: MouseButton::Left,
@@ -2027,6 +2324,7 @@ mod tests {
                 MouseButton::Left,
                 crate::input::ModifiersState::empty(),
                 &[button],
+                None,
             ),
             SceneEvent::MultiEvent(events)
                 if matches!(events.as_slice(), [
@@ -2069,13 +2367,14 @@ mod tests {
                     button,
                     Some(MouseDownState {
                         component_id: Some(id),
+                        click_origin: None,
                         x: 1.,
                         y: 2.,
                         button,
                     }),
                 );
                 scene.set_mouse_position((10., 20.));
-                scene.handle_mouse_up(button, modifiers, &[])
+                scene.handle_mouse_up(button, modifiers, &[], None)
             };
             assert_ne!(
                 release(crate::input::ModifiersState::SHIFT),
@@ -2095,6 +2394,7 @@ mod tests {
                     button,
                     Some(MouseDownState {
                         component_id: Some(id),
+                        click_origin: None,
                         x: 1.,
                         y: 2.,
                         button,
@@ -2104,7 +2404,7 @@ mod tests {
                 scene
             };
             let release =
-                pressed().handle_mouse_up(button, crate::input::ModifiersState::empty(), &[]);
+                pressed().handle_mouse_up(button, crate::input::ModifiersState::empty(), &[], None);
             let cancel = pressed().cancel_mouse_press(button);
             assert_ne!(
                 release, cancel,

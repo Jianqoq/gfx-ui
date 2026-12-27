@@ -92,11 +92,12 @@ fn collect_nodes(
     depth: usize,
     nodes: &mut Vec<LayoutNode>,
 ) -> anyhow::Result<()> {
-    if !tree.get_visible(id)? {
+    let node = tree.node(id)?;
+    if !node.is_visible() {
         return Ok(());
     }
-    let layout = tree.layout(id)?;
-    let y = parent_y + layout.location.y;
+    let layout = node.layout();
+    let y = parent_y + node.location_in_parent().y;
     nodes.push(LayoutNode {
         id,
         y,

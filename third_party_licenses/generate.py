@@ -28,7 +28,7 @@ SUPPLEMENTS = {
     "objc2-foundation 0.3.2": "objc2.txt",
     "clipboard-win 5.4.1": "boost.txt",
     "harfrust 0.5.2": "harfrust.txt",
-    "taffy 0.15.0": "taffy.txt",
+    "taffy 0.15.1": "taffy.txt",
 }
 
 

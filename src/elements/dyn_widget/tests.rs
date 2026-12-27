@@ -765,6 +765,49 @@ fn rejected_index_operation_preserves_the_previous_committed_order() {
 }
 
 #[test]
+fn a_rejected_dynamic_batch_does_not_rebase_the_tab_position() {
+    use crate::layout::tree::TabPosition;
+
+    crate::testing::with_build_context(|context| {
+        let mut host = DynChildren::build(context).unwrap();
+        let handle = host.handle();
+        handle.push::<Rect>().unwrap();
+        let (moving, _) = handle.push::<Rect>().unwrap();
+        handle.push::<Rect>().unwrap();
+        run_before_layout(host.as_mut(), context).unwrap();
+
+        let parent = Widget::id(host.as_ref());
+        let children = context.tree.children(parent).unwrap();
+        let original = Some(TabPosition::At(children[1]));
+        let position = Rc::new(Cell::new(original));
+        context.tree.track_tab_position(&position);
+
+        let mut rejected = handle.batch();
+        rejected.move_child(moving, 2).unwrap();
+        rejected.insert::<Rect>(0).unwrap();
+        rejected.insert::<Rect>(5).unwrap();
+        let ticket = handle.submit(rejected).unwrap();
+        assert!(run_before_layout(host.as_mut(), context).is_err());
+        assert!(matches!(
+            ticket.outcome(),
+            DynMutationOutcome::Rejected { .. }
+        ));
+        assert_eq!(context.tree.children(parent).unwrap(), children);
+        assert_eq!(position.get(), original);
+
+        let mut accepted = handle.batch();
+        accepted.move_child(moving, 2).unwrap();
+        accepted.insert::<Rect>(0).unwrap();
+        handle.submit(accepted).unwrap();
+        run_before_layout(host.as_mut(), context).unwrap();
+        assert_eq!(
+            position.get(),
+            Some(TabPosition::Between { parent, offset: 2 })
+        );
+    });
+}
+
+#[test]
 fn queued_batches_can_depend_on_reserved_ids_and_reject_dependents_after_failure() {
     crate::testing::with_build_context(|context| {
         let mut success = DynChildren::build(context).unwrap();
@@ -1430,3 +1473,45 @@ fn dynamic_hosts_accept_group_opacity_without_an_extra_layout_root() {
 }
 
 mod alias_overflow;
+
+mod static_range;
+
+#[test]
+fn positioned_children_share_the_zero_layer_with_an_ordered_decoration_boundary() {
+    crate::testing::with_build_context(|context| {
+        let mut host = DynChildren::build(context).unwrap();
+        let mut by_authored_position = Vec::new();
+        for (layer, positioned) in [(0, true), (0, false), (1, false), (-1, true), (0, true)] {
+            let (id, _) = host
+                .handle()
+                .push_with::<Rect, _>(move |child, _| {
+                    child.paint_layer(layer).positioned_paint(positioned);
+                    Ok(())
+                })
+                .unwrap();
+            by_authored_position.push(id);
+        }
+        run_before_layout(host.as_mut(), context).unwrap();
+        let authored = host.child_ids().collect::<Vec<_>>();
+        assert_eq!(authored, by_authored_position);
+        let element = |index: usize| host.host.children[index].root_id();
+        let expected = [
+            (element(3), ChildPaintPhase::BeforeDecoration),
+            (element(1), ChildPaintPhase::BeforeDecoration),
+            (element(0), ChildPaintPhase::AfterDecoration),
+            (element(4), ChildPaintPhase::AfterDecoration),
+            (element(2), ChildPaintPhase::AfterDecoration),
+        ];
+        let mut visit = Vec::new();
+        assert!(
+            host.host
+                .for_each_paint_child_mut(|child| {
+                    visit.push((child.id(), ChildPaintPhase::for_order(child.paint_order())));
+                    Recording::Continue(())
+                })
+                .is_continue()
+        );
+        assert_eq!(visit, expected);
+        assert_eq!(host.child_ids().collect::<Vec<_>>(), authored);
+    });
+}

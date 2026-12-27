@@ -1,4 +1,5 @@
 use crate::motion::Ease;
+use peniko::kurbo::Vec2;
 use std::{cell::Cell, rc::Rc, time::Duration};
 
 #[cfg(target_os = "macos")]
@@ -15,8 +16,8 @@ use crate::{
     build::BuildContext,
     command::{CommandCatalog, CommandId, CommandSource, Keymap},
     core::id::ElementId,
-    input::CursorIcon,
-    interaction::component_event::MouseDown,
+    input::{CursorIcon, KeyInput},
+    interaction::component_event::{Activated, Clicked, MouseDown},
     layout::LayoutTree,
     message::MessageSender,
     motion::binding::{
@@ -81,8 +82,96 @@ pub struct EventCtx<'a, Event> {
     pub(crate) window: &'a PlatformWindow,
     pub event: Event,
     pub(crate) remaining_scroll_delta: (f32, f32),
+    pub(crate) focus_reveal_translation: Vec2,
+    pub(crate) click_propagation_stopped: bool,
+    pub(crate) keyboard_activation_prevented: bool,
+    pub(crate) activation_cancellation: ActivationCancellation,
+    pub(crate) release_click_device: Option<crate::interaction::PointerDevice>,
     pub(crate) async_executor: &'a AsyncExecutor,
     pub(crate) redraw_signal: &'a Rc<Cell<bool>>,
+}
+
+impl EventCtx<'_, Clicked> {
+    /// Prevent this click from reaching ancestor handlers and ancestor pointer activation.
+    /// Other handlers on the same element still run.
+    pub fn stop_propagation(&mut self) {
+        self.click_propagation_stopped = true;
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct ActivationCancellation {
+    pub(crate) default_prevented: bool,
+    component_action_prevented: bool,
+}
+
+impl EventCtx<'_, Activated> {
+    /// The device attached to the native button release for this activation. Keyboard,
+    /// accessibility and application activations have no matching pointer release.
+    pub fn pointer_device(&self) -> Option<crate::interaction::PointerDevice> {
+        self.release_click_device
+            .or_else(|| self.scene.activation_pointer_device(self.event.source))
+    }
+
+    /// Whether a button observer requested this click to complete a recognized release gesture.
+    pub fn is_pointer_release_click(&self) -> bool {
+        self.release_click_device.is_some()
+    }
+
+    /// Cancel the control's default action while leaving activation callbacks running.
+    pub fn prevent_default(&mut self) {
+        self.activation_cancellation.prevent_default();
+    }
+
+    /// Whether the activation's default action has been canceled.
+    pub fn default_prevented(&self) -> bool {
+        self.activation_cancellation.default_prevented
+    }
+
+    /// Suppress component callbacks that opt into authored cancellation on this target.
+    /// This does not cancel the native default action or route to other targets.
+    pub fn prevent_component_action(&mut self) {
+        self.activation_cancellation.prevent_component_action();
+    }
+
+    /// Whether a preceding callback on this target suppressed the component action.
+    pub fn component_action_prevented(&self) -> bool {
+        self.activation_cancellation.component_action_prevented
+    }
+}
+
+impl ActivationCancellation {
+    fn prevent_default(&mut self) {
+        self.default_prevented = true;
+    }
+
+    fn prevent_component_action(&mut self) {
+        self.component_action_prevented = true;
+    }
+}
+
+impl EventCtx<'_, KeyInput> {
+    /// Suppress semantic activation caused by this keyboard event. Other raw handlers still run.
+    /// A prevented repeat leaves a Space press previously accepted for the same owner intact.
+    pub fn prevent_keyboard_activation(&mut self) {
+        self.keyboard_activation_prevented = true;
+    }
+
+    /// Run an explicitly bound component callback for this focused key event.
+    /// The caller chooses the key and phase. Ordinary target callbacks and the activation default
+    /// are outside this route, and cancellation by an earlier raw key handler is respected.
+    pub fn run_keyboard_component_action(
+        &mut self,
+        owner: ElementId,
+        action: impl FnOnce(&mut EventCtx<Activated>) -> anyhow::Result<()>,
+    ) -> anyhow::Result<()> {
+        if !self.keyboard_activation_prevented
+            && let Some(event) = self.scene.keyboard_component_activation(self.tree, owner)
+        {
+            action(&mut self.reborrow(event))?;
+        }
+        Ok(())
+    }
 }
 
 impl<'a, Event> EventCtx<'a, Event> {
@@ -101,6 +190,11 @@ impl<'a, Event> EventCtx<'a, Event> {
             window: self.window,
             event,
             remaining_scroll_delta: (0.0, 0.0),
+            focus_reveal_translation: Vec2::ZERO,
+            click_propagation_stopped: false,
+            keyboard_activation_prevented: false,
+            activation_cancellation: ActivationCancellation::default(),
+            release_click_device: None,
             async_executor: self.async_executor,
             redraw_signal: self.redraw_signal,
         }
@@ -238,8 +332,15 @@ impl<'a, Event> EventCtx<'a, Event> {
     /// implicitly move focus or synthesize pointer/key events. Callback failures propagate through
     /// the enclosing event/frame transaction; failed transactions discard remaining requests.
     pub fn request_activation(&mut self, id: ElementId) -> bool {
-        self.event_hooks.on_activated.contains_key(&id)
-            && self.scene.request_activation(self.tree, id)
+        self.event_hooks.has_activation_handler(id) && self.scene.request_activation(self.tree, id)
+    }
+
+    /// Queue activation for a declared associated control, such as a form's submitter.
+    /// Hidden associated controls are eligible. Attachment, enabled ancestry, registered
+    /// activation and the active modal domain still apply at dispatch.
+    pub fn request_associated_activation(&mut self, id: ElementId) -> bool {
+        self.event_hooks.has_activation_handler(id)
+            && self.scene.request_associated_activation(self.tree, id)
     }
 
     /// Clear focus after the current event transaction and emit `Blurred` for its current owner.
@@ -331,12 +432,7 @@ impl<'a, Event> EventCtx<'a, Event> {
     }
     /// Current pointer position/target, including stationary post-layout hover refreshes.
     pub fn pointer(&self) -> crate::interaction::WindowPointer<'_> {
-        crate::interaction::WindowPointer::new(
-            self.scene.pointer_position(),
-            self.scene.pointer_target(),
-            self.tree,
-            self.scene.held_pointer_buttons(),
-        )
+        self.scene.current_pointer(self.tree)
     }
 
     /// The committed owner; deferred requests do not change it until this transaction ends.
@@ -600,6 +696,17 @@ impl<'a, Event> EventCtx<'a, Event> {
     pub fn window_size(&self) -> anyhow::Result<(f32, f32)> {
         self.window.inner_size()
     }
+
+    /// Opens an owned native file chooser. Cancel returns None.
+    ///
+    /// The operating system runs a modal dialog on the current UI thread until it is closed.
+    /// File paths are returned in the order provided by the platform.
+    pub fn open_files(
+        &mut self,
+        options: crate::platform::file_dialog::OpenFileOptions<'_>,
+    ) -> anyhow::Result<Option<Vec<std::path::PathBuf>>> {
+        crate::platform::file_dialog::open(self.window, options)
+    }
 }
 
 impl<'a> EventCtx<'a, MouseDown> {
@@ -611,5 +718,23 @@ impl<'a> EventCtx<'a, MouseDown> {
         // Defer the blocking native move loop until this UI callback releases its mutable scene
         // borrow. WindowEventVisitor then installs a modal render dispatcher before entering it.
         self.scene.request_native_window_drag();
+    }
+}
+
+#[cfg(test)]
+mod activation_cancellation_tests {
+    use super::ActivationCancellation;
+
+    #[test]
+    fn component_action_and_native_default_are_cancelled_independently() {
+        let mut native = ActivationCancellation::default();
+        native.prevent_default();
+        assert!(native.default_prevented);
+        assert!(!native.component_action_prevented);
+
+        let mut component = ActivationCancellation::default();
+        component.prevent_component_action();
+        assert!(!component.default_prevented);
+        assert!(component.component_action_prevented);
     }
 }

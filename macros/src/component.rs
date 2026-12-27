@@ -199,12 +199,20 @@ pub fn impl_component(
         quote! { self.#method(&*#ctx)?; }
     });
     let update_scene_children = args.after_compute_layout(var_names, rust_paths);
-    let render_children = args.render(var_names);
+    let render_children = args.render(var_names, rust_paths);
+    let refresh_peer_orders = args.hierarchy.refresh_peer_orders(var_names, rust_paths);
+    let root_peer_methods = args.hierarchy.root_peer_methods(var_names, rust_paths);
     let drag_preview_source = Ident::new("drag_preview_source", Span::call_site());
     let render_drag_preview = args.render_drag_preview(&drag_preview_source, var_names, rust_paths);
     let render_drag_preview_companions =
         args.render_drag_preview_companions(&drag_preview_source, var_names);
-    let hit_test_children = args.hit_test(rust_paths);
+    let hit_test_children = args.hierarchy.hit_access(
+        quote! {clip_region},
+        var_names,
+        rust_paths,
+        &|name| quote! {self.#name},
+        &quote! {&self.__gfx_ui_root_peer_orders},
+    );
     let render_portals = args.render_portals(var_names, rust_paths);
     let hit_test_portals = args.hit_test_portals(rust_paths);
 
@@ -413,6 +421,7 @@ pub fn impl_component(
         #(#struct_attrs)*
         #vis struct #name #generics #where_clause {
             #(#struct_fields,)*
+            __gfx_ui_root_peer_orders: #build_path::RootPeerOrders,
         }
 
         impl #impl_generics #layout_helper_path for #name #ty_generics #where_clause {
@@ -425,6 +434,7 @@ pub fn impl_component(
         }
 
         impl #impl_generics #widget_path for #name #ty_generics #where_clause {
+            #root_peer_methods
             const HAS_PORTALS: bool = #has_direct_portal #( || <#portal_child_types as #widget_path>::HAS_PORTALS )*;
 
             fn root(&self) -> &impl #widget_path {
@@ -464,6 +474,7 @@ pub fn impl_component(
                     let mut ret = std::boxed::Box::new(Self {
                         #(#build_codes,)*
                         #(#default_fields,)*
+                        __gfx_ui_root_peer_orders: Default::default(),
                     });
                     #no_self_set_children
                     #register_portal_owner
@@ -479,6 +490,7 @@ pub fn impl_component(
                 use #clippable_path;
                 let (#bg_x_name, #bg_y_name) = #scene_ctx.parent_pos;
                 #update_scene_children
+                #refresh_peer_orders
                 // External hierarchy children use this component as their layout parent. Return
                 // the resolved root position, not the incoming parent position, through aliases.
                 Ok(#scene_info_path {
@@ -492,6 +504,9 @@ pub fn impl_component(
             }
             fn end_subtree_presentation(&mut self,#render_ctx:&mut #render_path)->#error_result_path::Result<()> {
                 self.#root_field.end_subtree_presentation(#render_ctx)
+            }
+            fn isolates_foreground(&self)->bool {
+                self.#root_field.isolates_foreground()
             }
             fn render(&mut self, #render_ctx: &mut #render_path) -> #build_path::Recording {
                 use #build_path::{RecordingResultExt as _, RecordingScopeExt as _};

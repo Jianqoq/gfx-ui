@@ -17,6 +17,7 @@ pub struct MotionProps {
     pub(crate) auto_dimensions: [bool; 2],
     pub(crate) layers: BTreeMap<AnimationType, Visual>,
     pub(crate) transition: Option<Transition>,
+    pub(crate) css_reversal: Option<bool>,
     pub(crate) property_transitions: BTreeMap<Property, Transition>,
     pub(crate) orchestration: Option<super::orchestration::Options>,
     pub(crate) child_stagger: Option<super::orchestration::ChildStagger>,
@@ -44,6 +45,7 @@ impl Default for MotionProps {
             auto_dimensions: [false; 2],
             layers: Default::default(),
             transition: Default::default(),
+            css_reversal: None,
             property_transitions: Default::default(),
             orchestration: None,
             child_stagger: None,
@@ -243,6 +245,19 @@ impl MotionProps {
     }
     pub fn transition(mut self, transition: Transition) -> Self {
         self.transition = Some(transition);
+        self
+    }
+
+    /// Select CSS interruption timing for single-iteration scalar tweens.
+    /// Active reversals shorten the new duration using the previous eased progress.
+    pub fn css_reversal(mut self, enabled: bool) -> Self {
+        self.css_reversal = Some(enabled);
+        self
+    }
+
+    /// Supply CSS reversal timing for a style-driven component while keeping explicit settings.
+    pub fn with_default_css_reversal(mut self) -> Self {
+        self.css_reversal.get_or_insert(true);
         self
     }
     pub fn property_transition(mut self, property: Property, transition: Transition) -> Self {

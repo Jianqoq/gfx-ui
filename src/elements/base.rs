@@ -21,6 +21,9 @@ pub struct ElementBase {
     pub(crate) global_y: f32,
     pub(crate) width: f32,
     pub(crate) height: f32,
+    pub(crate) hit_geometry_visible: bool,
+    paint_visibility: Option<Box<crate::var::VariableCell<crate::layout::PaintVisibility>>>,
+    pub(crate) paint_hidden: bool,
     /// parent position, global
     parent_pos: (f32, f32),
     /// Affine inherited from an explicit transformed scene subtree.
@@ -28,6 +31,7 @@ pub struct ElementBase {
     ancestor_collapsed: bool,
     // Only opt-in Motion roots allocate a presentation scope; ordinary widgets keep None.
     motion_scope: Option<Box<MotionScope>>,
+    subtree_opacity: Option<Box<super::subtree_opacity::SubtreeOpacity>>,
     pub(crate) content_size: (f32, f32),
     /// Element-local transform applied after its taffy layout translation.
     pub(crate) transform: StateCell<Affine>,
@@ -48,7 +52,12 @@ pub struct ElementBase {
     bubble_flags: Rc<Cell<BubbleFlags>>,
     cursor: Option<CursorIcon>,
     paint_layer: i32,
+    scoped_foreground: bool,
+    positioned_paint: bool,
     clips_children: bool,
+    pub(crate) child_positioning_clips:
+        Option<Rc<crate::scene::positioning_clip::PositioningClips>>,
+    pub(crate) positioning_clips: Option<Rc<crate::scene::positioning_clip::PositioningClips>>,
     semantics: Option<SemanticsHandle>,
 }
 
@@ -83,12 +92,40 @@ impl InteractionHandle {
             invalidate_pointer(&self.common_dirty, &self.redraw_signal);
         }
     }
+    /// Declare an independent global surface, such as notifications, as a modal branch.
+    /// Live descendants remain pointer-, programmatic-focus- and accessibility-accessible
+    /// while background UI stays isolated. This grants no focus/activation capabilities,
+    /// does not move focus, and does not replace the active modal's Tab or Escape ownership.
+    /// Hidden, disabled, detached and retired ancestors still suppress the branch.
+    pub fn set_modal_branch(&self, enabled: bool) {
+        let previous = self.interaction_flags.get();
+        let mut next = previous;
+        next.set(Interaction::MODAL_BRANCH, enabled);
+        if next != previous {
+            self.interaction_flags.set(next);
+            invalidate_pointer(&self.common_dirty, &self.redraw_signal);
+        }
+    }
+
     pub fn pointer_events(&self) -> crate::interaction::PointerEvents {
         self.interaction_flags.get().pointer_events()
     }
     /// Enable pointer-move and hover targeting without changing other element capabilities.
     pub fn set_pointer_tracking(&self, enabled: bool) {
         self.set_capability(Interaction::MOUSE_MOVE | Interaction::HOVERABLE, enabled);
+    }
+
+    /// Keep hover entry and exit for a disabled element that has hover handlers.
+    ///
+    /// The surface still respects pointer-events inheritance. Activation, raw pointer movement,
+    /// keyboard focus and accessibility remain subject to native enabled state.
+    pub fn set_hover_when_disabled(&self, enabled: bool) {
+        let mut flags = self.interaction_flags.get();
+        if flags.contains(Interaction::HOVER_WHEN_DISABLED) != enabled {
+            flags.set(Interaction::HOVER_WHEN_DISABLED, enabled);
+            self.interaction_flags.set(flags);
+            invalidate_pointer(&self.common_dirty, &self.redraw_signal);
+        }
     }
 
     /// Enable keyboard traversal and pointer focus for an element that owns its input policy.
@@ -103,15 +140,45 @@ impl InteractionHandle {
         self.set_capability(Interaction::ACTIVATABLE, enabled);
     }
 
+    /// Primary presses on custom content can focus this control. Matching press and release
+    /// within the control route the click from their lowest common ancestor.
+    /// Child handlers can stop propagation. Independent focus, activation and drag owners
+    /// retain their input.
+    pub fn set_descendant_click_activation(&self, enabled: bool) {
+        self.set_capability(Interaction::DESCENDANT_CLICK_ACTIVATION, enabled);
+    }
+
     /// Include this element in Tab/Shift+Tab traversal independently of pointer/programmatic focus.
     /// Composite controls use this for roving tab stops without disabling their other members.
     pub fn set_tab_stop(&self, enabled: bool) {
         self.set_capability(Interaction::SKIP_TAB, !enabled);
     }
 
-    /// Sequential traversal policy; availability and focus capability remain independent.
+    /// Effective sequential traversal policy; availability and focus capability remain independent.
     pub fn is_tab_stop(&self) -> bool {
-        !self.interaction_flags.get().contains(Interaction::SKIP_TAB)
+        self.interaction_flags.get().allows_tab_stop()
+    }
+
+    /// Keep programmatic focus independent of pointer and sequential focus entry.
+    /// A restrictive policy can temporarily suppress an authored tab stop without replacing it.
+    pub fn set_focus_policy(&self, policy: crate::interaction::FocusPolicy) {
+        let previous = self.interaction_flags.get();
+        let mut next = previous;
+        next.set_focus_policy(policy);
+        if next != previous {
+            self.interaction_flags.set(next);
+            self.redraw_signal.set(true);
+        }
+    }
+
+    /// Let a primary press on a disabled, input-blocking surface clear the previous focus.
+    /// The surface stays disabled and never transfers the press to its children or ancestors.
+    pub fn set_blur_on_disabled_pointer_press(&self, enabled: bool) {
+        self.set_capability(Interaction::BLUR_ON_DISABLED_POINTER_PRESS, enabled);
+    }
+
+    pub fn focus_policy(&self) -> crate::interaction::FocusPolicy {
+        self.interaction_flags.get().focus_policy()
     }
 
     /// Mark a custom focused surface as text input for shortcut routing and native semantics.
@@ -149,6 +216,30 @@ impl InteractionHandle {
 
     pub fn is_enabled(&self) -> bool {
         self.interaction_flags.get().is_enabled()
+    }
+
+    /// Activate on each Space down, including repeats. Release remains the default.
+    /// The control still needs a semantic activation handler and Space enabled.
+    pub fn set_space_activation_on_press(&self, on_press: bool) {
+        self.set_capability(Interaction::SPACE_ACTIVATION_ON_PRESS, on_press);
+    }
+
+    /// Allow a repeated Space down to start a release-activated press if no press is pending.
+    /// Focus, availability, and the normal key filter still apply.
+    pub fn set_space_capture_repeats(&self, repeats: bool) {
+        self.set_capability(Interaction::SPACE_CAPTURE_REPEATS, repeats);
+    }
+
+    /// Route Space release to the currently focused control even without a captured press.
+    /// This mirrors custom browser button roots. Press activation takes precedence.
+    pub fn set_space_activation_on_focused_release(&self, enabled: bool) {
+        self.set_capability(Interaction::SPACE_ACTIVATION_ON_FOCUSED_RELEASE, enabled);
+    }
+
+    /// Allow repeating Enter down events to use the ordinary keyboard activation route.
+    /// The control still needs a semantic activation handler and Enter enabled.
+    pub fn set_enter_activation_repeats(&self, repeats: bool) {
+        self.set_capability(Interaction::ENTER_ACTIVATION_REPEATS, repeats);
     }
 
     /// Temporarily give this focused element first refusal over every keyboard event.
@@ -203,10 +294,14 @@ impl Clone for ElementBase {
             global_y: self.global_y,
             width: self.width,
             height: self.height,
+            hit_geometry_visible: self.hit_geometry_visible,
+            paint_visibility: self.paint_visibility.clone(),
+            paint_hidden: self.paint_hidden,
             parent_pos: self.parent_pos,
             ancestor_transform: self.ancestor_transform,
             ancestor_collapsed: self.ancestor_collapsed,
             motion_scope: self.motion_scope.clone(),
+            subtree_opacity: None,
             content_size: self.content_size,
             transform: self.transform.clone(),
             transform_subscription: None,
@@ -221,7 +316,11 @@ impl Clone for ElementBase {
             bubble_flags: self.bubble_flags.clone(),
             cursor: self.cursor,
             paint_layer: self.paint_layer,
+            scoped_foreground: self.scoped_foreground,
+            positioned_paint: self.positioned_paint,
             clips_children: self.clips_children,
+            child_positioning_clips: None,
+            positioning_clips: None,
             semantics: self.semantics.clone(),
         }
     }
@@ -241,10 +340,14 @@ impl ElementBase {
             global_y: 0.0,
             width: 0.0,
             height: 0.0,
+            hit_geometry_visible: false,
+            paint_visibility: None,
+            paint_hidden: false,
             parent_pos: (0.0, 0.0),
             ancestor_transform: Affine::IDENTITY,
             ancestor_collapsed: false,
             motion_scope: None,
+            subtree_opacity: None,
             content_size: (0.0, 0.0),
             transform: StateCell::new(Affine::IDENTITY),
             transform_subscription: None,
@@ -259,10 +362,94 @@ impl ElementBase {
             interaction_flags: Rc::new(Cell::new(Interaction::NONE)),
             cursor: None,
             paint_layer: 0,
+            scoped_foreground: false,
+            positioned_paint: false,
             clips_children: false,
+            child_positioning_clips: None,
+            positioning_clips: None,
             semantics: None,
         }
     }
+    /// Resolved paint visibility from the last scene commit. Layout visibility is separate.
+    pub fn is_paint_visible(&self) -> bool {
+        !self.paint_hidden
+    }
+
+    pub(crate) fn authored_paint_visibility(&self) -> crate::layout::PaintVisibility {
+        self.paint_visibility.as_deref().map_or(
+            crate::layout::PaintVisibility::Inherit,
+            crate::var::VariableCell::get,
+        )
+    }
+
+    pub(crate) fn set_paint_visibility<'a>(
+        &mut self,
+        id: crate::ids::ElementId,
+        visibility: VarCellArg<'a, crate::layout::PaintVisibility>,
+    ) {
+        use crate::layout::PaintVisibility;
+        if matches!(visibility, VarCellArg::Value(PaintVisibility::Inherit)) {
+            if self.paint_visibility.take().is_some() {
+                self.request_redraw();
+            }
+            return;
+        }
+        let flags = self.common_dirty.clone();
+        let redraw = self.redraw_signal.clone();
+        let value = self
+            .paint_visibility
+            .get_or_insert_with(|| Box::new(PaintVisibility::Inherit.into()));
+        crate::utils::state::handle_cell_arg_if_changed(
+            id,
+            value,
+            flags,
+            redraw,
+            CommonFlag::POINTER_DIRTY,
+            visibility,
+        );
+    }
+
+    pub(crate) fn bind_subtree_opacity(
+        &mut self,
+        source: Option<&StateCell<f32>>,
+    ) -> crate::errors::Result<()> {
+        super::subtree_opacity::SubtreeOpacity::bind(
+            &mut self.subtree_opacity,
+            source,
+            &self.redraw_signal,
+        )
+    }
+
+    pub(crate) fn has_bound_subtree_opacity(&self) -> bool {
+        self.subtree_opacity.is_some()
+    }
+
+    pub(crate) fn needs_subtree_opacity_group(&self) -> bool {
+        self.subtree_opacity
+            .as_deref()
+            .is_some_and(super::subtree_opacity::SubtreeOpacity::needs_group)
+    }
+
+    pub(crate) fn begin_subtree_opacity(
+        &mut self,
+        ctx: &mut crate::core::RenderCtx<'_>,
+    ) -> crate::errors::Result<()> {
+        if let Some(scope) = &mut self.subtree_opacity {
+            scope.begin(ctx)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn end_subtree_opacity(
+        &mut self,
+        ctx: &mut crate::core::RenderCtx<'_>,
+    ) -> crate::errors::Result<()> {
+        if let Some(scope) = &mut self.subtree_opacity {
+            scope.end(ctx)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn projection_scale(&self) -> [f64; 2] {
         self.motion_scope
             .as_deref()
@@ -285,6 +472,16 @@ impl ElementBase {
     pub fn paint_layer(&self) -> i32 {
         self.paint_layer
     }
+    #[doc(hidden)]
+    pub fn scoped_foreground(&self) -> bool {
+        self.scoped_foreground
+    }
+    pub(crate) fn set_scoped_foreground(&mut self, foreground: bool) {
+        if self.scoped_foreground != foreground {
+            self.scoped_foreground = foreground;
+            self.request_redraw();
+        }
+    }
     pub(crate) fn set_paint_layer(&mut self, layer: i32) {
         if self.paint_layer != layer {
             self.paint_layer = layer;
@@ -293,6 +490,21 @@ impl ElementBase {
             invalidate_pointer(&self.common_dirty, &self.redraw_signal);
         }
     }
+    pub(crate) fn paint_order(&self) -> (i32, bool) {
+        (
+            self.paint_layer,
+            self.paint_layer == 0 && self.positioned_paint,
+        )
+    }
+
+    pub(crate) fn set_positioned_paint(&mut self, enabled: bool) {
+        if self.positioned_paint != enabled {
+            self.positioned_paint = enabled;
+            super::paint_order::changed();
+            invalidate_pointer(&self.common_dirty, &self.redraw_signal);
+        }
+    }
+
     /// Whether this surface declares clipping for its ordinary native descendants.
     pub fn clips_children(&self) -> bool {
         self.clips_children
@@ -322,6 +534,10 @@ impl ElementBase {
     pub(crate) fn exposes_semantics(&self) -> bool {
         self.semantics.is_some() || self.interaction_flags.get().exposes_semantics()
     }
+    pub(crate) fn keeps_hover_when_disabled(&self) -> bool {
+        self.interaction_flags.get().keeps_hover_when_disabled()
+    }
+
     /// Native input availability, independent of authored pointer/cursor geometry policy.
     pub fn is_enabled(&self) -> bool {
         self.interaction_flags.get().is_enabled()
@@ -433,9 +649,11 @@ impl ElementBase {
             * Affine::new([a, b, c, d, 0.0, 0.0])
             * Affine::translate((-origin.0, -origin.1))
     }
+    pub(super) fn inherited_transform(&self) -> Affine {
+        self.interaction_transform.get_val() * self.ancestor_transform
+    }
     pub fn world_transform(&self) -> Affine {
-        self.interaction_transform.get_val()
-            * self.ancestor_transform
+        self.inherited_transform()
             * Affine::translate((self.global_x as f64, self.global_y as f64))
             * self.local_transform()
     }
@@ -530,7 +748,9 @@ impl ElementBase {
         transform: impl Into<VarCellArg<'a, Affine>>,
     ) {
         // Geometry and primitive paint have separate bitsets with overlapping bit numbers.
-        // Route both assignment and reactive updates to scene-position invalidation only.
+        // Affine input also updates the boundary independently of late pointer metadata.
+        let previous = self.transform.get_val();
+        let transform_dirty = dirty_flag | CommonFlag::POINTER_TRANSFORM_DIRTY;
         self.transform_subscription = None;
         match transform.into() {
             VarCellArg::Value(value) => self.transform = StateCell::new(value),
@@ -540,11 +760,15 @@ impl ElementBase {
                     id,
                     self.common_dirty.clone(),
                     self.redraw_signal.clone(),
-                    dirty_flag,
+                    transform_dirty,
                 ));
             }
         }
-        self.add_common_dirty(dirty_flag);
+        self.add_common_dirty(if self.transform.get_val() != previous {
+            transform_dirty
+        } else {
+            dirty_flag
+        });
         self.redraw_signal.set(true);
     }
     pub(crate) fn set_interaction_transform(
@@ -553,14 +777,16 @@ impl ElementBase {
         dirty_flag: CommonFlag,
         transform: &StateCell<Affine>,
     ) {
+        let transform_dirty = dirty_flag | CommonFlag::POINTER_TRANSFORM_DIRTY;
+        let changed = self.interaction_transform.get_val() != transform.get_val();
         self.interaction_transform = transform.clone();
         self.interaction_transform_subscription = Some(transform.subscribe(
             id,
             self.common_dirty.clone(),
             self.redraw_signal.clone(),
-            dirty_flag,
+            transform_dirty,
         ));
-        self.add_common_dirty(dirty_flag);
+        self.add_common_dirty(if changed { transform_dirty } else { dirty_flag });
         self.redraw_signal.set(true);
     }
     pub fn set_content_size(&mut self, content_size: (f32, f32)) {
@@ -634,6 +860,46 @@ mod tests;
 mod external_input_tests {
     use super::*;
     use crate::{build::Widget, elements::Rect, testing::with_build_context};
+
+    #[test]
+    fn disabled_visual_hover_requires_native_geometry_and_respects_pointer_inheritance() {
+        use crate::{
+            hit_test::result::BoxHitTestResult, interaction::PointerEvents, layout::StyleExt,
+            prelude::*, testing::settled_semantic_snapshot,
+        };
+
+        with_build_context(|ctx| {
+            let mut root = Rect::build(ctx).unwrap();
+            root.width(px(80.)).height(px(40.));
+            root.on_hovered(ctx, |_| Ok(()));
+            root.set_enabled(false);
+            settled_semantic_snapshot(root.as_mut(), ctx, (120., 90.)).unwrap();
+            let handle = root.interaction_handle();
+            let pos = (20., 15.);
+            let hit = |include_disabled, ancestor_policy| {
+                let mut result = BoxHitTestResult::new();
+                if include_disabled {
+                    result.include_disabled_pointer_geometry();
+                }
+                result.with_pointer_events(ancestor_policy, |result| {
+                    root.hit_test(result, pos, None).unwrap();
+                });
+                (
+                    result.input_blocked(),
+                    result.entries().first().map(|entry| entry.target),
+                )
+            };
+            assert_eq!(hit(true, PointerEvents::Inherit), (false, None));
+            handle.set_hover_when_disabled(true);
+            assert_eq!(hit(false, PointerEvents::Inherit), (false, None));
+            assert_eq!(hit(true, PointerEvents::Inherit), (true, Some(root.id())));
+            assert_eq!(hit(true, PointerEvents::None), (false, None));
+            assert!(!handle.is_enabled());
+            handle.set_hover_when_disabled(false);
+            assert_eq!(hit(true, PointerEvents::Inherit), (false, None));
+        });
+    }
+
     #[test]
     fn custom_text_input_capability_preserves_focus_and_disabled_policy() {
         with_build_context(|ctx| {

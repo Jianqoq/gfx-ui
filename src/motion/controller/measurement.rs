@@ -50,7 +50,7 @@ impl Node {
 impl MotionController {
     pub(in crate::motion) fn sync_environment(&self, style: &Style) {
         let mut node = self.0.borrow_mut();
-        node.authored_auto = [style.width.get(), style.height.get()]
+        node.authored_auto = [style.preferred_width(), style.height.get()]
             .map(|value| !value.into_raw().is_length_or_percentage());
     }
     pub(super) fn queue_pending(&self, command: Command) {

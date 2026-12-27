@@ -1,4 +1,4 @@
-use super::{Brush, Color, GradientStops, Sampling, finite};
+use super::{Brush, Color, GradientStops, ImageBrush, ImageFit, Sampling, finite};
 use crate::{
     lib::tileink::PatternSampling,
     rendering::backend::{
@@ -10,6 +10,27 @@ use peniko::color::DynamicColor;
 
 fn paint_color(color: Color) -> PaintColor {
     PaintColor::from_rgba8(color.r, color.g, color.b, color.a)
+}
+
+pub(super) fn image_paint_bounds(
+    image: &ImageBrush,
+    bounds: KurboRect,
+) -> anyhow::Result<KurboRect> {
+    if image.fit() == ImageFit::Fill || bounds.width() <= 0.0 || bounds.height() <= 0.0 {
+        return Ok(bounds);
+    }
+    let (width, height) = image.dimensions()?;
+    let (width, height) = (f64::from(width), f64::from(height));
+    let scale = (bounds.width() / width).max(bounds.height() / height);
+    let center = bounds.center();
+    let half_width = width * scale * 0.5;
+    let half_height = height * scale * 0.5;
+    Ok(KurboRect::new(
+        center.x - half_width,
+        center.y - half_height,
+        center.x + half_width,
+        center.y + half_height,
+    ))
 }
 
 fn to_peniko_stops(stops: &GradientStops) -> Vec<ColorStop> {
@@ -58,7 +79,7 @@ pub fn to_tileink_brush(
         Brush::Solid(color) => TileinkBrush::Solid(paint_color(*color)),
         Brush::Image(image) => TileinkBrush::from_image_key_with_options(
             image.key(),
-            bounds,
+            image_paint_bounds(image, bounds)?,
             image.extend(),
             match image.sampling() {
                 Sampling::Nearest => PatternSampling::Nearest,

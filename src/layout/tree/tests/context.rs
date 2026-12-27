@@ -1,4 +1,5 @@
 use super::*;
+use crate::layout::measure::TextMeasureContext;
 
 fn install_text_context(
     tree: &mut LayoutTree,
@@ -10,10 +11,12 @@ fn install_text_context(
     let weak = std::rc::Rc::downgrade(&buffer);
     tree.set_node_context(
         id,
-        TextMeasureContext {
+        Some(MeasureContext::Text(TextMeasureContext::new(
             buffer,
-            line_limit: None,
-        },
+            None,
+            Default::default(),
+            crate::text::TextWrap::Word,
+        ))),
     )
     .unwrap();
     weak

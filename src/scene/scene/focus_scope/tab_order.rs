@@ -1,6 +1,9 @@
 //! Logical keyboard order for portaled subtrees, independent of their layout/paint owners.
 use super::{Scene, is_descendant_or_self};
-use crate::{layout::LayoutTree, scene::scene::focus::TabCandidate};
+use crate::{
+    layout::LayoutTree,
+    scene::scene::focus::{TabCandidate, TabStep},
+};
 
 impl Scene {
     pub(in crate::scene::scene) fn project_tab_order(
@@ -16,7 +19,9 @@ impl Scene {
                 continue;
             };
             if is_descendant_or_self(tree, anchor, scope.root)
-                || !candidates.iter().any(|target| target.id == anchor)
+                || !candidates
+                    .iter()
+                    .any(|target| target.id == anchor && target.step != TabStep::Boundary)
             {
                 continue;
             }
@@ -33,7 +38,7 @@ impl Scene {
             candidates.retain(|target| !is_descendant_or_self(tree, target.id, scope.root));
             let index = candidates
                 .iter()
-                .position(|target| target.id == anchor)
+                .position(|target| target.id == anchor && target.step != TabStep::Boundary)
                 .unwrap();
             candidates.splice(index + 1..index + 1, members);
         }

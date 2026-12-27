@@ -23,7 +23,7 @@ where
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Default)]
 pub(super) struct TextWordSelectionPolicy {
     pub(super) override_rule: Option<Rc<dyn TextWordSelectionRule>>,
     pub(super) additional_separators: Vec<char>,
@@ -33,21 +33,45 @@ impl TextSelectionHandle {
     pub(super) fn selection_for_word_segment(
         &self,
         cursor: Cursor,
-    ) -> crate::errors::Result<TextSelection> {
-        // User rules run outside both RefCell borrows. A rule can replace itself or edit the
-        // buffer; the pointer transaction observes its cancellation before publishing.
-        let (text, policy) = {
-            let buffer = self.buffer.borrow();
-            let Some(line) = buffer.lines.get(cursor.line) else {
-                return Ok(TextSelection::default());
+    ) -> crate::errors::Result<Option<TextSelection>> {
+        // A hidden password is one word. Its spaces or script boundaries must not leak
+        // through double-click selection while the visual mask is uniform.
+        if self.is_obscured() {
+            return Ok(Some(super::selection_for_line(
+                &self.buffer.borrow(),
+                cursor,
+            )));
+        }
+        let rule = self.word_selection.borrow().override_rule.clone();
+        let range = if let Some(rule) = rule {
+            // A custom callback runs outside both borrows. Only this path needs an owned
+            // snapshot; ordinary word dragging can read the prepared source in place.
+            let text = {
+                let buffer = self.buffer.borrow();
+                let Some(line) = buffer.lines.get(cursor.line) else {
+                    return Ok(Some(TextSelection::default()));
+                };
+                line.text().to_owned()
             };
-            (line.text().to_owned(), self.word_selection.borrow().clone())
-        };
-        let Some(hit_index) = hit_character_index(&text, cursor) else {
-            return Ok(TextSelection::collapsed(cursor));
-        };
-        let range = if let Some(rule) = &policy.override_rule {
+            let Some(hit_index) = hit_character_index(&text, cursor) else {
+                return Ok(Some(TextSelection::collapsed(cursor)));
+            };
             let range = rule.word_range(&text, hit_index);
+            let current_rule = self.word_selection.borrow().override_rule.clone();
+            let same_rule = current_rule
+                .as_ref()
+                .is_some_and(|current| Rc::ptr_eq(current, &rule));
+            let same_text = self
+                .buffer
+                .borrow()
+                .lines
+                .get(cursor.line)
+                .is_some_and(|line| line.text() == text);
+            // Replacing the rule or its source invalidates this query even when a group owns
+            // the click sequence. Publishing the old answer would override the newer policy.
+            if !same_rule || !same_text {
+                return Ok(None);
+            }
             if let Some(range) = &range
                 && !valid_word_range(&text, hit_index, range)
             {
@@ -59,18 +83,27 @@ impl TextSelectionHandle {
             }
             range
         } else {
+            let buffer = self.buffer.borrow();
+            let Some(line) = buffer.lines.get(cursor.line) else {
+                return Ok(Some(TextSelection::default()));
+            };
+            let text = line.text();
+            let Some(hit_index) = hit_character_index(text, cursor) else {
+                return Ok(Some(TextSelection::collapsed(cursor)));
+            };
+            let policy = self.word_selection.borrow();
             text.split_word_bound_indices()
                 .find(|(start, segment)| *start <= hit_index && hit_index < *start + segment.len())
                 .map(|(start, segment)| {
                     subdivide_at_separators(
-                        &text,
+                        text,
                         hit_index,
                         start..start + segment.len(),
                         &policy.additional_separators,
                     )
                 })
         };
-        Ok(range.map_or_else(
+        Ok(Some(range.map_or_else(
             || TextSelection::collapsed(cursor),
             |range| {
                 TextSelection::new(
@@ -78,7 +111,7 @@ impl TextSelectionHandle {
                     Some(Cursor::new(cursor.line, range.end)),
                 )
             },
-        ))
+        )))
     }
 }
 

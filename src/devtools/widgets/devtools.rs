@@ -131,7 +131,7 @@ mod tests {
         assert_eq!(window_config(None).default_font, Some(Family::SansSerif));
         assert_eq!(CODE_FONT, Family::Monospace);
         let mut fonts = cosmic_text::FontSystem::new();
-        configure_default_families(&mut fonts);
+        configure_default_families(&mut fonts, &[]);
         validate_default_font(&fonts, UI_FONT).unwrap();
         validate_default_font(&fonts, CODE_FONT).unwrap();
     }

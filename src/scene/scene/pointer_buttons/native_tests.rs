@@ -240,6 +240,76 @@ struct MovingThumb {
     #[child]
     thumb: Rect,
 }
+
+#[test]
+fn hit_observer_sees_stationary_entry_and_exit() {
+    let (_events, window) = window();
+    with_build_context(|ctx| {
+        let mut view = MovingThumb::build(ctx).unwrap();
+        view.root.width(px(200.)).height(px(200.));
+        view.root.on_mouse_move(ctx, |_| Ok(()));
+        view.thumb
+            .position(absolute())
+            .inset_left(px(100.))
+            .inset_top(px(10.))
+            .width(px(12.))
+            .height(px(12.));
+        view.thumb.on_hovered(ctx, |_| Ok(()));
+        let thumb = view.thumb.id();
+        let observed = Rc::new(RefCell::new(Vec::new()));
+        let hits = observed.clone();
+        let observer = ctx
+            .pointer_hit_observer(view.id(), move |pointer| {
+                hits.borrow_mut().push((
+                    pointer.is_hover_refresh(),
+                    pointer.is_boundary_refresh(),
+                    pointer.position,
+                    pointer.is_within(thumb),
+                ));
+                Ok(())
+            })
+            .unwrap();
+        observer.set_enabled(true);
+
+        semantic_snapshot(view.as_mut(), ctx, (200., 200.)).unwrap();
+        ctx.scene.set_focus_root(view.id());
+        ctx.scene
+            .notify_pointer_hits(
+                ctx.tree,
+                Some(crate::interaction::observer::PointerHoverRefresh::HitTest),
+            )
+            .unwrap();
+        assert!(
+            observed.borrow().is_empty(),
+            "no pointer position has been sampled"
+        );
+        ctx.scene.set_mouse_position((20., 16.));
+        ctx.scene
+            .handle_mouse_event_with_root(MouseEvent::Move, ctx.tree, &window, view.as_ref())
+            .unwrap();
+        ctx.scene.notify_pointer_hits(ctx.tree, None).unwrap();
+        for left in [14., 100.] {
+            view.thumb.inset_left(px(left));
+            semantic_snapshot(view.as_mut(), ctx, (200., 200.)).unwrap();
+            let refresh = ctx.scene.pending_pointer_hover_refresh().unwrap();
+            ctx.scene
+                .refresh_pointer_hover(ctx.tree, &window, view.as_ref())
+                .unwrap();
+            ctx.scene
+                .notify_pointer_hits(ctx.tree, Some(refresh))
+                .unwrap();
+        }
+        assert_eq!(
+            *observed.borrow(),
+            [
+                (false, false, (20., 16.), false),
+                (true, true, (20., 16.), true),
+                (true, true, (20., 16.), false),
+            ],
+        );
+    });
+}
+
 #[test]
 fn uncaptured_move_and_wheel_reconcile_hover_after_their_handlers_change_hit_geometry() {
     let (_events, window) = window();
@@ -273,7 +343,7 @@ fn uncaptured_move_and_wheel_reconcile_hover_after_their_handlers_change_hit_geo
             semantic_snapshot(view.as_mut(), ctx, (200., 200.)).unwrap();
             let refresh = ctx
                 .scene
-                .refresh_pointer_hover_after_input(ctx.tree, &window, view.as_ref())
+                .refresh_pointer_hover(ctx.tree, &window, view.as_ref())
                 .unwrap();
             fn only_hover(event: &SceneEvent, target: ElementId) -> bool {
                 match event {
@@ -295,7 +365,7 @@ fn uncaptured_move_and_wheel_reconcile_hover_after_their_handlers_change_hit_geo
             );
             assert_eq!(
                 ctx.scene
-                    .refresh_pointer_hover_after_input(ctx.tree, &window, view.as_ref())
+                    .refresh_pointer_hover(ctx.tree, &window, view.as_ref())
                     .unwrap(),
                 SceneEvent::None
             );
@@ -333,7 +403,7 @@ fn post_input_hover_refresh_preserves_primary_drag_capture_until_release() {
             .unwrap();
         ctx.scene.notify_pointer_buttons(ctx.tree).unwrap();
         ctx.scene
-            .refresh_pointer_hover_after_input(ctx.tree, &window, view.as_ref())
+            .refresh_pointer_hover(ctx.tree, &window, view.as_ref())
             .unwrap();
         ctx.scene
             .handle_mouse_event_with_root(MouseEvent::Move, ctx.tree, &window, view.as_ref())
@@ -342,7 +412,7 @@ fn post_input_hover_refresh_preserves_primary_drag_capture_until_release() {
         semantic_snapshot(view.as_mut(), ctx, (200., 200.)).unwrap();
         assert_eq!(
             ctx.scene
-                .refresh_pointer_hover_after_input(ctx.tree, &window, view.as_ref())
+                .refresh_pointer_hover(ctx.tree, &window, view.as_ref())
                 .unwrap(),
             SceneEvent::None
         );
@@ -359,8 +429,72 @@ fn post_input_hover_refresh_preserves_primary_drag_capture_until_release() {
             .unwrap();
         ctx.scene.notify_pointer_buttons(ctx.tree).unwrap();
         ctx.scene
-            .refresh_pointer_hover_after_input(ctx.tree, &window, view.as_ref())
+            .refresh_pointer_hover(ctx.tree, &window, view.as_ref())
             .unwrap();
         assert!(ctx.scene.hovered_components.contains(&view.thumb.id()));
+    });
+}
+
+/// Programmatic layout updates use the same committed hit path as real pointer input.
+#[test]
+fn stationary_hover_follows_programmatic_geometry_without_touching_unrelated_layout() {
+    let (_events, window) = window();
+    with_build_context(|ctx| {
+        let mut view = MovingThumb::build(ctx).unwrap();
+        view.root.width(px(200.)).height(px(200.));
+        view.thumb
+            .position(absolute())
+            .inset_left(px(14.))
+            .inset_top(px(10.))
+            .width(px(12.))
+            .height(px(12.));
+        view.thumb.on_hovered(ctx, |_| Ok(()));
+        view.thumb.on_hovered_out(ctx, |_| Ok(()));
+        semantic_snapshot(view.as_mut(), ctx, (200., 200.)).unwrap();
+        assert!(ctx.scene.pointer_hover_refresh_pending.is_none());
+        ctx.scene.set_focus_root(view.id());
+
+        ctx.scene.set_mouse_position((20., 16.));
+        ctx.scene
+            .handle_mouse_event_with_root(MouseEvent::Move, ctx.tree, &window, view.as_ref())
+            .unwrap();
+        ctx.scene
+            .refresh_pointer_hover(ctx.tree, &window, view.as_ref())
+            .unwrap();
+        assert!(ctx.scene.hovered_components.contains(&view.thumb.id()));
+
+        view.thumb.inset_left(px(100.));
+        semantic_snapshot(view.as_mut(), ctx, (200., 200.)).unwrap();
+        let event = ctx
+            .scene
+            .refresh_pointer_hover(ctx.tree, &window, view.as_ref())
+            .unwrap();
+        assert!(
+            matches!(event, SceneEvent::HoveredOut(out) if out.id == view.thumb.id()),
+            "moving the previously hovered thumb away must emit its exit, got {event:?}"
+        );
+
+        view.thumb.inset_left(px(150.));
+        semantic_snapshot(view.as_mut(), ctx, (200., 200.)).unwrap();
+        assert!(
+            ctx.scene.pointer_hover_refresh_pending.is_none(),
+            "unrelated geometry must not queue another hit test"
+        );
+
+        view.thumb.inset_left(px(14.));
+        semantic_snapshot(view.as_mut(), ctx, (200., 200.)).unwrap();
+        let event = ctx
+            .scene
+            .refresh_pointer_hover(ctx.tree, &window, view.as_ref())
+            .unwrap();
+        assert!(matches!(event, SceneEvent::Hovered(hover) if hover.id == view.thumb.id()));
+        assert_eq!(ctx.scene.mouse_position(), (20., 16.));
+
+        view.thumb.color(crate::Color::WHITE);
+        semantic_snapshot(view.as_mut(), ctx, (200., 200.)).unwrap();
+        assert!(
+            ctx.scene.pointer_hover_refresh_pending.is_none(),
+            "paint-only updates leave the hit path current"
+        );
     });
 }

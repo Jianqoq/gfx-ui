@@ -10,6 +10,62 @@ fn paint_order(host: &mut DynChildren) -> Vec<ElementId> {
     ));
     ids
 }
+
+#[test]
+fn a_presented_foreground_descendant_hits_above_a_later_branch() {
+    crate::testing::with_build_context(|ctx| {
+        let mut host = DynChildren::build(ctx).unwrap();
+        host.width(px(60.)).height(px(40.));
+        let raised = Rc::new(Cell::new(None));
+        let id = raised.clone();
+        host.handle()
+            .push_with::<DynChildren, _>(move |branch, _| {
+                branch.position(absolute()).width(px(40.)).height(px(40.));
+                branch
+                    .handle()
+                    .push_with::<Rect, _>(move |leaf, ctx| {
+                        id.set(Some(leaf.id()));
+                        leaf.width(px(30.)).height(px(30.)).scoped_foreground(true);
+                        leaf.on_activated(ctx, |_| Ok(()));
+                        Ok(())
+                    })
+                    .map_err(anyhow::Error::from)?;
+                Ok(())
+            })
+            .unwrap();
+        host.handle()
+            .push_with::<Rect, _>(|peer, ctx| {
+                peer.position(absolute()).width(px(40.)).height(px(40.));
+                peer.on_activated(ctx, |_| Ok(()));
+                Ok(())
+            })
+            .unwrap();
+        crate::testing::settled_semantic_snapshot(host.as_mut(), ctx, (60., 40.)).unwrap();
+        // The nested candidate's own child reservation debuts in the next frame.
+        crate::testing::settled_semantic_snapshot(host.as_mut(), ctx, (60., 40.)).unwrap();
+        let raised = raised.get().unwrap();
+        let peer = host.host.children[1].widget.id();
+        let mut hit = BoxHitTestResult::new();
+        assert!(Widget::hit_test(host.as_ref(), &mut hit, (10., 10.), None).unwrap());
+        assert_eq!(hit.entries()[0].target, peer);
+
+        // The compositor publishes the presented targets without reparenting
+        // them. The front hit still includes the branch's native event path.
+        host.host.foreground_scope = Some(Rc::from([raised]));
+        let mut hit = BoxHitTestResult::new();
+        assert!(Widget::hit_test(host.as_ref(), &mut hit, (10., 10.), None).unwrap());
+        assert_eq!(
+            hit.entries()
+                .iter()
+                .map(|entry| entry.target)
+                .collect::<Vec<_>>(),
+            [raised, host.host.children[0].widget.id(), host.id()]
+        );
+        let mut hit = BoxHitTestResult::new();
+        assert!(Widget::hit_test(host.as_ref(), &mut hit, (35., 35.), None).unwrap());
+        assert_eq!(hit.entries()[0].target, peer);
+    });
+}
 #[test]
 fn foreground_changes_paint_and_hit_order_without_mutating_layout_semantics_or_identity() {
     crate::testing::with_build_context(|ctx| {

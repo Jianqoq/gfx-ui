@@ -22,6 +22,15 @@ private calendar spring at their execution roots.
   A failed output retries before completion, including at the final sample.
 - Global pause/resume respects commands already queued in the same frame. A queued terminal stop
   cannot be revived by resume. Dropping a handle alone does not stop an animation.
+- Numeric triggers can resolve the latest input when Motion drains the command queue.
+  Uncommitted writes coalesce before a resolver runs, so a transient target cannot rewrite
+  an in-flight transition's reversal history. Keep preserves the installed playhead,
+  Restart reuses its keyframes, and Cancel stops the installed transition.
+- An opt-in numeric velocity trigger reads the derivative of the last committed sample.
+  Its resolved endpoints and local segment phase are captured with the numeric output.
+  The analytic cubic derivative is evaluated only when a caller requests it for an
+  interruption. Reactive writes, delayed starts, rejected samples and stale owner
+  handles cannot substitute a new segment for the last committed one.
 - Active tracks, pending commands and dirty derived values participate in scheduling. Delays
   publish a wake deadline; settled/paused tracks do not request continuous frames. Automation
   uses the same schedule, including pending work. Owner teardown removes pending deadlines too.
@@ -39,6 +48,13 @@ card.configure_motion(ctx, MotionProps::new()
     .transition(spring().stiffness(260.0).damping(24.0)))?;
 card.view.configure_business_content(...);
 ```
+
+`Motion::bind_motion` prepares a live `State<MotionProps>` through the same
+descriptor path. A publication wakes native preparation and the latest revision
+updates the retained tracks on the original widget. This lets a keyed presence
+child consume a new recipe during exit or reversal. Binding a replacement or
+configuring directly releases the old observer. The real owner also releases
+the source and observer through the controller's retirement lease.
 
 `MotionContext::animate` drives a `MotionValue<f64>`. `register` binds a numeric generator to a
 typed output callback, which is useful for native `StateCell` bindings. Time arguments are
@@ -67,6 +83,15 @@ portal traversal and teardown. Visual transforms compose through inherited scene
 painting, clips, pointer hits and semantic bounds move together. They invalidate the common
 position channel without marking Taffy layout dirty. Pixel fitting is a presentation policy and
 never feeds rounded values into the spring.
+
+An authored transform or foreground blur creates a native foreground scope, including an identity
+matrix or zero blur radius. Active layout projection and non-default sampled transforms also keep
+promoted descendants local. Numeric identity previously let descendants escape to the enclosing
+scope, where they could paint and receive input above later siblings. Frame recording now preserves
+their local ordering. Root aliases and declared children share that scope. Adding or removing the
+last such declaration requests a frame even when all sampled values are unchanged. The ordering
+scope introduces no clip, offscreen surface or independent animation work. Fully opaque content
+retains the enclosing scope unless another effect establishes a local one.
 
 A finite collapsed presentation emits no pixels or pointer interior while keeping its actual
 affine, Taffy identity, logical visibility, focus and semantic ownership. Scene contexts propagate
@@ -305,6 +330,14 @@ overlay does not overwrite authored enabled/visible flags or destroy declared fo
 and scroll policies; reopening restores those policies without another mount. A modal pointer
 domain transition retires stale captures through the existing deferred cleanup mechanism.
 
+`PresenceChild::retain_exit_semantics()` keeps explicit static accessibility semantics on the
+painted member root through its exit. For example, a picture can keep its existing accessible
+image role, name and ID while the fallback appears. The scene projects static naming metadata
+without focus, activation, editable values or scrolling actions. Descendants and nodes under
+another retained boundary stay outside this exception. Author-excluded roots remain excluded.
+An existing key keeps its original policy when it reverses. Actual unmount removes the
+retention boundary along with the node.
+
 Removal joins descendant Exit properties and manual `PresenceRegistration`s. Paused work remains
 pending until its terminal output is accepted; unrelated repeating Animate properties do not
 block exit. `ExitCompletion` captures a generation, rejects stale/reopened/unmounted completion,
@@ -527,3 +560,10 @@ output for the normal window frame. That obligation participates in scheduling e
 rejected output retries, accepted output becomes idle, and cancel/removal discards it. A paused
 terminal seek publishes the endpoint without reporting completion until playback resumes. This
 fixes the root omission that previously changed the playhead without ever presenting paused seeks.
+
+## Automatic native declarations
+
+Rect::style_transition observes live authored native style properties without replacing their
+bindings or adding a wrapper node. Execution uses the same MotionManager slots and window clock.
+See [style transitions](style-transitions.md) for declaration/presentation ownership, CSS reversal,
+color interpolation domains, retirement and explicit official-Taffy/remaining-CSS boundaries.

@@ -11,6 +11,16 @@ impl ScrollBarGeometry {
     pub fn thumb_travel(self) -> f32 {
         self.track_len - self.thumb_len
     }
+
+    pub fn with_rounded_thumb(mut self, offset: f32, range: f32) -> Self {
+        self.thumb_len = self
+            .thumb_len
+            .round()
+            .clamp(self.track_len.min(1.0), self.track_len);
+        self.thumb_start =
+            self.track_start + offset.clamp(0.0, range) / range * self.thumb_travel();
+        self
+    }
 }
 
 pub(super) fn calculate(

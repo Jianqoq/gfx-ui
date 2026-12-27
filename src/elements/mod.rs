@@ -16,10 +16,12 @@ pub(crate) mod icon;
 mod icon_model;
 mod paint_order;
 mod pixel_snap;
+pub(crate) use pixel_snap::PixelSnapReference;
 pub(crate) mod rect;
 pub(crate) mod retained_layer_revision;
 pub(crate) mod scene_cache;
 pub(crate) mod scroll_bar;
+mod subtree_opacity;
 pub(crate) mod svg;
 pub(crate) mod text;
 pub(crate) mod triangle;
@@ -33,8 +35,9 @@ pub use crate::elements::canvas_view::{CanvasMetrics, CanvasScene, CanvasView};
 pub use crate::elements::checkerboard::Checkerboard;
 pub use crate::elements::circle::Circle;
 pub use crate::elements::dyn_widget::{
-    DynChildId, DynChildOrder, DynChildren, DynChildrenHandle, DynMutationBatch, DynMutationError,
-    DynMutationOutcome, DynMutationPhase, DynMutationTicket, DynSlot, DynSlotHandle,
+    ChildPaintPhase, DynChildId, DynChildOrder, DynChildren, DynChildrenHandle, DynMutationBatch,
+    DynMutationError, DynMutationOutcome, DynMutationPhase, DynMutationTicket, DynSlot,
+    DynSlotHandle,
 };
 pub use crate::elements::empty::Empty;
 pub use crate::elements::icon::Icon;
@@ -43,14 +46,19 @@ pub use crate::elements::icon_model::{
     IconBrush, IconBrushExtend, IconBrushSampling, IconDrawCommand, IconDrawList, IconFillRule,
     IconGradientStop, IconLineCap, IconLineJoin, IconPath, IconPathCommand,
 };
-pub use crate::elements::rect::Rect;
+pub use crate::elements::rect::{Rect, RectPixelSnapGrid};
 pub use crate::elements::scroll_bar::{
-    ScrollAxis, ScrollBar, ScrollBarX, ScrollBarY, ScrollController, ScrollControllerX,
-    ScrollControllerY,
+    ScrollAxis, ScrollBar, ScrollBarPressMotion, ScrollBarX, ScrollBarY, ScrollController,
+    ScrollControllerX, ScrollControllerY, ScrollHorizontal, ScrollVertical,
 };
-pub use crate::elements::svg::{Svg, SvgDocument};
+pub use crate::elements::svg::{
+    Svg, SvgChildPlacement, SvgDescendantDefaults, SvgDescendantStyle, SvgDocument,
+};
 pub use crate::elements::text::{
-    Text, TextEditHandle, TextLineClampMarker, TextRangeGeometry, TextSelection,
-    TextSelectionCommands, TextSelectionHandle, TextWordSelectionRule,
+    Text, TextEditHandle, TextGroupSelection, TextLineClampMarker, TextPreparedLayout,
+    TextRangeGeometry, TextSelection, TextSelectionBox, TextSelectionCommands,
+    TextSelectionDocument, TextSelectionGroup, TextSelectionHandle, TextSelectionHost,
+    TextSelectionMember, TextSelectionPoint, TextSelectionPolicy, TextSelectionPolicyReading,
+    TextSelectionSeparator, TextSelectionStyle, TextUserSelect, TextWordSelectionRule,
 };
 pub use crate::elements::triangle::{Triangle, TriangleDirection};

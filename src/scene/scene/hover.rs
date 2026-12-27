@@ -6,11 +6,14 @@ use crate::{
     interaction::{
         component_event::{Hovered, HoveredOut, MouseMove},
         flags::Interaction,
+        mouse_handler::MouseButton,
+        observer::PointerHoverRefresh,
     },
     layout::LayoutTree,
     window::platform_window::PlatformWindow,
 };
 use fxhash::FxHashSet;
+use peniko::kurbo::{Point, Rect};
 
 pub(crate) mod motion;
 
@@ -39,21 +42,106 @@ impl Scene {
     }
 
     pub(crate) fn request_pointer_hover_refresh(&mut self) {
-        self.pointer_hover_refresh_pending = true;
+        self.pointer_hover_refresh_pending
+            .get_or_insert(PointerHoverRefresh::HitTest);
     }
 
-    pub(crate) fn refresh_pointer_hover_after_input<W: Widget>(
+    pub(crate) fn request_pointer_boundary_refresh(&mut self) {
+        self.pointer_hover_refresh_pending = Some(PointerHoverRefresh::Boundary);
+    }
+
+    pub(crate) fn pending_pointer_hover_refresh(&self) -> Option<PointerHoverRefresh> {
+        self.pointer_hover_refresh_pending
+    }
+
+    pub(crate) fn track_pointer_layout(&mut self, tree: &LayoutTree, viewport: (f32, f32)) {
+        let stamp = (tree.hit_layout_revision(), viewport);
+        let changed = self.pointer_layout_stamp.replace(stamp) != Some(stamp);
+        // Any committed layout can deliver a previously deferred boundary transition.
+        // A settled hit and boundary target need no extra hit test for unrelated layout.
+        if changed
+            && self.pointer_position_known
+            && (self.pointer_hover_refresh_pending.is_some()
+                || self.pointer_boundary_target != self.pointer_target()
+                || self.pointer_target().is_some_and(|id| {
+                    !self
+                        .flags
+                        .get(&id)
+                        .is_some_and(|flags| flags.visible.is_visible())
+                }))
+            && !self.primary_drag_has_pointer_capture(tree)
+        {
+            self.request_pointer_boundary_refresh();
+        }
+    }
+
+    pub(crate) fn notify_pointer_hits(
+        &self,
+        tree: &LayoutTree,
+        hover_refresh: Option<PointerHoverRefresh>,
+    ) -> crate::errors::Result<()> {
+        let Some(observers) = &self.pointer_hit_observers else {
+            return Ok(());
+        };
+        if !self.pointer_position_known || observers.is_empty() {
+            return Ok(());
+        }
+        observers.notify(
+            self.current_pointer(tree).with_hover_refresh(hover_refresh),
+            |owner| tree.has_node(owner),
+        )
+    }
+
+    pub(super) fn primary_drag_has_pointer_capture(&self, tree: &LayoutTree) -> bool {
+        self.mouse_down_state(MouseButton::Left)
+            .and_then(|press| press.component_id)
+            .is_some_and(|owner| self.accepts_interaction(tree, owner, Interaction::DRAGGABLE))
+    }
+
+    /// A moved target can leave the last hit path or enter it through the new bounds. Use this
+    /// only to schedule the real hit test so clips, portals and occlusion keep their normal rules.
+    pub(crate) fn request_hover_for_geometry_change(
+        &mut self,
+        tree: &LayoutTree,
+        owner: ElementId,
+        bounds: impl FnOnce() -> Rect,
+        boundary: bool,
+    ) {
+        if !self.pointer_position_known
+            || self.pointer_hover_refresh_pending == Some(PointerHoverRefresh::Boundary)
+            || (!boundary && self.pointer_hover_refresh_pending.is_some())
+        {
+            return;
+        }
+        let (x, y) = self.mouse_position;
+        if (self.pointer_hit_path.contains(&owner)
+            || bounds().contains(Point::new(x.into(), y.into()))
+            || (boundary && self.pointer_boundary_target != self.pointer_target()))
+            && !self.primary_drag_has_pointer_capture(tree)
+        {
+            if boundary {
+                self.request_pointer_boundary_refresh();
+            } else {
+                self.request_pointer_hover_refresh();
+            }
+        }
+    }
+
+    pub(crate) fn refresh_pointer_hover<W: Widget>(
         &mut self,
         tree: &LayoutTree,
         window: &PlatformWindow,
         root: &W,
     ) -> crate::errors::Result<SceneEvent> {
-        if !self.pointer_hover_refresh_pending {
+        let Some(refresh) = self.pointer_hover_refresh_pending else {
             return Ok(SceneEvent::None);
-        }
+        };
         let hits = self.hit_path_ids(tree, window, root)?;
-        self.pointer_hover_refresh_pending = false;
+        self.pointer_hover_refresh_pending = None;
         self.pointer_hit_path.clone_from(&hits);
+        if refresh == PointerHoverRefresh::Boundary {
+            self.pointer_boundary_target = self.pointer_target();
+        }
         self.reconcile_motion_hover(tree);
         Ok(self.reconcile_hover(tree, &hits, None))
     }
@@ -67,7 +155,7 @@ impl Scene {
         let hoverable = hits.iter().copied().filter(|id| {
             self.flags
                 .get(id)
-                .is_some_and(|flags| flags.accepts(Interaction::HOVERABLE))
+                .is_some_and(|flags| flags.accepts_hover())
         });
         let top = hoverable.clone().next();
         let next = hoverable.collect::<FxHashSet<_>>();
@@ -98,7 +186,7 @@ impl Scene {
                 && self
                     .flags
                     .get(&id)
-                    .is_some_and(|f| f.interaction_flags.get().contains(Interaction::MOUSE_MOVE))
+                    .is_some_and(|flags| flags.accepts(Interaction::MOUSE_MOVE))
             {
                 events.push(SceneEvent::MouseMove(MouseMove {
                     id,

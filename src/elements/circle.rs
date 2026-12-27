@@ -247,112 +247,112 @@ impl Widget for Circle {
     }
 
     fn render(&mut self, ctx: &mut RenderCtx<'_>) -> Recording {
-        if self.get_base().is_common_dirty(Self::LAYOUT_DIRTY) {
-            return Recording::Break(RecordingStop::Retry(
-                crate::errors::FrameRetryReason::WidgetSceneNotUpdated {
-                    widget: "Circle",
-                    id: self.id(),
-                },
-            ));
-        }
-        if !self.is_visible()
-            || !self
-                .get_base()
-                .has_presentation_area(self.id())
-                .recording()?
-        {
-            return Recording::Continue(());
-        }
-        if ctx.renderer_resources_are_fresh()
-            || self.props.base.is_common_dirty(Self::UNINITIALIZED)
-            || self.props.base.is_dirty(Self::COLOR_DIRTY)
-        {
-            sync_image_brush(ctx.renderer, &self.props.color.get()).recording()?;
-        }
+        let clips = self.get_base().positioning_clips.clone();
+        ctx.with_positioning_clips(clips.as_deref(), |ctx| {
+            if self.get_base().is_common_dirty(Self::LAYOUT_DIRTY) {
+                return Recording::Break(RecordingStop::Retry(
+                    crate::errors::FrameRetryReason::WidgetSceneNotUpdated {
+                        widget: "Circle",
+                        id: self.id(),
+                    },
+                ));
+            }
+            if !self.is_visible()
+                || !self.get_base().is_paint_visible()
+                || !self
+                    .get_base()
+                    .has_presentation_area(self.id())
+                    .recording()?
+            {
+                return Recording::Continue(());
+            }
+            if ctx.renderer_resources_are_fresh()
+                || self.props.base.is_common_dirty(Self::UNINITIALIZED)
+                || self.props.base.is_dirty(Self::COLOR_DIRTY)
+            {
+                sync_image_brush(ctx.renderer, &self.props.color.get()).recording()?;
+            }
 
-        let plan = self
-            .props
-            .base
-            .paint_plan_in_scope(
-                self.id(),
-                ctx.target_canvas.scale_factor(),
-                ctx.pixel_snap_allowed(),
-            )
-            .recording()?;
-        self.cached_scene
-            .set_pixel_geometry(plan.grid, plan.size(self.props.base.get_size()));
-        let needs_rebuild = !self
-            .cached_scene
-            .is_ready_for(ctx.target_canvas.scale_factor())
-            || self
+            let plan = self
                 .props
                 .base
-                .is_common_dirty(Self::UNINITIALIZED | Self::SIZE_DIRTY)
-            || self.props.base.is_dirty(
-                Self::COLOR_DIRTY
-                    | Self::BORDER_DIRTY
-                    | Self::START_ANGLE_DIRTY
-                    | Self::END_ANGLE_DIRTY,
-            );
+                .paint_plan_for_context(self.id(), ctx)
+                .recording()?;
+            self.cached_scene
+                .set_pixel_geometry(plan.grid, plan.size(self.props.base.get_size()));
+            let needs_rebuild = !self
+                .cached_scene
+                .is_ready_for(ctx.target_canvas.scale_factor())
+                || self
+                    .props
+                    .base
+                    .is_common_dirty(Self::UNINITIALIZED | Self::SIZE_DIRTY)
+                || self.props.base.is_dirty(
+                    Self::COLOR_DIRTY
+                        | Self::BORDER_DIRTY
+                        | Self::START_ANGLE_DIRTY
+                        | Self::END_ANGLE_DIRTY,
+                );
 
-        if needs_rebuild {
-            let (w, h) = plan.size(self.props.base.get_size());
-            let radius = circle_sdf_radius(&self.props, w, h).recording()?;
-            let stroke_width = plan.extent(self.props.stroke_width.get());
-            let brush = self.props.color.get();
-            let start_angle = self.props.start_angle.get();
-            let sweep_angle = self.props.sweep_angle.get();
-            let paint = if stroke_width <= 0.0 || radius <= 0.0 || sweep_angle.abs() <= f32::EPSILON
-            {
-                None
-            } else {
-                Some(to_tileink_brush(&brush, 0.0, 0.0, w, h).recording()?)
-            };
+            if needs_rebuild {
+                let (w, h) = plan.size(self.props.base.get_size());
+                let radius = circle_sdf_radius(&self.props, w, h).recording()?;
+                let stroke_width = plan.extent(self.props.stroke_width.get());
+                let brush = self.props.color.get();
+                let start_angle = self.props.start_angle.get();
+                let sweep_angle = self.props.sweep_angle.get();
+                let paint =
+                    if stroke_width <= 0.0 || radius <= 0.0 || sweep_angle.abs() <= f32::EPSILON {
+                        None
+                    } else {
+                        Some(to_tileink_brush(&brush, 0.0, 0.0, w, h).recording()?)
+                    };
+
+                self.cached_scene
+                    .rebuild(w, h, ctx.target_canvas.scale_factor(), |scene| {
+                        let Some(brush) = paint else {
+                            return;
+                        };
+                        let center = Point::new(w as f64 * 0.5, h as f64 * 0.5);
+                        if is_full_sweep(sweep_angle) {
+                            scene.push_circle_stroke(
+                                KurboCircle::new(center, radius as f64),
+                                Stroke::new(stroke_width as f64),
+                                brush,
+                            );
+                        } else {
+                            scene.push_sdf_arc(
+                                SdfArc::new(
+                                    center,
+                                    radius,
+                                    start_angle,
+                                    sweep_angle,
+                                    stroke_width,
+                                    SdfLineCap::Butt,
+                                ),
+                                brush,
+                            );
+                        }
+                    })
+                    .recording()?;
+                self.props
+                    .base
+                    .remove_common_dirty(Self::UNINITIALIZED | Self::SIZE_DIRTY);
+                self.props.base.remove_dirty(
+                    Self::COLOR_DIRTY
+                        | Self::BORDER_DIRTY
+                        | Self::START_ANGLE_DIRTY
+                        | Self::END_ANGLE_DIRTY,
+                );
+            }
 
             self.cached_scene
-                .rebuild(w, h, ctx.target_canvas.scale_factor(), |scene| {
-                    let Some(brush) = paint else {
-                        return;
-                    };
-                    let center = Point::new(w as f64 * 0.5, h as f64 * 0.5);
-                    if is_full_sweep(sweep_angle) {
-                        scene.push_circle_stroke(
-                            KurboCircle::new(center, radius as f64),
-                            Stroke::new(stroke_width as f64),
-                            brush,
-                        );
-                    } else {
-                        scene.push_sdf_arc(
-                            SdfArc::new(
-                                center,
-                                radius,
-                                start_angle,
-                                sweep_angle,
-                                stroke_width,
-                                SdfLineCap::Butt,
-                            ),
-                            brush,
-                        );
-                    }
-                })
+                .prepared(ctx.target_canvas.scale_factor())
+                .recording()?
+                .append_to_transform(ctx, self.id(), plan.transform)
                 .recording()?;
-            self.props
-                .base
-                .remove_common_dirty(Self::UNINITIALIZED | Self::SIZE_DIRTY);
-            self.props.base.remove_dirty(
-                Self::COLOR_DIRTY
-                    | Self::BORDER_DIRTY
-                    | Self::START_ANGLE_DIRTY
-                    | Self::END_ANGLE_DIRTY,
-            );
-        }
-
-        self.cached_scene
-            .prepared(ctx.target_canvas.scale_factor())
-            .recording()?
-            .append_to_transform(ctx, self.id(), plan.transform)
-            .recording()?;
-        Recording::Continue(())
+            Recording::Continue(())
+        })
     }
 
     fn drop_widget(&mut self, build_context: &mut BuildContext) -> crate::errors::Result<()> {

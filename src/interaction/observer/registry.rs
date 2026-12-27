@@ -22,6 +22,12 @@ impl Family for Keys {
     type Event<'a> = super::WindowKeyEvent<'a>;
     const NAME: &'static str = "keyboard";
 }
+#[derive(Clone)]
+pub(crate) struct Touches;
+impl Family for Touches {
+    type Event<'a> = crate::interaction::WindowTouch<'a>;
+    const NAME: &'static str = "touch";
+}
 type Callback<F> = Rc<dyn for<'a> Fn(<F as Family>::Event<'a>) -> anyhow::Result<()>>;
 #[derive(Clone)]
 pub(super) struct Entry<F: Family> {
@@ -37,8 +43,8 @@ struct State<F: Family> {
     registry: Weak<Registry<F>>,
     callback: Weak<RefCell<Option<Callback<F>>>>,
 }
-/// Disabled initially. Enabling observes the family of window events after ordinary target dispatch;
-/// it never consumes input or installs a hit surface. Retaining a handle cannot retain callbacks.
+/// Disabled initially. Delivery follows the registered event phase.
+/// Retaining a handle cannot retain callbacks or install a hit surface.
 #[derive(Clone)]
 pub(crate) struct Observer<F: Family>(Rc<State<F>>);
 impl<F: Family> Observer<F> {
@@ -99,6 +105,9 @@ impl<F: Family> Default for Observers<F> {
     }
 }
 impl<F: Family> Observers<F> {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.borrow().is_empty()
+    }
     pub(crate) fn register(
         &self,
         owner: ElementId,
