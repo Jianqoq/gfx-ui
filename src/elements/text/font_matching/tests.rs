@@ -6,6 +6,9 @@ use crate::{
     var::State,
 };
 
+// The test-only variable font declares "Inter" in its name table. Asking for
+// a different family silently exercises platform fallback instead of its weight axis.
+const INTER_FAMILY: &str = "Inter";
 const INTER: &[u8] = include_bytes!("../../../../tests/fonts/Inter.ttf");
 fn prepare(text: &mut Text, ctx: &mut BuildContext) -> Vec<(usize, Vec<String>)> {
     text.before_compute_layout(ctx, true).unwrap();
@@ -48,7 +51,7 @@ fn inter(ctx: &mut BuildContext) {
         ctx.font_system
             .db()
             .query(&cosmic_text::fontdb::Query {
-                families: &[cosmic_text::Family::Name("Inter Variable")],
+                families: &[cosmic_text::Family::Name(INTER_FAMILY)],
                 ..Default::default()
             })
             .is_some()
@@ -60,14 +63,14 @@ fn variable_family_retains_in_range_weight_and_clamps_out_of_range_without_fallb
         inter(ctx);
         let mut text = Text::build(ctx).unwrap();
         text.text("Variable".to_owned());
-        let source = State::new(declaration(Family::Name("Inter Variable"), 550));
+        let source = State::new(declaration(Family::Name(INTER_FAMILY), 550));
         ctx.provide_text_style(text.id(), &source).unwrap();
         for weight in [550, 600, 1000] {
             source.update(|s| s.weight = Some(TextWeight(weight)));
             assert!(
                 prepare(&mut text, ctx)
                     .iter()
-                    .all(|(_, names)| names.iter().any(|n| n == "Inter Variable")),
+                    .all(|(_, names)| names.iter().any(|n| n == INTER_FAMILY)),
                 "variable family was discarded at {weight}"
             );
             assert_eq!(
@@ -146,7 +149,7 @@ mod windows {
                     TextSpan {
                         text: "Y".into(),
                         style: TextSpanStyle {
-                            family: Some(Family::Name("Inter Variable")),
+                            family: Some(Family::Name(INTER_FAMILY)),
                             ..Default::default()
                         },
                         metadata: 0,
@@ -165,7 +168,7 @@ mod windows {
                 glyphs
                     .iter()
                     .filter(|(i, _)| *i == 1)
-                    .all(|(_, names)| names.iter().any(|n| n == "Inter Variable"))
+                    .all(|(_, names)| names.iter().any(|n| n == INTER_FAMILY))
             );
             let buffer = text.get_buffer();
             assert_eq!(
@@ -258,7 +261,7 @@ fn font_weight_query_reports_inherited_and_explicit_values_not_static_face_subst
 fn optical_family_follows_live_size_and_each_rich_run() {
     use crate::text::{OpticalFont, OpticalFontFamily};
     static FAMILY: OpticalFontFamily = OpticalFontFamily::new(
-        "Inter Variable",
+        INTER_FAMILY,
         32.,
         &[
             OpticalFont::new(16., "Optical test 16"),
@@ -274,11 +277,7 @@ fn optical_family_follows_live_size_and_each_rich_run() {
             .font_system
             .db()
             .faces()
-            .find(|face| {
-                face.families
-                    .iter()
-                    .any(|(name, _)| name == "Inter Variable")
-            })
+            .find(|face| face.families.iter().any(|(name, _)| name == INTER_FAMILY))
             .unwrap()
             .clone();
         for name in ["Optical test 16", "Optical test 32"] {
@@ -290,8 +289,8 @@ fn optical_family_follows_live_size_and_each_rich_run() {
         text.family(Family::Optical(&FAMILY)).text("A".to_owned());
         for (size, expected) in [
             (16., "Optical test 16"),
-            (16.5, "Inter Variable"),
-            (18., "Inter Variable"),
+            (16.5, INTER_FAMILY),
+            (18., INTER_FAMILY),
             (40., "Optical test 32"),
             (16., "Optical test 16"),
         ] {
@@ -365,7 +364,7 @@ mod preferred_fallback {
     }
 
     static FAMILY: OpticalFontFamily =
-        OpticalFontFamily::new("Inter Variable", 32., &[], &[]).with_preferred_fallbacks(&Policy);
+        OpticalFontFamily::new(INTER_FAMILY, 32., &[], &[]).with_preferred_fallbacks(&Policy);
 
     fn setup(text: &mut Text, ctx: &mut BuildContext) {
         inter(ctx);
@@ -431,7 +430,7 @@ mod preferred_fallback {
     }
 
     static LOCALIZED_FAMILY: OpticalFontFamily =
-        OpticalFontFamily::new("Inter Variable", 32., &[], &[])
+        OpticalFontFamily::new(INTER_FAMILY, 32., &[], &[])
             .with_preferred_fallbacks(&LocalizedPolicy);
 
     #[test]
@@ -601,7 +600,7 @@ mod preferred_fallback {
             assert!(postscript_at(&text, ctx.font_system, a.len()).starts_with("Inter"));
             let buffer = text.get_buffer_mut();
             let authored = buffer.lines[0].attrs_list().get_span(0);
-            assert_eq!(authored.family, cosmic_text::Family::Name("Inter Variable"));
+            assert_eq!(authored.family, cosmic_text::Family::Name(INTER_FAMILY));
             assert_eq!(authored.weight.0, 500);
             assert_eq!(authored.metadata, 17);
         });

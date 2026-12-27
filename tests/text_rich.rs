@@ -38,7 +38,7 @@ fn mixed_spans_survive_metric_changes_resizing_and_ellipsis_without_flattening()
         let value = RichText::new([prefix, emphasis]).unwrap();
         let expected = "Ordinary words emphasized larger words and a long trailing description";
         let mut text = Text::build(ctx).unwrap();
-        text.family(Family::Name("Inter Variable"));
+        text.family(Family::Name("Inter"));
         text.rich_text(value)
             .font_size(14.)
             .line_height(21.)
