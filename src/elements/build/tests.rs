@@ -1,14 +1,14 @@
 use super::*;
 use crate::command::Shortcut;
-use crate::elements::{Rect, ScrollBarY};
+use crate::elements::Rect;
 use crate::input::Key;
-use crate::layout::layout::StyleExt;
 use crate::motion::binding::track::Binding;
+use crate::testing::with_build_context;
 use std::{cell::RefCell, time::Duration};
 
 #[test]
 fn public_unmount_cleanup_consumes_owned_resources_once_and_drains_after_errors() {
-    crate::testing::with_build_context(|ctx| {
+    with_build_context(|ctx| {
         let mut owner = Rect::build(ctx).unwrap();
         let released = Rc::new(RefCell::new(Vec::new()));
         ctx.on_unmount(owner.id(), |_| anyhow::bail!("first cleanup failed"))
@@ -29,7 +29,7 @@ fn public_unmount_cleanup_consumes_owned_resources_once_and_drains_after_errors(
 
 #[test]
 fn public_unmount_cleanup_rejects_a_retired_owner() {
-    crate::testing::with_build_context(|ctx| {
+    with_build_context(|ctx| {
         let mut owner = Rect::build(ctx).unwrap();
         let id = owner.id();
         owner.drop_widget(ctx).unwrap();
@@ -39,7 +39,7 @@ fn public_unmount_cleanup_rejects_a_retired_owner() {
 
 #[test]
 fn candidate_cannot_register_cleanup_on_a_committed_owner() {
-    crate::testing::with_build_context(|ctx| {
+    with_build_context(|ctx| {
         let mut owner = Rect::build(ctx).unwrap();
         let id = owner.id();
         let called = Rc::new(Cell::new(false));
@@ -62,7 +62,7 @@ fn candidate_cannot_register_cleanup_on_a_committed_owner() {
 
 #[test]
 fn trace_structure_fingerprint_detects_a_traced_vector_reorder() {
-    crate::testing::with_build_context(|context| {
+    with_build_context(|context| {
         let first = Rect::build(context).unwrap();
         let second = Rect::build(context).unwrap();
         let mut rows = vec![first, second];
@@ -81,7 +81,7 @@ fn trace_structure_fingerprint_detects_a_traced_vector_reorder() {
 
 #[test]
 fn failed_candidate_build_rolls_back_allocated_descendants_and_resources() {
-    crate::testing::with_build_context(|context| {
+    with_build_context(|context| {
         let committed = Rect::build(context).unwrap();
         let committed_nodes = context.tree.node_count();
         let transaction = context.begin_candidate_transaction().unwrap();
@@ -107,7 +107,7 @@ fn failed_candidate_build_rolls_back_allocated_descendants_and_resources() {
 
 #[test]
 fn candidate_cleanup_keeps_committed_tree_guarded_and_restores_frame_signals() {
-    crate::testing::with_build_context(|context| {
+    with_build_context(|context| {
         let committed = Rect::build(context).unwrap();
         context
             .compute_layout(committed.id(), (20.0, 20.0))
@@ -168,7 +168,7 @@ fn candidate_cleanup_keeps_committed_tree_guarded_and_restores_frame_signals() {
 // retirement work runs and its failures are aggregated.
 #[test]
 fn remove_cleans_every_store_after_an_authorized_layout_failure() {
-    crate::testing::with_build_context(|context| {
+    with_build_context(|context| {
         let mut widget = Rect::build(context).unwrap();
         let id = widget.id();
         widget.on_clicked(context, MouseButton::Left, |_| Ok(()));
@@ -228,7 +228,7 @@ fn remove_cleans_every_store_after_an_authorized_layout_failure() {
 
 #[test]
 fn idempotent_retirement_runs_unmount_after_widget_removed_layout_first() {
-    crate::testing::with_build_context(|context| {
+    with_build_context(|context| {
         let mut widget = Rect::build(context).unwrap();
         let id = widget.id();
         widget.on_clicked(context, MouseButton::Left, |_| Ok(()));
@@ -253,7 +253,7 @@ fn idempotent_retirement_runs_unmount_after_widget_removed_layout_first() {
 
 #[test]
 fn candidate_remove_rejection_keeps_committed_stores_intact() {
-    crate::testing::with_build_context(|context| {
+    with_build_context(|context| {
         let mut committed = Rect::build(context).unwrap();
         let id = committed.id();
         committed.on_clicked(context, MouseButton::Left, |_| Ok(()));
@@ -287,189 +287,68 @@ fn candidate_remove_rejection_keeps_committed_stores_intact() {
 
 #[test]
 fn event_handlers_register_interaction_and_semantic_capabilities() {
-    let mut tree = LayoutTree::new();
-    let mut font_system = cosmic_text::FontSystem::new();
-    let redraw_signal = Rc::new(Cell::new(false));
-    let mut event_hooks = EventHooks::default();
-    let mut command_registry = CommandRegistry::default();
-    let mut motion_manager = MotionManager::default();
-    let mut scene = Scene::default();
-    let mut caret_blink_timer = None;
-    let mut context = BuildContext {
-        tree: &mut tree,
-        font_system: &mut font_system,
-        default_font: Family::SansSerif,
-        redraw_signal: &redraw_signal,
-        event_hooks: &mut event_hooks,
-        command_registry: &mut command_registry,
-        motion_manager: &mut motion_manager,
-        scene: &mut scene,
-        caret_blink_timer: &mut caret_blink_timer,
-        scale_factor: 1.0,
-    };
-    let mut widget = Rect::build(&mut context).unwrap();
-    let id = widget.id();
+    with_build_context(|context| {
+        let mut widget = Rect::build(context).unwrap();
+        let id = widget.id();
 
-    widget.on_activated(&mut context, |_| Ok(()));
-    widget.on_scroll_by(&mut context, |_| Ok(()));
-    widget.on_scroll_to_index(&mut context, |_| Ok(()));
-    widget.on_set_value_requested(&mut context, |_| Ok(()));
-    widget.on_layout_paint_update(&mut context, |_| Ok(()));
-    widget.on_viewport_resize_before_layout(&mut context, |_| Ok(()));
-    widget.semantic_clips_children(true);
+        widget.on_activated(context, |_| Ok(()));
+        widget.on_scroll_by(context, |_| Ok(()));
+        widget.on_scroll_to_index(context, |_| Ok(()));
+        widget.on_set_value_requested(context, |_| Ok(()));
+        widget.on_layout_paint_update(context, |_| Ok(()));
+        widget.on_viewport_resize_before_layout(context, |_| Ok(()));
+        widget.semantic_clips_children(true);
 
-    let interaction = widget.get_base().get_interaction().get();
-    assert!(interaction.contains(Interaction::ACTIVATABLE));
-    assert!(interaction.contains(Interaction::PRESSABLE));
-    assert!(interaction.contains(Interaction::FOCUSABLE));
-    assert!(interaction.contains(Interaction::SEMANTIC_SCROLLABLE));
-    assert!(!interaction.contains(Interaction::SCROLLABLE));
-    assert!(context.event_hooks.on_activated.contains_key(&id));
-    assert!(context.event_hooks.on_scroll_by.contains_key(&id));
-    assert!(context.event_hooks.on_scroll_to_index.contains_key(&id));
-    assert!(context.event_hooks.on_set_value_requested.contains_key(&id));
-    assert!(context.event_hooks.on_layout_paint_update.contains_key(&id));
-    assert!(
-        context
-            .event_hooks
-            .on_viewport_resize_before_layout
-            .contains_key(&id)
-    );
-    assert!(
-        widget
-            .get_base()
-            .get_semantics()
-            .unwrap()
-            .read()
-            .index_scrollable
-    );
-    assert!(
-        widget
-            .get_base()
-            .get_semantics()
-            .unwrap()
-            .read()
-            .value_settable
-    );
-    assert!(
-        widget
-            .get_base()
-            .get_semantics()
-            .unwrap()
-            .read()
-            .clips_children
-    );
+        let interaction = widget.get_base().get_interaction().get();
+        assert!(interaction.contains(Interaction::ACTIVATABLE));
+        assert!(interaction.contains(Interaction::PRESSABLE));
+        assert!(interaction.contains(Interaction::FOCUSABLE));
+        assert!(interaction.contains(Interaction::SEMANTIC_SCROLLABLE));
+        assert!(!interaction.contains(Interaction::SCROLLABLE));
+        assert!(context.event_hooks.on_activated.contains_key(&id));
+        assert!(context.event_hooks.on_scroll_by.contains_key(&id));
+        assert!(context.event_hooks.on_scroll_to_index.contains_key(&id));
+        assert!(context.event_hooks.on_set_value_requested.contains_key(&id));
+        assert!(context.event_hooks.on_layout_paint_update.contains_key(&id));
+        assert!(
+            context
+                .event_hooks
+                .on_viewport_resize_before_layout
+                .contains_key(&id)
+        );
+        let semantics = widget.get_base().get_semantics().unwrap().read();
+        assert!(semantics.index_scrollable);
+        assert!(semantics.value_settable);
+        assert!(semantics.clips_children);
+    });
+}
 
-    let mut composite_option = Rect::build(&mut context).unwrap();
-    let option_id = composite_option.id();
-    composite_option.on_activated(&mut context, |_| Ok(()));
-    assert!(
-        composite_option
-            .get_base()
-            .get_interaction()
-            .get()
-            .contains(Interaction::FOCUSABLE)
-    );
-    composite_option.on_activated_preserving_focus(&mut context, |_| Ok(()));
-    let option_interaction = composite_option.get_base().get_interaction().get();
-    assert!(option_interaction.contains(Interaction::ACTIVATABLE));
-    assert!(option_interaction.contains(Interaction::PRESSABLE));
-    assert!(option_interaction.contains(Interaction::FOCUS_PRESERVING));
-    assert!(!option_interaction.contains(Interaction::FOCUSABLE));
-    assert!(context.event_hooks.on_activated.contains_key(&option_id));
-
-    let mut scroll_bar = ScrollBarY::build(&mut context).unwrap();
-    let scroll_id = scroll_bar.id();
-    let scroll_interaction = scroll_bar.get_base().get_interaction().get();
-    assert!(scroll_interaction.contains(Interaction::FOCUS_PRESERVING));
-    assert!(!scroll_interaction.contains(Interaction::FOCUSABLE));
-    assert!(
-        scroll_bar
-            .thumb_target
-            .get_base()
-            .get_interaction()
-            .get()
-            .contains(Interaction::DRAGGABLE)
-    );
-    assert_eq!(
-        context
-            .event_hooks
-            .on_drag
-            .get(&scroll_bar.thumb_target.id())
-            .unwrap()
-            .len(),
-        1
-    );
-    assert_eq!(
-        context.event_hooks.on_wheel.get(&scroll_id).unwrap().len(),
-        1
-    );
-    assert!(!context.event_hooks.on_mouse_down.contains_key(&scroll_id));
-    assert!(
-        context
-            .event_hooks
-            .on_mouse_down
-            .contains_key(&scroll_bar.rail_target.id())
-    );
-    assert_eq!(
-        context
-            .event_hooks
-            .on_scroll_by
-            .get(&scroll_id)
-            .unwrap()
-            .len(),
-        1
-    );
-
-    // Regression: a viewport target must expose the same device and deterministic semantic paths
-    // as the scrollbar itself. Registering only Wheel made scroll_into_view unable to find the
-    // clipped scrolling ancestor even though pointer scrolling worked.
-    let mut viewport = Rect::build(&mut context).unwrap();
-    let viewport_id = viewport.id();
-    scroll_bar.install_scroll_target(viewport.as_mut(), &mut context);
-    assert_eq!(context.event_hooks.on_wheel.callback_count(&viewport_id), 1);
-    assert_eq!(
-        context
-            .event_hooks
-            .on_scroll_by
-            .callback_count(&viewport_id),
-        1
-    );
-    assert!(
-        viewport
-            .get_base()
-            .get_interaction()
-            .get()
-            .contains(Interaction::SEMANTIC_SCROLLABLE)
-    );
-
-    // Regression: composite owners learn viewport/content sizes after Taffy. The scrollbar must
-    // expose its manually positioned visuals in that same transaction without dirtying Taffy and
-    // forcing a redundant whole-frame retry.
-    scroll_bar
-        .before_compute_layout(&mut context, true)
-        .unwrap();
-    assert!(!scroll_bar.thumb.is_visible());
-    scroll_bar.set_viewport_size((100.0, 100.0)).unwrap();
-    scroll_bar.set_content_size((100.0, 500.0)).unwrap();
-    assert!(scroll_bar.thumb.is_visible());
-    assert!(
-        scroll_bar.background.is_visible(),
-        "the full-rail background is part of every active scrollbar"
-    );
-    assert!(!scroll_bar.decrement_arrow.is_visible());
-    assert!(!scroll_bar.increment_arrow.is_visible());
-    assert!(
-        !scroll_bar
-            .thumb
-            .get_base()
-            .is_common_dirty(ScrollBarY::LAYOUT_DIRTY)
-    );
+#[test]
+fn focus_preserving_activation_clears_focusability_on_a_composite_option() {
+    with_build_context(|context| {
+        let mut composite_option = Rect::build(context).unwrap();
+        let option_id = composite_option.id();
+        composite_option.on_activated(context, |_| Ok(()));
+        assert!(
+            composite_option
+                .get_base()
+                .get_interaction()
+                .get()
+                .contains(Interaction::FOCUSABLE)
+        );
+        composite_option.on_activated_preserving_focus(context, |_| Ok(()));
+        let option_interaction = composite_option.get_base().get_interaction().get();
+        assert!(option_interaction.contains(Interaction::ACTIVATABLE));
+        assert!(option_interaction.contains(Interaction::PRESSABLE));
+        assert!(option_interaction.contains(Interaction::FOCUS_PRESERVING));
+        assert!(!option_interaction.contains(Interaction::FOCUSABLE));
+        assert!(context.event_hooks.on_activated.contains_key(&option_id));
+    });
 }
 
 #[test]
 fn native_window_drag_registers_the_pointer_routed_chrome_capability() {
-    crate::testing::with_build_context(|context| {
+    with_build_context(|context| {
         let mut chrome = Rect::build(context).unwrap();
         let id = chrome.id();
 
@@ -484,49 +363,31 @@ fn native_window_drag_registers_the_pointer_routed_chrome_capability() {
 
 #[test]
 fn dropping_events_removes_commands_owned_by_the_same_widget() {
-    let mut tree = LayoutTree::new();
-    let mut font_system = cosmic_text::FontSystem::new();
-    let redraw_signal = Rc::new(Cell::new(false));
-    let mut event_hooks = EventHooks::default();
-    let mut command_registry = CommandRegistry::default();
-    let mut motion_manager = MotionManager::default();
-    let mut scene = Scene::default();
-    let mut caret_blink_timer = None;
-    let mut context = BuildContext {
-        tree: &mut tree,
-        font_system: &mut font_system,
-        default_font: Family::SansSerif,
-        redraw_signal: &redraw_signal,
-        event_hooks: &mut event_hooks,
-        command_registry: &mut command_registry,
-        motion_manager: &mut motion_manager,
-        scene: &mut scene,
-        caret_blink_timer: &mut caret_blink_timer,
-        scale_factor: 1.0,
-    };
-    let mut widget = Rect::build(&mut context).unwrap();
-    widget
-        .register_command(
-            &mut context,
-            &Command::new("test.dynamic", "Before", |_| Ok(()))
-                .shortcut(Shortcut::new(Key::Character("a".into())).control()),
-        )
-        .unwrap();
+    with_build_context(|context| {
+        let mut widget = Rect::build(context).unwrap();
+        widget
+            .register_command(
+                context,
+                &Command::new("test.dynamic", "Before", |_| Ok(()))
+                    .shortcut(Shortcut::new(Key::Character("a".into())).control()),
+            )
+            .unwrap();
 
-    widget.drop_events(&mut context).unwrap();
+        widget.drop_events(context).unwrap();
 
-    widget
-        .register_command(
-            &mut context,
-            &Command::new("test.dynamic", "After", |_| Ok(()))
-                .shortcut(Shortcut::new(Key::Character("b".into())).control()),
-        )
-        .expect("dropping event behavior must also drop commands registered by that behavior");
+        widget
+            .register_command(
+                context,
+                &Command::new("test.dynamic", "After", |_| Ok(()))
+                    .shortcut(Shortcut::new(Key::Character("b".into())).control()),
+            )
+            .expect("dropping event behavior must also drop commands registered by that behavior");
+    });
 }
 
 #[test]
 fn viewport_input_is_available_to_late_dynamic_construction_without_another_resize() {
-    crate::testing::with_build_context(|ctx| {
+    with_build_context(|ctx| {
         assert_eq!(ctx.viewport_size(), None);
         let mut root = crate::elements::DynSlot::build(ctx).unwrap();
         crate::testing::semantic_snapshot(&mut *root, ctx, (639.5, 400.25)).unwrap();
@@ -548,7 +409,7 @@ fn viewport_input_is_available_to_late_dynamic_construction_without_another_resi
 
 #[test]
 fn invalid_viewport_input_cannot_replace_the_last_finite_window_extent() {
-    crate::testing::with_build_context(|ctx| {
+    with_build_context(|ctx| {
         ctx.scene.set_viewport_size((0.0, 0.0)).unwrap();
         assert_eq!(ctx.viewport_size(), Some((0.0, 0.0)));
         ctx.scene.set_viewport_size((640.0, 480.0)).unwrap();
@@ -566,7 +427,7 @@ fn invalid_viewport_input_cannot_replace_the_last_finite_window_extent() {
 
 #[test]
 fn public_focus_blur_and_press_scopes_follow_their_exact_native_handler_groups() {
-    crate::testing::with_build_context(|ctx| {
+    with_build_context(|ctx| {
         let mut owner = Rect::build(ctx).unwrap();
         let id = owner.id();
         assert!(!ctx.focused_scope(id).is_alive());
@@ -594,13 +455,13 @@ fn public_focus_blur_and_press_scopes_follow_their_exact_native_handler_groups()
 }
 #[test]
 fn native_input_scope_queries_are_window_local_when_numeric_node_ids_overlap() {
-    crate::testing::with_build_context(|first| {
+    with_build_context(|first| {
         let mut owner = Rect::build(first).unwrap();
         owner.on_focused(first, |_| Ok(()));
         owner.on_blurred(first, |_| Ok(()));
         owner.on_mouse_down(first, MouseButton::Left, |_| Ok(()));
         let focus = first.focused_scope(owner.id());
-        crate::testing::with_build_context(|second| {
+        with_build_context(|second| {
             let other = Rect::build(second).unwrap();
             assert!(!second.focused_scope(other.id()).is_alive());
             assert!(!second.blurred_scope(other.id()).is_alive());
@@ -612,7 +473,7 @@ fn native_input_scope_queries_are_window_local_when_numeric_node_ids_overlap() {
 
 #[test]
 fn passive_focus_observers_keep_authored_capabilities_and_their_exact_group_lifetimes() {
-    crate::testing::with_build_context(|ctx| {
+    with_build_context(|ctx| {
         let owner = Rect::build(ctx).unwrap();
         let id = owner.id();
         let before = owner.get_base().get_interaction().get();
@@ -641,7 +502,7 @@ fn passive_focus_observers_keep_authored_capabilities_and_their_exact_group_life
 #[test]
 fn public_pending_widget_mutations_tracks_nested_commits_and_retirement() {
     use crate::elements::DynChildren;
-    crate::testing::with_build_context(|ctx| {
+    with_build_context(|ctx| {
         let mut root = DynChildren::build(ctx).unwrap();
         assert!(!ctx.has_pending_widget_mutations());
         root.handle()

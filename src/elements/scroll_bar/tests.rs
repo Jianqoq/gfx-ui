@@ -4,8 +4,86 @@ use std::{cell::Cell, rc::Rc};
 
 use crate::{
     hit_test::result::BoxHitTestResult,
+    interaction::flags::Interaction,
     testing::{semantic_snapshot, with_build_context},
 };
+
+#[test]
+fn scrollbar_registers_pointer_and_semantic_scroll_targets() {
+    with_build_context(|ctx| {
+        let scroll_bar = ScrollBarY::build(ctx).unwrap();
+        let scroll_id = scroll_bar.id();
+        let scroll_interaction = scroll_bar.get_base().get_interaction().get();
+        assert!(scroll_interaction.contains(Interaction::FOCUS_PRESERVING));
+        assert!(!scroll_interaction.contains(Interaction::FOCUSABLE));
+        assert!(
+            scroll_bar
+                .thumb_target
+                .get_base()
+                .get_interaction()
+                .get()
+                .contains(Interaction::DRAGGABLE)
+        );
+        assert_eq!(
+            ctx.event_hooks
+                .on_drag
+                .callback_count(&scroll_bar.thumb_target.id()),
+            1
+        );
+        assert_eq!(ctx.event_hooks.on_wheel.callback_count(&scroll_id), 1);
+        assert!(!ctx.event_hooks.on_mouse_down.contains_key(&scroll_id));
+        assert!(
+            ctx.event_hooks
+                .on_mouse_down
+                .contains_key(&scroll_bar.rail_target.id())
+        );
+        assert_eq!(ctx.event_hooks.on_scroll_by.callback_count(&scroll_id), 1);
+
+        // Regression: a viewport target must expose the same device and deterministic semantic paths
+        // as the scrollbar itself. Registering only Wheel made scroll_into_view unable to find the
+        // clipped scrolling ancestor even though pointer scrolling worked.
+        let mut viewport = Rect::build(ctx).unwrap();
+        let viewport_id = viewport.id();
+        scroll_bar.install_scroll_target(viewport.as_mut(), ctx);
+        assert_eq!(ctx.event_hooks.on_wheel.callback_count(&viewport_id), 1);
+        assert_eq!(ctx.event_hooks.on_scroll_by.callback_count(&viewport_id), 1);
+        assert!(
+            viewport
+                .get_base()
+                .get_interaction()
+                .get()
+                .contains(Interaction::SEMANTIC_SCROLLABLE)
+        );
+    });
+}
+
+#[test]
+fn scrollbar_updates_visibility_without_a_second_layout_pass() {
+    with_build_context(|ctx| {
+        let mut scroll_bar = ScrollBarY::build(ctx).unwrap();
+
+        // Regression: composite owners learn viewport/content sizes after Taffy. The scrollbar must
+        // expose its manually positioned visuals in that same transaction without dirtying Taffy and
+        // forcing a redundant whole-frame retry.
+        scroll_bar.before_compute_layout(ctx, true).unwrap();
+        assert!(!scroll_bar.thumb.is_visible());
+        scroll_bar.set_viewport_size((100.0, 100.0)).unwrap();
+        scroll_bar.set_content_size((100.0, 500.0)).unwrap();
+        assert!(scroll_bar.thumb.is_visible());
+        assert!(
+            scroll_bar.background.is_visible(),
+            "the full-rail background is part of every active scrollbar"
+        );
+        assert!(!scroll_bar.decrement_arrow.is_visible());
+        assert!(!scroll_bar.increment_arrow.is_visible());
+        assert!(
+            !scroll_bar
+                .thumb
+                .get_base()
+                .is_common_dirty(ScrollBarY::LAYOUT_DIRTY)
+        );
+    });
+}
 
 #[test]
 fn scrollbar_participation_preserves_visibility_display_and_live_styles() {

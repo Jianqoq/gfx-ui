@@ -1107,21 +1107,11 @@ impl Widget for Text {
 
 #[cfg(test)]
 mod tests {
-    use std::{cell::Cell, rc::Rc};
-
     use cosmic_text::{Attrs, Buffer, FontSystem, Metrics, Shaping};
 
     use crate::{
-        command::CommandRegistry,
-        elements::build::{BuildContext, Widget},
-        input::CursorIcon,
-        interaction::flags::Interaction,
-        layout::LayoutTree,
-        motion::binding::manager::MotionManager,
-        scene::{event_hooks::EventHooks, scene::Scene},
-        testing::with_build_context,
-        text::{Family, TextOverflow},
-        var::State,
+        elements::build::Widget, input::CursorIcon, interaction::flags::Interaction,
+        testing::with_build_context, text::TextOverflow, var::State,
     };
 
     use super::{
@@ -1375,40 +1365,22 @@ mod tests {
 
     #[test]
     fn first_layout_preserves_a_buffer_edit_over_stale_initial_property_content() {
-        let mut tree = LayoutTree::new();
-        let mut font_system = FontSystem::new();
-        let redraw_signal = Rc::new(Cell::new(false));
-        let mut event_hooks = EventHooks::default();
-        let mut command_registry = CommandRegistry::default();
-        let mut motion_manager = MotionManager::default();
-        let mut scene = Scene::default();
-        let mut caret_blink_timer = None;
-        let mut context = BuildContext {
-            tree: &mut tree,
-            font_system: &mut font_system,
-            default_font: Family::SansSerif,
-            redraw_signal: &redraw_signal,
-            event_hooks: &mut event_hooks,
-            command_registry: &mut command_registry,
-            motion_manager: &mut motion_manager,
-            scene: &mut scene,
-            caret_blink_timer: &mut caret_blink_timer,
-            scale_factor: 1.0,
-        };
-        let mut text = Text::build(&mut context).unwrap();
-        assert!(text.props.base.is_dirty(Text::CONTENT_DIRTY));
+        with_build_context(|context| {
+            let mut text = Text::build(context).unwrap();
+            assert!(text.props.base.is_dirty(Text::CONTENT_DIRTY));
 
-        text.set_buffer("Initial input value");
-        text.mark_edited();
-        text.before_compute_layout(&mut context, true).unwrap();
+            text.set_buffer("Initial input value");
+            text.mark_edited();
+            text.before_compute_layout(context, true).unwrap();
 
-        assert_eq!(buffer_text(&text.buffer.borrow()), "Initial input value");
-        assert_eq!(text.content_authority.get(), TextContentAuthority::Buffer);
+            assert_eq!(buffer_text(&text.buffer.borrow()), "Initial input value");
+            assert_eq!(text.content_authority.get(), TextContentAuthority::Buffer);
+        });
     }
 
     #[test]
     fn edited_blank_lines_survive_style_rebuilds_with_their_original_line_endings() {
-        crate::testing::with_build_context(|ctx| {
+        with_build_context(|ctx| {
             let mut text = Text::build(ctx).unwrap();
             for value in ["", "\n", "\n\n", "\r\n\r\n", "\n\r\n"] {
                 text.set_buffer(value);
@@ -1424,150 +1396,78 @@ mod tests {
 
     #[test]
     fn reactive_content_change_takes_authority_back_from_an_edited_buffer() {
-        let mut tree = LayoutTree::new();
-        let mut font_system = FontSystem::new();
-        let redraw_signal = Rc::new(Cell::new(false));
-        let mut event_hooks = EventHooks::default();
-        let mut command_registry = CommandRegistry::default();
-        let mut motion_manager = MotionManager::default();
-        let mut scene = Scene::default();
-        let mut caret_blink_timer = None;
-        let mut context = BuildContext {
-            tree: &mut tree,
-            font_system: &mut font_system,
-            default_font: Family::SansSerif,
-            redraw_signal: &redraw_signal,
-            event_hooks: &mut event_hooks,
-            command_registry: &mut command_registry,
-            motion_manager: &mut motion_manager,
-            scene: &mut scene,
-            caret_blink_timer: &mut caret_blink_timer,
-            scale_factor: 1.0,
-        };
-        let content = State::new("Initial property".to_owned());
-        let mut text = Text::build(&mut context).unwrap();
-        text.text(&content);
-        text.before_compute_layout(&mut context, true).unwrap();
-        text.props
-            .base
-            .remove_dirty(Text::CONTENT_DIRTY | Text::TEXT_DIRTY);
+        with_build_context(|context| {
+            let content = State::new("Initial property".to_owned());
+            let mut text = Text::build(context).unwrap();
+            text.text(&content);
+            text.before_compute_layout(context, true).unwrap();
+            text.props
+                .base
+                .remove_dirty(Text::CONTENT_DIRTY | Text::TEXT_DIRTY);
 
-        text.set_buffer("Edited value");
-        text.mark_edited();
-        text.props.base.remove_dirty(Text::BUFFER_EDITED);
-        assert_eq!(text.content_authority.get(), TextContentAuthority::Buffer);
+            text.set_buffer("Edited value");
+            text.mark_edited();
+            text.props.base.remove_dirty(Text::BUFFER_EDITED);
+            assert_eq!(text.content_authority.get(), TextContentAuthority::Buffer);
 
-        content.set("External property".to_owned());
-        assert!(text.props.base.is_dirty(Text::CONTENT_DIRTY));
-        text.before_compute_layout(&mut context, true).unwrap();
+            content.set("External property".to_owned());
+            assert!(text.props.base.is_dirty(Text::CONTENT_DIRTY));
+            text.before_compute_layout(context, true).unwrap();
 
-        assert_eq!(text.content_authority.get(), TextContentAuthority::Property);
-        assert_eq!(buffer_text(&text.buffer.borrow()), "External property");
+            assert_eq!(text.content_authority.get(), TextContentAuthority::Property);
+            assert_eq!(buffer_text(&text.buffer.borrow()), "External property");
+        });
     }
 
     #[test]
     fn selectable_text_installs_one_shared_selection_and_command_surface() {
-        let mut tree = LayoutTree::new();
-        let mut font_system = FontSystem::new();
-        let redraw_signal = Rc::new(Cell::new(false));
-        let mut event_hooks = EventHooks::default();
-        let mut command_registry = CommandRegistry::default();
-        let mut motion_manager = MotionManager::default();
-        let mut scene = Scene::default();
-        let mut caret_blink_timer = None;
-        let mut context = BuildContext {
-            tree: &mut tree,
-            font_system: &mut font_system,
-            default_font: Family::SansSerif,
-            redraw_signal: &redraw_signal,
-            event_hooks: &mut event_hooks,
-            command_registry: &mut command_registry,
-            motion_manager: &mut motion_manager,
-            scene: &mut scene,
-            caret_blink_timer: &mut caret_blink_timer,
-            scale_factor: 1.0,
-        };
-        let mut text = Text::build(&mut context).unwrap();
-        text.set_buffer("select me");
-        text.selectable(&mut context).unwrap();
-        text.selectable(&mut context).unwrap();
-        text.selection_handle().set(TextSelection::new(
-            Some(cosmic_text::Cursor::new(0, 0)),
-            Some(cosmic_text::Cursor::new(0, 6)),
-        ));
+        with_build_context(|context| {
+            let mut text = Text::build(context).unwrap();
+            text.set_buffer("select me");
+            text.selectable(context).unwrap();
+            text.selectable(context).unwrap();
+            text.selection_handle().set(TextSelection::new(
+                Some(cosmic_text::Cursor::new(0, 0)),
+                Some(cosmic_text::Cursor::new(0, 6)),
+            ));
 
-        assert!(
-            text.selection
-                .as_ref()
-                .is_some_and(|selection| selection.events_installed)
-        );
-        assert_eq!(text.selected_text().as_deref(), Some("select"));
-        assert!(text.selection_commands().unwrap().copy.is_enabled());
-        assert_eq!(text.get_base().get_cursor(), Some(CursorIcon::Text));
-        let interaction = text.get_base().get_interaction().get();
-        assert!(interaction.contains(Interaction::FOCUSABLE));
-        assert!(interaction.contains(Interaction::DRAGGABLE));
+            assert!(
+                text.selection
+                    .as_ref()
+                    .is_some_and(|selection| selection.events_installed)
+            );
+            assert_eq!(text.selected_text().as_deref(), Some("select"));
+            assert!(text.selection_commands().unwrap().copy.is_enabled());
+            assert_eq!(text.get_base().get_cursor(), Some(CursorIcon::Text));
+            let interaction = text.get_base().get_interaction().get();
+            assert!(interaction.contains(Interaction::FOCUSABLE));
+            assert!(interaction.contains(Interaction::DRAGGABLE));
+        });
     }
 
     #[test]
     fn ordinary_text_defers_selection_state_until_opt_in() {
-        let mut tree = LayoutTree::new();
-        let mut font_system = FontSystem::new();
-        let redraw_signal = Rc::new(Cell::new(false));
-        let mut event_hooks = EventHooks::default();
-        let mut command_registry = CommandRegistry::default();
-        let mut motion_manager = MotionManager::default();
-        let mut scene = Scene::default();
-        let mut caret_blink_timer = None;
-        let mut context = BuildContext {
-            tree: &mut tree,
-            font_system: &mut font_system,
-            default_font: Family::SansSerif,
-            redraw_signal: &redraw_signal,
-            event_hooks: &mut event_hooks,
-            command_registry: &mut command_registry,
-            motion_manager: &mut motion_manager,
-            scene: &mut scene,
-            caret_blink_timer: &mut caret_blink_timer,
-            scale_factor: 1.0,
-        };
-        let mut text = Text::build(&mut context).unwrap();
+        with_build_context(|context| {
+            let mut text = Text::build(context).unwrap();
 
-        assert!(text.selection.is_none());
-        let _selection = text.selection_handle();
-        assert!(text.selection.is_some());
+            assert!(text.selection.is_none());
+            let _selection = text.selection_handle();
+            assert!(text.selection.is_some());
+        });
     }
 
     #[test]
     fn selectable_text_can_reinstall_events_after_teardown() {
-        let mut tree = LayoutTree::new();
-        let mut font_system = FontSystem::new();
-        let redraw_signal = Rc::new(Cell::new(false));
-        let mut event_hooks = EventHooks::default();
-        let mut command_registry = CommandRegistry::default();
-        let mut motion_manager = MotionManager::default();
-        let mut scene = Scene::default();
-        let mut caret_blink_timer = None;
-        let mut context = BuildContext {
-            tree: &mut tree,
-            font_system: &mut font_system,
-            default_font: Family::SansSerif,
-            redraw_signal: &redraw_signal,
-            event_hooks: &mut event_hooks,
-            command_registry: &mut command_registry,
-            motion_manager: &mut motion_manager,
-            scene: &mut scene,
-            caret_blink_timer: &mut caret_blink_timer,
-            scale_factor: 1.0,
-        };
-        let mut text = Text::build(&mut context).unwrap();
+        with_build_context(|context| {
+            let mut text = Text::build(context).unwrap();
 
-        text.selectable(&mut context).unwrap();
-        text.drop_events(&mut context).unwrap();
-        assert!(!text.selection.as_ref().unwrap().events_installed);
+            text.selectable(context).unwrap();
+            text.drop_events(context).unwrap();
+            assert!(!text.selection.as_ref().unwrap().events_installed);
 
-        text.selectable(&mut context).unwrap();
-        assert!(text.selection.as_ref().unwrap().events_installed);
+            text.selectable(context).unwrap();
+            assert!(text.selection.as_ref().unwrap().events_installed);
+        });
     }
 
     #[test]

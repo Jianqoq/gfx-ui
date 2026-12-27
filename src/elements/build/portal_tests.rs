@@ -1,7 +1,5 @@
 use std::{cell::Cell, rc::Rc};
 
-use fxhash::FxHashMap;
-
 use super::{BuildContext, SceneInfo, Widget};
 use crate::{
     core::{RenderCtx, id::ElementId},
@@ -10,10 +8,9 @@ use crate::{
     interaction::spatial_index::ClipRegion,
     layout::{LayoutTree, StyleExt},
     macros::component,
-    motion::binding::manager::MotionManager,
     prelude::{absolute, px},
-    scene::{event_hooks::EventHooks, scene::Scene, scene_ctx::SceneCtx},
-    text_sys::family::Family,
+    scene::scene_ctx::SceneCtx,
+    testing::{semantic_snapshot, with_build_context},
     var::StateCell,
 };
 use peniko::kurbo::{Affine, Point, Vec2};
@@ -186,53 +183,9 @@ fn hit_ignoring(root: &PortalHitTree, ignored: ElementId, position: (f32, f32)) 
     result.entries().iter().map(|entry| entry.target).collect()
 }
 
-fn with_build_context(test: impl FnOnce(&mut BuildContext<'_>)) {
-    let mut tree = LayoutTree::new();
-    let mut font_system = cosmic_text::FontSystem::new();
-    let redraw_signal = Rc::new(Cell::new(false));
-    let mut event_hooks = EventHooks::default();
-    let mut command_registry = crate::command::CommandRegistry::default();
-    let mut motion_manager = MotionManager::default();
-    let mut scene = Scene::default();
-    let mut caret_blink_timer = None;
-    test(&mut BuildContext {
-        tree: &mut tree,
-        font_system: &mut font_system,
-        default_font: Family::SansSerif,
-        redraw_signal: &redraw_signal,
-        event_hooks: &mut event_hooks,
-        command_registry: &mut command_registry,
-        motion_manager: &mut motion_manager,
-        scene: &mut scene,
-        caret_blink_timer: &mut caret_blink_timer,
-        scale_factor: 1.0,
-    });
-}
-
 fn with_laid_out_tree(test: impl FnOnce(&mut PortalHitTree, &LayoutTree)) {
-    let mut tree = LayoutTree::new();
-    let mut font_system = cosmic_text::FontSystem::new();
-    let redraw_signal = Rc::new(Cell::new(false));
-    let mut event_hooks = EventHooks::default();
-    let mut command_registry = crate::command::CommandRegistry::default();
-    let mut motion_manager = MotionManager::default();
-    let mut scene = Scene::default();
-    let mut caret_blink_timer = None;
-
-    let mut widget = {
-        let mut context = BuildContext {
-            tree: &mut tree,
-            font_system: &mut font_system,
-            default_font: Family::SansSerif,
-            redraw_signal: &redraw_signal,
-            event_hooks: &mut event_hooks,
-            command_registry: &mut command_registry,
-            motion_manager: &mut motion_manager,
-            scene: &mut scene,
-            caret_blink_timer: &mut caret_blink_timer,
-            scale_factor: 1.0,
-        };
-        let mut widget = PortalHitTree::build(&mut context).unwrap();
+    with_build_context(|ctx| {
+        let mut widget = PortalHitTree::build(ctx).unwrap();
         widget.root.width(px(200.0)).height(px(120.0));
         widget
             .clipped
@@ -258,43 +211,9 @@ fn with_laid_out_tree(test: impl FnOnce(&mut PortalHitTree, &LayoutTree)) {
             .width(px(40.0))
             .height(px(40.0));
 
-        widget.before_compute_layout(&mut context, true).unwrap();
-        context.compute_layout(widget.id(), (200.0, 120.0)).unwrap();
-        widget
-    };
-
-    let mut global_pos = FxHashMap::default();
-    let mut layout_global_pos = FxHashMap::default();
-    let mut pos_updated_ids = Vec::new();
-    let mut need_redraw = false;
-    widget
-        .after_compute_layout(&mut SceneCtx {
-            parent_pos: (0.0, 0.0),
-            ancestor_transform: peniko::kurbo::Affine::IDENTITY,
-            ancestor_collapsed: false,
-            viewport_clip: None,
-            unprojected_transform: None,
-            projection_scale: None,
-            motion_root: None,
-            scene: &mut scene,
-            tree: &mut tree,
-            global_pos: &mut global_pos,
-            layout_global_pos: &mut layout_global_pos,
-            pos_updated_ids: &mut pos_updated_ids,
-            show_caret: false,
-            font_system: &mut font_system,
-            default_font: Family::SansSerif,
-            event_hooks: &mut event_hooks,
-            command_registry: &mut command_registry,
-            motion_manager: &mut motion_manager,
-            caret_blink_timer: &mut caret_blink_timer,
-            need_redraw: &mut need_redraw,
-            redraw_signal: &redraw_signal,
-            scale_factor: 1.0,
-        })
-        .unwrap();
-
-    test(&mut widget, &tree);
+        semantic_snapshot(widget.as_mut(), ctx, (200.0, 120.0)).unwrap();
+        test(&mut widget, ctx.tree);
+    });
 }
 
 #[test]

@@ -1,12 +1,5 @@
 use super::*;
-use crate::{
-    command::CommandRegistry,
-    elements::Rect,
-    layout::LayoutTree,
-    motion::binding::manager::MotionManager,
-    scene::{event_hooks::EventHooks, scene::Scene},
-    text_sys::family::Family,
-};
+use crate::{elements::Rect, testing::with_build_context};
 
 fn target(priority: i32, allow_self: bool, accepts: bool) -> RegisteredTarget<&'static str> {
     RegisteredTarget {
@@ -17,30 +10,6 @@ fn target(priority: i32, allow_self: bool, accepts: bool) -> RegisteredTarget<&'
         allow_self,
         auto_scroll: None,
     }
-}
-
-fn with_build_context(test: impl FnOnce(&mut BuildContext<'_>)) {
-    let mut tree = LayoutTree::new();
-    let mut font_system = cosmic_text::FontSystem::new();
-    let redraw_signal = Rc::new(std::cell::Cell::new(false));
-    let mut event_hooks = EventHooks::default();
-    let mut command_registry = CommandRegistry::default();
-    let mut motion_manager = MotionManager::default();
-    let mut scene = Scene::default();
-    let mut caret_blink_timer = None;
-    let mut build = BuildContext {
-        tree: &mut tree,
-        font_system: &mut font_system,
-        default_font: Family::SansSerif,
-        redraw_signal: &redraw_signal,
-        event_hooks: &mut event_hooks,
-        command_registry: &mut command_registry,
-        motion_manager: &mut motion_manager,
-        scene: &mut scene,
-        caret_blink_timer: &mut caret_blink_timer,
-        scale_factor: 1.0,
-    };
-    test(&mut build);
 }
 
 #[test]
