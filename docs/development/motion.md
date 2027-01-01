@@ -1,8 +1,8 @@
 # Motion
 
-`gfx_motion` is a separate private Git crate, with its own Cargo workspace and no Rust
-dependencies. The native manifest locks `https://github.com/Jianqoq/gfx_motion.git` to
-the revision recorded in [Cargo.lock](../../Cargo.lock). Its independent development checkout is `../gfx_motion`.
+[`gfx_motion`](https://crates.io/crates/gfx_motion) has its own Cargo workspace and no
+Rust dependencies. The native manifest uses its crates.io release, and the exact
+version is recorded in [Cargo.lock](../../Cargo.lock).
 It ports the pinned Motion algorithms; revision, MIT license, source mapping and
 upstream sample regeneration are recorded in that crate's `docs/port.md`. `gfx_ui::motion`
 provides the native adapter. This replaces the duplicate native timeline engine and the app's

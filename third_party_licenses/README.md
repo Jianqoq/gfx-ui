@@ -20,7 +20,7 @@ python -m doctest third_party_licenses/generate.py
 python -m unittest third_party_licenses.test_generate
 python third_party_licenses/generate.py --check
 cargo package --list --allow-dirty --locked -p gfx_ui
-cargo package --list --allow-dirty --locked -p macros
+cargo package --list --allow-dirty --locked -p gfx_ui_macros
 ~~~
 
 After a dependency or notice change, run `python third_party_licenses/generate.py`,
@@ -32,7 +32,8 @@ The inventory combines ordinary Cargo dependencies for Windows x64 DX12 and Vulk
 and for Apple silicon and Intel macOS Metal. It excludes build-only, proc-macro and
 test dependencies. Review additional targets, copied generated code and redistributed
 build tools separately. It selects Apache-2.0 for packages offering that option, except
-for tileink and cosmic-text where it includes the MIT notices. The enabled `std`
+for Tileink and its COSMIC Text snapshot where it includes the MIT notices.
+The Tileink package also supplies separate notices for its adapted shaders and SVG filters. The enabled `std`
 feature determines [dpi's license](https://docs.rs/dpi/0.1.2/dpi/).
 
 ## Notices embedded in dependencies
@@ -64,7 +65,7 @@ version and extraction rule, then check the regenerated text and tests. A matchi
   path of hit entries. The notice credits the design reference.
 - [Chromium](chromium-styled-stroke.txt) supplied the stroke fitting and border
   references for [dashed borders](../src/elements/rect/border.rs).
-- The locked gfx_motion checkout records the Motion port in `upstream.json`.
+- The gfx_motion package records the Motion port in `upstream.json`.
   The generator includes its `LICENSE-MOTION` and the [Unicode notice](https://www.unicode.org/license.txt)
   for data such as the HarfRust emoji tables. It also includes package-level NOTICE,
   COPYRIGHT and PATENTS files when present.

@@ -1,8 +1,11 @@
 [package]
-name = "macros"
+name = "gfx_ui_macros"
 version = "0.1.0"
 edition = "2024"
 license.workspace = true
+description = "Procedural macros for declaring gfx_ui widgets and applications"
+repository = "https://github.com/Jianqoq/gfx-ui"
+include = ["/src/**", "/LICENSE"]
 
 [lib]
 proc-macro = true
