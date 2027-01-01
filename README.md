@@ -12,7 +12,7 @@ A native Rust toolkit for building GPU-rendered desktop apps on Windows and macO
 
 Use Rust 1.101 or newer and choose one backend feature. This example uses DX12 on Windows. Set `TILEINK_NATIVE_DXC_PATH` to your `dxc.exe` if Tileink cannot find DXC.
 
-Add these dependencies to `Cargo.toml` once `gfx_ui` 0.1.0 is available on crates.io.
+Add [gfx_ui](https://crates.io/crates/gfx_ui) to `Cargo.toml` with the DX12 feature.
 
 ```toml
 [dependencies]
@@ -68,19 +68,12 @@ fn main() -> anyhow::Result<()> {
 }
 ```
 
-Before the crates.io release, use the pinned Git revision in a project with access to the SDK and its Git dependencies.
-
-```sh
-cargo add anyhow
-cargo add gfx_ui --git https://github.com/Jianqoq/gfx-ui.git --rev 0447cb334d92f391db445be69d7fa9a369fcc287 --features dx12
-```
-
 ## Related projects
 
 - [gfx_ui_shadcn](https://github.com/Jianqoq/gfx_ui_shadcn) provides ready-to-use native components and a source installer.
-- [gfx_motion](https://github.com/Jianqoq/gfx_motion) powers springs, timelines, and gesture-driven animation through [`gfx_ui::motion`](docs/development/motion.md).
-- [UI development guide](UI_DEV.md) covers layout, rendering, text, input, and automation.
+- [gfx_motion](https://github.com/Jianqoq/gfx_motion) powers springs, timelines, and gesture-driven animation through [`gfx_ui::motion`](https://github.com/Jianqoq/gfx-ui/blob/main/docs/development/motion.md).
+- [UI development guide](https://github.com/Jianqoq/gfx-ui/blob/main/UI_DEV.md) covers layout, rendering, text, input, and automation.
 
 ## License
 
-Original code is available under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE). See the [third-party notices](THIRD_PARTY_NOTICES.txt) and [distribution guide](third_party_licenses/README.md).
+Original code is available under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE). See the [third-party notices](THIRD_PARTY_NOTICES.txt) and [distribution guide](https://github.com/Jianqoq/gfx-ui/blob/main/third_party_licenses/README.md).

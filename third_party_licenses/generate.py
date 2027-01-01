@@ -98,10 +98,13 @@ def selected_license(key, expression):
     if key == "dpi 0.1.2" and expression == "Apache-2.0 AND MIT":
         # dpi's README excludes its libm implementation when std is enabled.
         return "Apache-2.0"
+    if key == "tileink 0.2.0" and expression == "(MIT OR Apache-2.0) AND BSD-3-Clause AND W3C":
+        # The package also distributes the individual shader and filter notices below.
+        return "MIT"
     choices = re.split(" OR |/", expression)
     if not all(re.fullmatch(r"[a-zA-Z0-9.+-]+", term) for term in choices):
         raise ValueError(f"Review {key}: {expression}")
-    if "Apache-2.0" in choices and key.split()[0] not in {"tileink", "cosmic-text"}:
+    if "Apache-2.0" in choices and key.split()[0] not in {"tileink", "tileink-cosmic-text"}:
         return "Apache-2.0"
     license_id = "MIT" if "MIT" in choices else expression
     if license_id not in {"MIT", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Zlib", "BSL-1.0", "Unicode-3.0"}:
@@ -161,6 +164,16 @@ def source_copyrights(directory):
     return "\n".join(sorted(lines))
 
 
+def tileink_notices(folder):
+    filenames = (
+        "Skia-BSD-3-Clause.txt",
+        "Liquid-Glass-Studio-MIT.txt",
+        "GLSL-Color-Functions-MIT.txt",
+        "W3C-SVG-Turbulence.txt",
+    )
+    return "\n\n".join(read(folder / name) for name in filenames)
+
+
 # A crate's chosen SPDX branch does not cover every port or data source inside it.
 # Pin each extraction to the reviewed layout so an upgrade cannot drop it silently.
 SOURCE_NOTICES = {
@@ -168,6 +181,7 @@ SOURCE_NOTICES = {
     "cursor-icon": ("1.2.0", "src/lib.rs", cursor_notice),
     "glam": ("0.34.4", "ATTRIBUTION.md", read),
     "image": ("0.25.10", "src/codecs/jpeg/transform.rs", jpeg_notice),
+    "tileink": ("0.2.0", "licenses", tileink_notices),
     "tiny-skia-path": ("0.12.0", "src", source_copyrights),
 }
 

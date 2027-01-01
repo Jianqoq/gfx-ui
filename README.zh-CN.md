@@ -12,7 +12,7 @@
 
 使用 Rust 1.101 或更高版本，并启用一个渲染后端。下面的示例使用 Windows 上的 DX12。如果 Tileink 找不到 DXC，请将 `TILEINK_NATIVE_DXC_PATH` 设为 `dxc.exe` 的路径。
 
-`gfx_ui` 0.1.0 发布到 crates.io 后，将以下依赖加入 `Cargo.toml`。
+将 [gfx_ui](https://crates.io/crates/gfx_ui) 加入 `Cargo.toml` 并启用 DX12。
 
 ```toml
 [dependencies]
@@ -68,19 +68,12 @@ fn main() -> anyhow::Result<()> {
 }
 ```
 
-在 crates.io 版本发布前，如果你有 SDK 及其 Git 依赖的访问权限，可以使用固定的 Git 提交。
-
-```sh
-cargo add anyhow
-cargo add gfx_ui --git https://github.com/Jianqoq/gfx-ui.git --rev 0447cb334d92f391db445be69d7fa9a369fcc287 --features dx12
-```
-
 ## 相关项目
 
 - [gfx_ui_shadcn](https://github.com/Jianqoq/gfx_ui_shadcn) 提供可直接使用的原生组件和源码安装工具。
-- [gfx_motion](https://github.com/Jianqoq/gfx_motion) 通过 [`gfx_ui::motion`](docs/development/motion.md) 提供弹簧、时间线和手势驱动的动画。
-- [UI 开发指南](UI_DEV.md) 介绍布局、渲染、文本、输入和自动化。
+- [gfx_motion](https://github.com/Jianqoq/gfx_motion) 通过 [`gfx_ui::motion`](https://github.com/Jianqoq/gfx-ui/blob/main/docs/development/motion.md) 提供弹簧、时间线和手势驱动的动画。
+- [UI 开发指南](https://github.com/Jianqoq/gfx-ui/blob/main/UI_DEV.md) 介绍布局、渲染、文本、输入和自动化。
 
 ## 许可证
 
-原创代码可按 [MIT](LICENSE-MIT) 或 [Apache-2.0](LICENSE-APACHE) 使用。分发时请查阅[第三方声明](THIRD_PARTY_NOTICES.txt)和[分发指南](third_party_licenses/README.md)。
+原创代码可按 [MIT](LICENSE-MIT) 或 [Apache-2.0](LICENSE-APACHE) 使用。分发时请查阅[第三方声明](THIRD_PARTY_NOTICES.txt)和[分发指南](https://github.com/Jianqoq/gfx-ui/blob/main/third_party_licenses/README.md)。
